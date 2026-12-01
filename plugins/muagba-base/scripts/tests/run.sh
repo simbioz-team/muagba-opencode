@@ -2408,6 +2408,30 @@ for R in "$SCRIPTS"/../agents/*.md; do
   printf '%s\n' "$FM" | grep -q '^model: ' || fail "роль $(basename "$R") без model" ""
   printf '%s\n' "$FM" | grep -q '^effort: ' || fail "роль $(basename "$R") без effort" ""
 done
+# role_model: model в вызове роли базы — отказ. У наставника 01.12 приёмка
+# (sonnet) ушла на Opus вызовом, 27.11 implementer-deep (opus) — на Sonnet.
+RMD=$(mktemp -d)
+rmhook() {  # <subagent_type> <model|-> → код; stderr в $RMD/err
+  python3 - "$1" "$2" "$RMD" <<'PY' | python3 "$SCRIPTS/role_model.py" 2>"$RMD/err"
+import json,sys
+t,m,d=sys.argv[1:]
+i={"subagent_type":t,"prompt":"x","description":"x","effort":"high"}
+if m!="-": i["model"]=m
+print(json.dumps({"tool_name":"Agent","cwd":d,"tool_input":i}))
+PY
+  echo $?
+}
+[ "$(rmhook muagba-base:acceptance opus)" = 2 ] && grep -q 'acceptance — sonnet' "$RMD/err" \
+  || fail "role_model: model: opus у acceptance не отклонён" "$(cat "$RMD/err")"
+[ "$(rmhook muagba-base:implementer-deep sonnet)" = 2 ] && grep -q 'implementer (sonnet)' "$RMD/err" \
+  || fail "role_model: отказ не называет роль нужной ступени" "$(cat "$RMD/err")"
+[ "$(rmhook muagba-base:implementer -)" = 0 ] || fail "role_model: вызов без model отклонён" ""
+[ "$(rmhook muagba-base:reviewer claude-sonnet-5-5)" = 0 ] || fail "role_model: совпадающая модель отклонена" ""
+[ "$(rmhook acceptance opus)" = 0 ] || fail "role_model: своя роль проекта тронута" ""
+[ "$(rmhook general-purpose opus)" = 0 ] || fail "role_model: чужая роль тронута" ""
+mkdir -p "$RMD/.claude" && touch "$RMD/.claude/muagba-guards-off"
+[ "$(rmhook muagba-base:acceptance opus)" = 0 ] || fail "role_model: при снятых ограничениях не no-op" ""
+rm -rf "$RMD"
 # Проверяющие роли ничего не правят: ни списком tools, ни через запрет.
 for R in reviewer researcher acceptance; do
   FM=$(sed -n '2,/^---$/p' "$SCRIPTS/../agents/$R.md")

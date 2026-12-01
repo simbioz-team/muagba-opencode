@@ -23,6 +23,16 @@
             "statusMessage": "Проверка команды..."
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/role_model.py\"",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "PermissionRequest": [
