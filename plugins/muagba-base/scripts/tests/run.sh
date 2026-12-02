@@ -2398,6 +2398,54 @@ python3 "$SCRIPTS/worktree_include.py" setup "$WS/.claude/worktrees/old" \
   || fail "worktree-setup: без скрипта код не 0" ""
 rm -rf "$WS"
 
+# --- worktree_clean: слитые чистые деревья агентов убирает база ---------------
+# Исполнитель коммитит всегда, и Claude Code его дерево не убирает: 02.12 у
+# наставника 315 деревьев, 246 ГБ, забитый своп.
+WC=$(mktemp -d)
+git init -q --bare "$WC/origin.git"
+git clone -q "$WC/origin.git" "$WC/m" 2>/dev/null
+WM="$WC/m"; wg() { git -C "$WM" -c user.email=t@t -c user.name=t "$@"; }
+wg commit -q --allow-empty -m init && wg branch -M main && wg push -q -u origin main 2>/dev/null
+mkdir -p "$WM/.claude/worktrees"
+wtree() {  # <имя> → дерево agent-<имя> с веткой b-<имя> и коммитом
+  wg worktree add -q -b "b-$1" "$WM/.claude/worktrees/agent-$1" main 2>/dev/null
+  echo "$1" > "$WM/.claude/worktrees/agent-$1/$1.txt"
+  git -C "$WM/.claude/worktrees/agent-$1" add "$1.txt"
+  git -C "$WM/.claude/worktrees/agent-$1" -c user.email=t@t -c user.name=t commit -q -m "$1"
+}
+for n in merged squash feat open dirty locked fresh; do wtree $n; done
+wg merge -q --no-edit b-merged
+git -C "$WM" checkout -q b-squash -- squash.txt && wg commit -q -m "squash"   # склейка
+git -C "$WM/.claude/worktrees/agent-feat" push -q origin HEAD:refs/heads/feature/x 2>/dev/null
+wg push -q origin main 2>/dev/null
+echo x > "$WM/.claude/worktrees/agent-dirty/new.txt"
+wg worktree lock "$WM/.claude/worktrees/agent-locked"
+OLD=$(date -d '-5 hours' +%Y%m%d%H%M 2>/dev/null || date -v-5H +%Y%m%d%H%M)
+for n in merged squash feat open dirty locked; do
+  touch -t "$OLD" "$WM/.claude/worktrees/agent-$n" "$WM/.git/worktrees/agent-$n/index" "$WM/.git/worktrees/agent-$n/HEAD"
+done
+WOUT=$(python3 "$SCRIPTS/worktree_clean.py" run "$WM")
+for n in merged squash feat; do
+  [ ! -d "$WM/.claude/worktrees/agent-$n" ] || fail "worktree_clean: слитое ($n) не убрано" "$WOUT"
+done
+for n in open dirty locked fresh; do
+  [ -d "$WM/.claude/worktrees/agent-$n" ] || fail "worktree_clean: убрано то, что убирать нельзя ($n)" "$WOUT"
+done
+git -C "$WM" rev-parse -q --verify b-merged >/dev/null && fail "worktree_clean: ветка слитого не снята" ""
+git -C "$WM" rev-parse -q --verify b-squash >/dev/null || fail "worktree_clean: ветка склейки снята (-d её не снимает)" ""
+grep -q 'убрано 3' "$WM/.claude/logs/worktree-clean.log" || fail "worktree_clean: нет журнала" "$(cat "$WM/.claude/logs/worktree-clean.log" 2>/dev/null)"
+# hook: команда без слияния — ничего; без деревьев агентов — no-op.
+printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_input":{"command":"ls"}}' "$WM" \
+  | python3 "$SCRIPTS/worktree_clean.py" hook || fail "worktree_clean hook: код не 0" ""
+[ ! -e "$WM/.git/muagba-worktree-clean" ] || fail "worktree_clean hook: сработал на ls" ""
+printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_input":{"command":"git merge --ff-only x"}}' "$WM" \
+  | python3 "$SCRIPTS/worktree_clean.py" hook
+[ -e "$WM/.git/muagba-worktree-clean" ] || fail "worktree_clean hook: не сработал на git merge" ""
+mkdir -p "$WC/bare" && git -C "$WC/bare" init -q
+printf '{"hook_event_name":"SessionStart","cwd":"%s"}' "$WC/bare" | python3 "$SCRIPTS/worktree_clean.py" hook
+[ ! -e "$WC/bare/.git/muagba-worktree-clean" ] || fail "worktree_clean hook: без деревьев агентов не no-op" ""
+sleep 1; rm -rf "$WC"
+
 # --- роли: модель и effort задаёт роль (ADR-0020) ----------------------------
 # Без model роль наследует модель сессии — у владельца это Opus на xhigh, и
 # весь выбор по шагу молча пропадает: так было с 99% запусков до 0.23.0.

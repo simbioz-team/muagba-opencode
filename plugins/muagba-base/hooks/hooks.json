@@ -78,6 +78,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/worktree_include.py\" hook",
             "timeout": 660
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/worktree_clean.py\" hook",
+            "timeout": 15
           }
         ]
       }
@@ -127,6 +132,11 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/guards_switch.py\" notice",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/worktree_clean.py\" hook",
             "timeout": 15
           }
         ]
