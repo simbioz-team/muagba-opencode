@@ -1953,6 +1953,16 @@ printf '#!/bin/sh\necho "CI красный"; exit 1\n' > "$LG/.claude-mc"; mkdir
 git -C "$LG" switch -q -c wc develop; echo c > "$LG/c"; git -C "$LG" add c; lc "$LG" c; git -C "$LG" switch -q develop
 echo "$(git -C "$LG" rev-parse wc^{tree}) SubagentStop 1" >> "$LG/.git/muagba-gate-green"
 { lg develop wc || true; } | grep -q 'merge-check: CI красный' || fail "land --require-green: .claude/merge-check проекта не спрошен" "$(lg develop wc)"
+# Очередь вливания: .claude/land-ready проекта держит вливание, пока прогон идёт.
+rm "$LG/.claude/merge-check"
+printf '#!/bin/sh\necho "прогон develop идёт"; exit 1\n' > "$LG/.claude/land-ready"; chmod +x "$LG/.claude/land-ready"
+OUT=$(lg develop wc); [ $? = 3 ] && printf '%s' "$OUT" | grep -q 'очередь — прогон develop идёт' \
+  || fail "land: .claude/land-ready не удержал вливание" "$OUT"
+git -C "$LG" cat-file -e develop:c 2>/dev/null && fail "land: влито при занятой очереди" ""
+printf '#!/bin/sh\n[ "$1" = develop ] || exit 9\nexit 0\n' > "$LG/.claude/land-ready"
+OUT=$(lg develop wc); [ $? = 0 ] && git -C "$LG" cat-file -e develop:c 2>/dev/null \
+  || fail "land: свободная очередь не пустила (или ветка не передана)" "$OUT"
+rm "$LG/.claude/land-ready"
 OUT=$(lg main wg); [ $? = 2 ] && printf '%s' "$OUT" | grep -q 'основная ветка' || fail "land --require-green: влил в main" "$OUT"
 # push-branch: своя ветка уходит, общая — нет.
 PB=$(mktemp -d); git init -q --bare "$PB/o.git"; git -C "$LG" remote add origin "$PB/o.git"

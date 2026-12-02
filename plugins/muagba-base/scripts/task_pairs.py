@@ -19,6 +19,10 @@
 вливания подряд, и при 4 исполнителях работали 2.0–2.2 (модель
 исследования разложения 24.11).
 
+Перед вливанием `land` спрашивает `.claude/land-ready <ветка фичи>`
+проекта, если он есть: не 0 — ничего не вливается, выход 3 («очередь:
+прогон прошлого вливания не закончился»).
+
 Выход 0 — пара допустима (слияние чистое), 1 — нет (причины или
 конфликтующие файлы в выводе), 2 — задача не найдена или вызов неверен.
 
@@ -279,6 +283,23 @@ def green(root: Path, sha: str) -> tuple[bool, str]:
     return ok, "гейт сдачи: " + ("дерево зелёное" if ok else "дерево не проверено зелёным")
 
 
+def ready(root: Path, target: str) -> tuple[bool, str]:
+    """Можно ли вливать в target сейчас — очередь вливания.
+
+    `.claude/land-ready` проекта (исполняемый, получает ветку; 0 — можно):
+    например, «прогон CI прошлого вливания закончился». Без очереди 16
+    вливаний в день при прогоне 15+ минут снимали друг друга: у наставника
+    за 27.11–02.12 из 80 прогонов develop ни одного зелёного, 61 снят.
+    Нет файла — очереди нет, вливать можно.
+    """
+    lr = root / ".claude" / "land-ready"
+    if not (lr.is_file() and os.access(lr, os.X_OK)):
+        return True, ""
+    r = subprocess.run([str(lr), target], cwd=root, capture_output=True, text=True)
+    why = (r.stdout + r.stderr).strip().splitlines()
+    return r.returncode == 0, why[-1] if why else f"код {r.returncode}"
+
+
 def land(root: Path, target: str, branches: list[str], dry: bool,
          require_green: bool = False) -> tuple[int, list[str]]:
     """Влить прошедшие ревью ветки в target по очереди, только --ff-only.
@@ -299,6 +320,9 @@ def land(root: Path, target: str, branches: list[str], dry: bool,
     out, landed, rebased, failed = [], [], [], []
     if dry:
         return simulate(root, target, branches)
+    ok, why = ready(root, target)
+    if not ok:
+        return 3, [f"{target}: очередь — {why}. Ничего не влито; повтори, когда прогон закончится"]
     for b in branches:
         if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{b}").returncode:
             out.append(f"{b}: нет такой ветки"); failed.append(b); continue
