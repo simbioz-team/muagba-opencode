@@ -69,6 +69,15 @@ if [[ "$CMD" == *muagba-guards-off* ]] || { [[ "$CMD" == *guards_switch.py* || "
         "это делает человек: попроси его выполнить '! ./.claude/guards off' в сессии."
 fi
 
+# Команда, роняющая машину (форк-бомба через `node -e`), — до проверки
+# снятых ограничений: их снимают ради свободы правок, а падение по памяти
+# убивает и сессии человека. Подробности — cmd_danger.py, machine_reason.
+MACHINE=$(printf '%s' "$CMD" | python3 "$(dirname "${BASH_SOURCE[0]}")/cmd_danger.py" --machine 2>/dev/null)
+if [ -n "$MACHINE" ]; then
+  CLASS=machine; TARGET=$(printf '%s' "$MACHINE" | sed -n 1p)
+  block "$(printf '%s' "$MACHINE" | sed -n 1p)" "$(printf '%s' "$MACHINE" | sed -n 2p)"
+fi
+
 WORK=$(work_dir)
 # Ограничения сняты человеком — разбор команд молчит.
 guards_off "$WORK" && exit 0

@@ -12,3 +12,10 @@ OK	chmod 644 file.txt
 OK	echo "не делай git reset --hard, это опасно"
 OK	grep -r "git push --force" docs/
 OK	cat docs/workflow.md
+BLOCK	node -e "process.chdir('/p/services/frontend'); process.argv=['node','jest','__tests__/lessons']; require('/p/services/frontend/node_modules/jest-cli/bin/jest.js');"
+BLOCK	cd /p && node --eval "require('./node_modules/vitest/vitest.mjs')"
+BLOCK	node -e "require('/p/node_modules/.bin/../jest/bin/jest')" &
+OK	node -e "console.log(require('./package.json').version)"
+OK	node node_modules/jest-cli/bin/jest.js __tests__/tracks --maxWorkers=2
+OK	cd services/frontend && npx jest __tests__/tracks
+OK	echo 'не запускай node -e "require(jest)"'
