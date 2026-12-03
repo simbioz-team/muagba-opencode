@@ -2678,6 +2678,43 @@ MUAGBA_HEAVY_DIR="$HS" bash "$CR/.claude/check.sh" --ready >/dev/null 2>&1
 MUAGBA_HEAVY_DIR="$HS" bash "$CR/.claude/check.sh" >/dev/null 2>&1
 [ -f "$CR/full.ran" ] || fail "check.sh: полная проверка не пошла" "$(ls "$CR")"
 rm -rf "$HS" "$CR"
+# Вложенный вызов идёт сразу: слот уже держит родитель (иначе check.sh,
+# державший слот, ждал бы сам себя при одном свободном).
+HS=$(mktemp -d)
+MUAGBA_HEAVY_SLOTS=1 MUAGBA_HEAVY_HELD=1 MUAGBA_HEAVY_DIR="$HS" timeout 5 "$HSB" -- true \
+  || fail "heavy-slot: вложенный вызов ждал слот" ""
+# Предел памяти: перерасход убивает прогон, а не сессию. Только где есть
+# systemd --user — на CI его может не быть, там heavy-slot идёт без предела.
+if systemd-run --user --scope --quiet -p MemoryMax=1G -- true >/dev/null 2>&1; then
+  MUAGBA_HEAVY_DIR="$HS" MUAGBA_HEAVY_MEM=40M "$HSB" -- python3 -c "x=bytearray(300*1024*1024)" >/dev/null 2>&1
+  [ $? = 137 ] || fail "heavy-slot: прогон сверх MUAGBA_HEAVY_MEM не убит" ""
+fi
+rm -rf "$HS"
+
+# --- heavy_guard: тяжёлое без слота не проходит (.claude/heavy-commands) -----
+# 03.12 14:37 исполнитель narta запустил pytest -n 6 мимо слота.
+HG=$(mktemp -d); git -C "$HG" init -q; mkdir -p "$HG/.claude"
+hg() { printf '{"tool_input":{"command":%s},"cwd":"%s"}' \
+  "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$HG" \
+  | bash "$SCRIPTS/guard-bash.sh" >/dev/null 2>&1; echo $?; }
+[ "$(hg 'npx jest a')" = 0 ] || fail "heavy_guard: без файла списка не no-op" ""
+cp "$TEMPLATE/.claude/heavy-commands" "$HG/.claude/"
+while IFS=$'\t' read -r want c; do
+  got=$(hg "$c"); [ "$got" = 2 ] && got=BLOCK || got=OK
+  [ "$got" = "$want" ] || fail "heavy_guard: ждали $want, вышло $got" "$c"
+done <<'CASES'
+BLOCK	cd services/frontend && npx jest __tests__/x
+BLOCK	CI=1 uv run pytest -q -n 6
+BLOCK	python manage.py test courses
+BLOCK	docker run --rm img npx jest a
+BLOCK	npx tsc --noEmit -p tsconfig.json
+OK	./.claude/heavy-slot -- npx jest x
+OK	grep -rn jest src
+OK	cat jest.config.js
+OK	npm run lint
+OK	uv run pytest -q tests/test_one.py
+CASES
+rm -rf "$HG"
 
 # --- setup_state: согласованность базы с самой собой ------------------------
 python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \

@@ -79,6 +79,16 @@ if [ -n "$MACHINE" ]; then
 fi
 
 WORK=$(work_dir)
+# Тяжёлый прогон без слота (.claude/heavy-commands проекта, ADR-0021) — тоже
+# до снятых ограничений: перерасход памяти закрывает вкладки с сессиями.
+# Список берём у проекта рабочей директории; нет файла — no-op.
+HEAVY_ROOT=$(owner_dir "$WORK/.") || HEAVY_ROOT="$WORK"
+HEAVY=$(printf '%s' "$CMD" | python3 "$(dirname "${BASH_SOURCE[0]}")/heavy_guard.py" "$HEAVY_ROOT" 2>/dev/null)
+if [ -n "$HEAVY" ]; then
+  CLASS=heavy; TARGET=""
+  block "$(printf '%s' "$HEAVY" | sed -n 1p)" "$(printf '%s' "$HEAVY" | sed -n 2p)"
+fi
+
 # Ограничения сняты человеком — разбор команд молчит.
 guards_off "$WORK" && exit 0
 
