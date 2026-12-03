@@ -23,7 +23,8 @@ from shell_split import segments
 # Читающие команды: `grep jest`, `cat jest.config.js` — упоминание, не прогон.
 READERS = {"grep", "egrep", "rg", "cat", "echo", "printf", "sed", "awk", "head",
            "tail", "less", "ls", "find", "git", "which", "type", "man", "wc",
-           "diff", "file", "stat", "tee"}
+           "diff", "file", "stat", "tee", "gh", "jq", "curl"}
+SHELLS = {"sh", "bash", "zsh", "dash"}
 
 
 def patterns(root: Path) -> list[re.Pattern]:
@@ -44,13 +45,11 @@ def patterns(root: Path) -> list[re.Pattern]:
     return out
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        return 0
-    pats = patterns(Path(sys.argv[1]))
-    if not pats:
-        return 0
-    command = sys.stdin.read()
+def check(command: str, pats: list[re.Pattern], depth: int = 0) -> tuple[str, str] | None:
+    """Ищем только в исполняемой части. Аргумент с пробелами — текст
+    (`gh pr create --body "…jest --maxWorkers=2…"`, `git commit -m`), а не
+    команда: 03.12 так отклонили PR coord. Исключение — `sh -c "<команда>"`:
+    её разбираем заново, иначе `docker run … sh -c "npx jest"` прошёл бы."""
     for parts in segments(command):
         while parts and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", parts[0]):
             parts = parts[1:]  # VAR=знач перед командой
@@ -59,14 +58,35 @@ def main() -> int:
         names = [p.rsplit("/", 1)[-1] for p in parts]
         if "heavy-slot" in names or names[0] in READERS:
             continue
-        line = " ".join(parts)
+        words = []
+        for i, tok in enumerate(parts):
+            if not any(ch.isspace() for ch in tok):
+                words.append(tok)
+            elif i and parts[i - 1] == "-c" and SHELLS & set(names[:i]) and depth < 3:
+                inner = check(tok, pats, depth + 1)
+                if inner:
+                    return inner
+        line = " ".join(words)
         for p in pats:
             if p.search(line):
-                print(f"тяжёлый прогон без слота («{p.pattern}» из .claude/heavy-commands)")
-                print(f"запусти: ./.claude/heavy-slot -- {line[:160]} — не больше двух "
-                      "прогонов на машину, у каждого предел памяти. Слот может ждать "
-                      "дольше 2 минут: дай команде timeout 600000 или run_in_background.")
-                return 1
+                return (f"тяжёлый прогон без слота («{p.pattern}» из .claude/heavy-commands)",
+                        f"запусти: ./.claude/heavy-slot -- {' '.join(parts)[:160]} — не больше двух "
+                        "прогонов на машину, у каждого предел памяти. Слот может ждать "
+                        "дольше 2 минут: дай команде timeout 600000 или run_in_background.")
+    return None
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        return 0
+    pats = patterns(Path(sys.argv[1]))
+    if not pats:
+        return 0
+    hit = check(sys.stdin.read(), pats)
+    if hit:
+        print(hit[0])
+        print(hit[1])
+        return 1
     return 0
 
 

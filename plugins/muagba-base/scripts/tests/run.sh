@@ -2715,6 +2715,11 @@ OK	grep -rn jest src
 OK	cat jest.config.js
 OK	npm run lint
 OK	uv run pytest -q tests/test_one.py
+OK	gh pr create --title t --body "прогнал jest --maxWorkers=2, pytest -n 4"
+OK	python3 -c "print('npx jest')"
+OK	git commit -m "jest: предел воркеров"
+BLOCK	docker run --rm img sh -c "cd /app && npx jest a"
+BLOCK	bash -c "uv run pytest -n 6"
 CASES
 rm -rf "$HG"
 
