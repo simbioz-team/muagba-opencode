@@ -2631,7 +2631,7 @@ cp "$TEMPLATE/docs/workflow.md" "$CD/docs/workflow.md"
 python3 - "$CD/docs/workflow.md" <<'PY'
 import re,sys
 p=sys.argv[1]; s=open(p).read()
-s=re.sub(r"\| <база:[^|]*> \|", "| как в базе |", s)
+s=re.sub(r"<база:[^|]*>", "как в базе", s)
 open(p,"w").write(s)
 PY
 [ "$(verdict "$CD" cycle.delivery)" = "ok" ] || fail "cycle.delivery: все строки решены, а проба красная" "$(detail "$CD" cycle.delivery)"
@@ -2643,6 +2643,19 @@ open(p,"w").write(s)
 PY
 [ "$(verdict "$CD" cycle.delivery)" = "fail" ] && detail "$CD" cycle.delivery | grep -q 'Пропуск в прод' \
   || fail "cycle.delivery: нерешённая строка не названа" "$(detail "$CD" cycle.delivery)"
+# Ось без одной ячейки — не описана: срочный маршрут без выкатки.
+python3 - "$CD/docs/workflow.md" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read()
+s=s.replace("| Пропуск в прод | <база: решить> |","| Пропуск в прод | как в базе |")
+i=s.index("| Срочный |"); j=s.index("\n",i)
+cells=s[i:j].split("|"); cells[-2]=" <база: решить> "; s=s[:i]+"|".join(cells)+s[j:]
+s=s.replace("| Миграция данных | как в базе |","")
+open(p,"w").write(s)
+PY
+D=$(detail "$CD" cycle.delivery)
+[ "$(verdict "$CD" cycle.delivery)" = "fail" ] && printf '%s' "$D" | grep -q 'Маршрут — Срочный' && printf '%s' "$D" | grep -q 'миграция данных' \
+  || fail "cycle.delivery: ось без ячейки или строки не названа" "$D"
 rm -rf "$CD"
 
 # --- heavy-slot: не больше N тяжёлых прогонов на машину (ADR-0021) ----------
