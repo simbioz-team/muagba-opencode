@@ -2423,27 +2423,33 @@ wtree() {  # <имя> → дерево agent-<имя> с веткой b-<имя>
   git -C "$WM/.claude/worktrees/agent-$1" add "$1.txt"
   git -C "$WM/.claude/worktrees/agent-$1" -c user.email=t@t -c user.name=t commit -q -m "$1"
 }
-for n in merged squash feat open dirty locked fresh; do wtree $n; done
+for n in merged squash feat open dirty locked fresh rebased ownenv; do wtree $n; done
 wg merge -q --no-edit b-merged
+wg cherry-pick b-rebased >/dev/null 2>&1   # вливание rebase'ом: тот же патч, другой коммит
+wg merge -q --no-edit b-ownenv
+echo "A=1" > "$WM/.env"; echo "SECRET=only-here" > "$WM/.claude/worktrees/agent-ownenv/.env"
+mkdir -p "$WM/.claude/worktrees/agent-orphan/sub" "$WM/.claude/worktrees/agent-orphanenv"
+echo "A=1" > "$WM/.claude/worktrees/agent-orphan/.env"; echo "B=2" > "$WM/.claude/worktrees/agent-orphanenv/.env"
 git -C "$WM" checkout -q b-squash -- squash.txt && wg commit -q -m "squash"   # склейка
 git -C "$WM/.claude/worktrees/agent-feat" push -q origin HEAD:refs/heads/feature/x 2>/dev/null
 wg push -q origin main 2>/dev/null
 echo x > "$WM/.claude/worktrees/agent-dirty/new.txt"
 wg worktree lock "$WM/.claude/worktrees/agent-locked"
 OLD=$(date -d '-5 hours' +%Y%m%d%H%M 2>/dev/null || date -v-5H +%Y%m%d%H%M)
-for n in merged squash feat open dirty locked; do
+for n in merged squash feat open dirty locked rebased ownenv; do
   touch -t "$OLD" "$WM/.claude/worktrees/agent-$n" "$WM/.git/worktrees/agent-$n/index" "$WM/.git/worktrees/agent-$n/HEAD"
 done
+touch -t "$OLD" "$WM/.claude/worktrees/agent-orphan" "$WM/.claude/worktrees/agent-orphanenv"
 WOUT=$(python3 "$SCRIPTS/worktree_clean.py" run "$WM")
-for n in merged squash feat; do
+for n in merged squash feat rebased orphan; do
   [ ! -d "$WM/.claude/worktrees/agent-$n" ] || fail "worktree_clean: слитое ($n) не убрано" "$WOUT"
 done
-for n in open dirty locked fresh; do
+for n in open dirty locked fresh ownenv orphanenv; do
   [ -d "$WM/.claude/worktrees/agent-$n" ] || fail "worktree_clean: убрано то, что убирать нельзя ($n)" "$WOUT"
 done
 git -C "$WM" rev-parse -q --verify b-merged >/dev/null && fail "worktree_clean: ветка слитого не снята" ""
 git -C "$WM" rev-parse -q --verify b-squash >/dev/null || fail "worktree_clean: ветка склейки снята (-d её не снимает)" ""
-grep -q 'убрано 3' "$WM/.claude/logs/worktree-clean.log" || fail "worktree_clean: нет журнала" "$(cat "$WM/.claude/logs/worktree-clean.log" 2>/dev/null)"
+grep -q 'убрано 5' "$WM/.claude/logs/worktree-clean.log" || fail "worktree_clean: нет журнала" "$(cat "$WM/.claude/logs/worktree-clean.log" 2>/dev/null)"
 # hook: команда без слияния — ничего; без деревьев агентов — no-op.
 printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_input":{"command":"ls"}}' "$WM" \
   | python3 "$SCRIPTS/worktree_clean.py" hook || fail "worktree_clean hook: код не 0" ""

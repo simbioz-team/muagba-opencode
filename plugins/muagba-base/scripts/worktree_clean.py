@@ -13,7 +13,17 @@ Claude Code убирает дерево сабагента, только есл�
   - чистое: `git status --porcelain` пуст, неотслеживаемых тоже нет;
   - слито: HEAD — предок основной ветки, либо его изменения в ней уже есть
     (слияние со склейкой: `git merge-tree` с основной веткой даёт её же
-    дерево), либо HEAD уже в другой ветке на сервере (влито в ветку фичи).
+    дерево; rebase или cherry-pick: `git cherry` не находит ни одного
+    коммита, которого нет в основной), либо HEAD уже в другой ветке на
+    сервере (влито в ветку фичи);
+  - `.env` дерева — копия: каждая его строка есть в `.env` основного
+    checkout'а. Своя строка — дерево остаётся: вернуть её неоткуда.
+Осиротевший каталог `agent-*` — git его уже не знает (дерево снято, а
+файлы остались) — убирается, если не трогался столько же и `.env` в нём
+копия. Файлы, созданные контейнером от root (`.hypothesis`, кэши), снять
+не выйдет: каталог остаётся, журнал называет его и причину.
+У наставника и narta 03.12 вливали rebase'ом: 29 слитых деревьев (28 ГБ)
+проверка не узнала, 132 осиротевших каталога копились рядом.
     Основная ветка — `origin/HEAD`, `origin/develop`, `origin/main`,
     `origin/master`, какие есть; сеть не трогается.
 Удаление — `git worktree remove` без `--force`, ветка — `git branch -d`:
@@ -75,6 +85,11 @@ def merged(main: Path, head: str, base_shas: list[str], branch: str = "") -> str
             tree = r.stdout.split("\n", 1)[0].strip()
             if tree and tree == git(main, "rev-parse", b + "^{tree}").stdout.strip():
                 return "squash"
+    for b in base_shas:
+        ch = git(main, "cherry", b, head)
+        lines = ch.stdout.split()
+        if ch.returncode == 0 and lines and "+" not in lines:
+            return "rebase"
     # Влито в ветку фичи, которая уже на сервере: работа сохранена и
     # продолжается там, а не в этом дереве. Своя ветка дерева не в счёт.
     own = {"origin/" + branch} if branch else set()
@@ -109,6 +124,31 @@ def touched_h(tree: Path) -> float:
     return (time.time() - m) / 3600
 
 
+def env_copy(tree: Path, main: Path) -> bool:
+    e = tree / ".env"
+    if not e.is_file():
+        return True
+    try:
+        mine = set((main / ".env").read_text(errors="ignore").splitlines())
+        return all(l in mine for l in e.read_text(errors="ignore").splitlines())
+    except OSError:
+        return False
+
+
+def drop_dir(d: Path) -> str:
+    """Снять осиротевший каталог; вернуть причину, если не вышло."""
+    import shutil
+    errs = []
+    shutil.rmtree(d, onerror=lambda f, p, e: errs.append(p))
+    if not d.exists():
+        return ""
+    try:
+        other = next((p for p in errs if Path(p).exists() and Path(p).stat().st_uid != os.getuid()), None)
+    except OSError:
+        other = None
+    return f"файлы другого владельца ({other}) — снять от него (docker от root)" if other else "не удалось удалить"
+
+
 def run(main: Path, dry: bool) -> dict:
     age = float(os.environ.get("MUAGBA_WORKTREE_CLEAN_AGE_H", "3"))
     base_shas = bases(main)
@@ -119,19 +159,30 @@ def run(main: Path, dry: bool) -> dict:
 
     if not base_shas:
         return res
+    known = set()
     for info in agent_trees(main):
+        known.add(os.path.realpath(info["worktree"]))
         tree = Path(info["worktree"])
         if "locked" in info:
             skip("заблокировано"); continue
         if touched_h(tree) < age:
             skip("свежее"); continue
+        if not env_copy(tree, main):
+            skip("свой .env"); continue
         st = git(tree, "status", "--porcelain")
         if st.returncode or st.stdout.strip():
             skip("с правками"); continue
         branch = info.get("branch", "").removeprefix("refs/heads/")
         how = merged(main, info.get("HEAD", ""), base_shas, branch)
         if not how:
-            skip("не слито"); continue
+            # Свои коммиты, которых нет в основной: работа брошена или ждёт.
+            # Убрать без человека нельзя — но и копиться молча не должно:
+            # у narta 03.12 таких 66 (39 ГБ). Старые журнал называет.
+            if touched_h(tree) > 48:
+                skip("не слито, старше 2 дн"); res.setdefault("stale", []).append(tree.name)
+            else:
+                skip("не слито")
+            continue
         if dry:
             res["removed"].append((tree.name, branch, how)); continue
         r = git(main, "worktree", "remove", str(tree))
@@ -141,11 +192,30 @@ def run(main: Path, dry: bool) -> dict:
         if branch and how == "ancestor":
             git(main, "branch", "-d", branch)
         res["removed"].append((tree.name, branch, how))
+    wdir = main / ".claude" / "worktrees"
+    for d in sorted(wdir.glob("agent-*")) if wdir.is_dir() else []:
+        if not d.is_dir() or os.path.realpath(d) in known:
+            continue
+        if (d / ".git").exists() and git(d, "rev-parse", "--git-dir").returncode == 0:
+            continue  # git его знает (дерево другого репозитория или живое)
+        try:
+            if (time.time() - d.stat().st_mtime) / 3600 < age:
+                skip("свежее"); continue
+        except OSError:
+            continue
+        if not env_copy(d, main):
+            skip("свой .env"); continue
+        if dry:
+            res["removed"].append((d.name, "", "сирота")); continue
+        why = drop_dir(d)
+        if why:
+            res["failed"].append((d.name, [why])); continue
+        res["removed"].append((d.name, "", "сирота"))
     return res
 
 
 def log(main: Path, res: dict) -> None:
-    if not (res["removed"] or res["failed"]):
+    if not (res["removed"] or res["failed"] or res.get("stale")):
         return
     d = main / ".claude" / "logs"
     try:
@@ -153,7 +223,9 @@ def log(main: Path, res: dict) -> None:
         with open(d / "worktree-clean.log", "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} убрано {len(res['removed'])}"
                     f" ({', '.join(n for n, _, _ in res['removed'])}); пропущено {res['skipped']};"
-                    f" отказов {len(res['failed'])} {res['failed']}\n")
+                    f" отказов {len(res['failed'])} {res['failed']}"
+                    + (f"; не слито старше 2 дн — решить: {', '.join(res['stale'])}" if res.get("stale") else "")
+                    + "\n")
     except OSError:
         pass
 
@@ -172,6 +244,8 @@ def cmd_run(path: str, dry: bool) -> int:
         print(f"  {n} {b} ({how})")
     for n, e in res["failed"]:
         print(f"  отказ: {n} {e}")
+    if res.get("stale"):
+        print(f"  не слито, старше 2 дн ({len(res['stale'])}) — решить, влить или бросить: {', '.join(res['stale'])}")
     return 0
 
 
