@@ -2686,8 +2686,10 @@ MUAGBA_HEAVY_SLOTS=1 MUAGBA_HEAVY_HELD=1 MUAGBA_HEAVY_DIR="$HS" timeout 5 "$HSB"
 # Предел памяти: перерасход убивает прогон, а не сессию. Только где есть
 # systemd --user — на CI его может не быть, там heavy-slot идёт без предела.
 if systemd-run --user --scope --quiet -p MemoryMax=1G -- true >/dev/null 2>&1; then
-  MUAGBA_HEAVY_DIR="$HS" MUAGBA_HEAVY_MEM=40M "$HSB" -- python3 -c "x=bytearray(300*1024*1024)" >/dev/null 2>&1
-  [ $? = 137 ] || fail "heavy-slot: прогон сверх MUAGBA_HEAVY_MEM не убит" ""
+  # Предел читаем из группы прогона, а не проверяем убийством: настоящий
+  # OOM в тесте пишет в журнал ядра и пугает человека уведомлением.
+  MAX=$(MUAGBA_HEAVY_DIR="$HS" MUAGBA_HEAVY_MEM=40M "$HSB" -- sh -c 'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"' 2>/dev/null)
+  [ "$MAX" = $((40*1024*1024)) ] || fail "heavy-slot: прогон не получил предел MUAGBA_HEAVY_MEM" "memory.max=$MAX"
 fi
 rm -rf "$HS"
 
