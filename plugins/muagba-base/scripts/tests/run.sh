@@ -2622,6 +2622,50 @@ python3 "$SCRIPTS/plugin_scope.py" --root "$PS/none" --home "$PS/home" >/dev/nul
   || fail "plugin_scope: без .claude/ — no-op" ""
 rm -rf "$PS"
 
+# --- cycle.delivery: конвейер поставки решён по каждой строке (ADR-0021) ------
+# Заготовка «база: …» — не ответ: молча принятое по умолчанию никто не
+# утверждал. У наставника тесты после слияния дали неделю красной develop.
+CD=$(mktemp -d); mkdir -p "$CD/docs" "$CD/.claude"
+cp "$TEMPLATE/docs/workflow.md" "$CD/docs/workflow.md"
+[ "$(verdict "$CD" cycle.delivery)" = "fail" ] || fail "cycle.delivery: заготовка каркаса принята за решение" ""
+python3 - "$CD/docs/workflow.md" <<'PY'
+import re,sys
+p=sys.argv[1]; s=open(p).read()
+s=re.sub(r"\| <база:[^|]*> \|", "| как в базе |", s)
+open(p,"w").write(s)
+PY
+[ "$(verdict "$CD" cycle.delivery)" = "ok" ] || fail "cycle.delivery: все строки решены, а проба красная" "$(detail "$CD" cycle.delivery)"
+python3 - "$CD/docs/workflow.md" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read()
+s=s.replace("| Пропуск в прод | как в базе |","| Пропуск в прод | <база: решить> |")
+open(p,"w").write(s)
+PY
+[ "$(verdict "$CD" cycle.delivery)" = "fail" ] && detail "$CD" cycle.delivery | grep -q 'Пропуск в прод' \
+  || fail "cycle.delivery: нерешённая строка не названа" "$(detail "$CD" cycle.delivery)"
+rm -rf "$CD"
+
+# --- heavy-slot: не больше N тяжёлых прогонов на машину (ADR-0021) ----------
+# 02–03.12 пять сессий разом гоняли jest — 1367 процессов node, машина упала.
+HS=$(mktemp -d); HSB="$TEMPLATE/.claude/heavy-slot"
+hs() { MUAGBA_HEAVY_DIR="$HS" MUAGBA_HEAVY_POLL=0.1 "$HSB" "$@"; }
+MUAGBA_HEAVY_SLOTS=1 hs -- sleep 1.5 & HSP=$!
+sleep 0.3
+T0=$(date +%s%N); MUAGBA_HEAVY_SLOTS=1 hs -- true 2>/dev/null; T1=$(date +%s%N)
+wait $HSP
+[ $(( (T1 - T0) / 1000000 )) -ge 900 ] || fail "heavy-slot: второй прогон не ждал занятый слот" "$(( (T1 - T0) / 1000000 )) мс"
+MUAGBA_HEAVY_SLOTS=2 hs -- sh -c 'exit 7'; [ $? = 7 ] || fail "heavy-slot: код команды потерян" ""
+MUAGBA_HEAVY_SLOTS=0 hs -- sh -c 'exit 3'; [ $? = 3 ] || fail "heavy-slot: без предела команда не идёт напрямую" ""
+# check.sh --ready: цель check-ready через слот, полная не идёт.
+CR=$(mktemp -d); mkdir -p "$CR/.claude"
+cp "$TEMPLATE/.claude/check.sh" "$TEMPLATE/.claude/check-frames.py" "$HSB" "$CR/.claude/"
+printf 'check-ready:\n\ttouch ready.ran\ncheck:\n\ttouch full.ran\n' > "$CR/Makefile"
+MUAGBA_HEAVY_DIR="$HS" bash "$CR/.claude/check.sh" --ready >/dev/null 2>&1
+[ -f "$CR/ready.ran" ] && [ ! -f "$CR/full.ran" ] || fail "check.sh --ready: шла не цель check-ready" "$(ls "$CR")"
+MUAGBA_HEAVY_DIR="$HS" bash "$CR/.claude/check.sh" >/dev/null 2>&1
+[ -f "$CR/full.ran" ] || fail "check.sh: полная проверка не пошла" "$(ls "$CR")"
+rm -rf "$HS" "$CR"
+
 # --- setup_state: согласованность базы с самой собой ------------------------
 python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \
   || fail "setup_state --check-spec" "реестр проб разошёлся с docs/gates.md"

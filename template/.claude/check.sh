@@ -32,6 +32,13 @@
 # Ход координатора (Stop) засчитывает зелёное исполнителя (SubagentStop) на
 # том же дереве, обратное — нет. Значит, часть Stop не шире SubagentStop.
 #
+# Третий режим — `--ready`: локальный набор «фича готова» (ADR-0021 базы,
+# docs/workflow.md → «Конвейер поставки»). Не полный набор, а то, что
+# дёшево и ловит большую часть: быстрая часть, тесты затронутого без
+# тяжёлых, тесты своих миграций — цель check-ready. Полная проверка — в CI
+# до слияния, отметки ставит только он. Полная и --ready идут через
+# .claude/heavy-slot: на машине не больше двух тяжёлых прогонов разом.
+#
 # Пока проект не настроен — автоопределение. Как только стек выбран,
 # замени тело на явные команды: явное лучше угаданного.
 set -uo pipefail
@@ -66,6 +73,13 @@ has_target() {  # <имя> — цель в Makefile, justfile или скрип�
     || { [ -f justfile ] && grep -qE "^$1:" justfile; } \
     || { [ -f package.json ] && grep -q "\"${1/-/:}\"" package.json; }
 }
+heavy_target() {  # <имя> — то же, что run_target, но со слотом на машину
+  if [ -x .claude/heavy-slot ]; then
+    if [ -f Makefile ] && grep -qE "^$1:" Makefile; then run ./.claude/heavy-slot -- make "$1"
+    elif [ -f justfile ] && grep -qE "^$1:" justfile; then run ./.claude/heavy-slot -- just "$1"
+    else run ./.claude/heavy-slot -- npm run "${1/-/:}"; fi
+  else run_target "$1"; fi
+}
 run_target() {  # <имя>
   if [ -f Makefile ] && grep -qE "^$1:" Makefile; then run make "$1"
   elif [ -f justfile ] && grep -qE "^$1:" justfile; then run just "$1"
@@ -96,8 +110,13 @@ if [ -n "${MUAGBA_GATE_EVENT:-}" ]; then
   fi
 fi
 
+if [ "${1:-}" = --ready ]; then
+  if has_target check-ready; then heavy_target check-ready; exit 0; fi
+  echo "check.sh --ready: цели check-ready нет — идёт полная проверка"
+fi
+
 if has_target check; then
-  run_target check
+  heavy_target check
 else
   echo "check.sh: проверка кода ещё не настроена (этап Э6) — гейта нет."
 fi

@@ -7,7 +7,8 @@
     {"path": ".claude/night-switch", "exec": true, "create": true, "requires": ".claude/night/settings.json"},
     {"path": ".claude/guards", "exec": true, "create": true},
     {"path": ".claude/push-branch", "exec": true, "create": true},
-    {"path": ".claude/land", "exec": true, "create": true}
+    {"path": ".claude/land", "exec": true, "create": true},
+    {"path": ".claude/heavy-slot", "exec": true, "create": true}
   ],
   "blocks": [
     {"path": "AGENTS.md", "id": "base-rules"}

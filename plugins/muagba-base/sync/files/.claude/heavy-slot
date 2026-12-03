@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Тяжёлый прогон — только со слотом: не больше N на машину (ADR-0021 базы).
+
+    ./.claude/heavy-slot -- <команда> [аргументы]
+
+Полный набор тестов, jest, сборка фронта, «готово»-проверка — каждая берёт
+слот, остальные ждут, а не стартуют разом. Слоты общие для всех проектов и
+рабочих деревьев на машине: память у них одна. 02–03.12 пять сессий
+наставника одновременно гоняли jest без предела процессов — до 1367
+процессов node, 46 ГБ, машина дважды упала.
+
+MUAGBA_HEAVY_SLOTS — сколько слотов (по умолчанию 2; 0 — без предела).
+MUAGBA_HEAVY_DIR — где лежат слоты (по умолчанию ~/.cache/muagba/heavy).
+Слот держит блокировка файла: процесс умер — слот свободен сам.
+Код возврата — код команды.
+"""
+import fcntl
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if not args:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        n = int(os.environ.get("MUAGBA_HEAVY_SLOTS", "2"))
+    except ValueError:
+        n = 2
+    if n <= 0:
+        return subprocess.call(args)
+    d = Path(os.environ.get("MUAGBA_HEAVY_DIR") or Path.home() / ".cache" / "muagba" / "heavy")
+    d.mkdir(parents=True, exist_ok=True)
+    poll = float(os.environ.get("MUAGBA_HEAVY_POLL", "5"))
+    said = False
+    while True:
+        for i in range(n):
+            f = open(d / f"slot-{i}", "a+")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                f.close()
+                continue
+            f.seek(0); f.truncate()
+            f.write(f"{os.getpid()} {os.getcwd()} {' '.join(args)[:200]}\n"); f.flush()
+            try:
+                return subprocess.call(args)
+            finally:
+                f.close()
+        if not said:
+            busy = []
+            for i in range(n):
+                try:
+                    busy.append((d / f"slot-{i}").read_text().strip()[:120])
+                except OSError:
+                    pass
+            print(f"heavy-slot: заняты все {n} слота тяжёлых прогонов, жду:", *busy, sep="\n  ",
+                  file=sys.stderr, flush=True)
+            said = True
+        time.sleep(poll)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1506,6 +1506,47 @@ def pr_cycle_branching(c: Ctx) -> V:
     return c.frames("docs/workflow.md", "Ветки и мерж")
 
 
+DELIVERY_ROWS = (
+    ("маршрут", "Маршруты по типу задачи"),
+    ("до слияния", "Проверка до слияния"),
+    ("вливает", "Кто вливает и как"),
+    ("переиспольз", "Переиспользование результатов"),
+    ("локальн", "Локальный набор «готово»"),
+    ("по диффу", "Объём проверок по диффу"),
+    ("сбой", "Сбой инфраструктуры и мигающий тест"),
+    ("красн", "Красная основная ветка"),
+    ("прод", "Пропуск в прод"),
+    ("обратн", "Обратное вливание"),
+    ("бюджет", "Бюджеты времени"),
+)
+
+
+def pr_cycle_delivery(c: Ctx) -> V:
+    """Конвейер поставки решён по каждой строке (ADR-0021 базы).
+
+    Свойство, а не форма: у каждого из решений есть ответ проекта — «как в
+    базе», своё или «не нужно, потому что». Заготовка со слотом «база: …»
+    ответом не считается: молча принятое по умолчанию никто не утверждал.
+    """
+    text = c.read("docs/workflow.md")
+    if text is None:
+        return bad("нет docs/workflow.md", "завести docs/workflow.md")
+    body = section(text, "Конвейер поставки")
+    if body is None:
+        return bad("в docs/workflow.md нет раздела «Конвейер поставки»",
+                   "docs/workflow.md: раздел «Конвейер поставки» из каркаса базы")
+    rows = [r for t in tables(body) for r in t[1:]]
+    missing = []
+    for key, name in DELIVERY_ROWS:
+        row = next((r for r in rows if key in norm(r[0])), None)
+        if row is None or not any(meaningful(x) for x in row[1:]):
+            missing.append(name)
+    if missing:
+        return bad("не решено: " + ", ".join(missing),
+                   "docs/workflow.md → «Конвейер поставки»: «как в базе», своё или «не нужно, потому что …»")
+    return ok()
+
+
 def pr_cycle_rollback(c: Ctx) -> V:
     return c.frames("docs/workflow.md", "Откат")
 
@@ -1875,6 +1916,8 @@ PROBES = [
           fills=("docs/workflow.md", "Кто проверяет"), run=pr_cycle_review),
     Probe("cycle.branching", "Э9", "путь до основной ветки",
           fills=("docs/workflow.md", "Ветки и мерж"), run=pr_cycle_branching),
+    Probe("cycle.delivery", "Э9", "конвейер поставки решён по каждой строке",
+          fills=("docs/workflow.md", "Конвейер поставки"), run=pr_cycle_delivery),
     Probe("cycle.rollback", "Э9", "порядок отката записан",
           fills=("docs/workflow.md", "Откат"), run=pr_cycle_rollback),
     Probe("cycle.night", "Э9", "ночной режим настроен",
