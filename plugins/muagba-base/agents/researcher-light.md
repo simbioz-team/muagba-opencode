@@ -4,6 +4,7 @@ description: Находит в коде, журналах и документа�
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 model: haiku
 effort: medium
+autoCompactWindow: 200000
 color: cyan
 ---
 

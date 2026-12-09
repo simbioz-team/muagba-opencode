@@ -4,6 +4,7 @@ description: Исследует кодовую базу или внешние и
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 model: sonnet
 effort: medium
+autoCompactWindow: 200000
 color: cyan
 ---
 

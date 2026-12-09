@@ -4,6 +4,7 @@ description: Проверяет дифф задачи обычного испо�
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: high
+autoCompactWindow: 200000
 color: purple
 ---
 

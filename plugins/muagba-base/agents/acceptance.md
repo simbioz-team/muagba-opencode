@@ -4,6 +4,7 @@ description: Принимает готовую работу по заранее 
 disallowedTools: Write, Edit, NotebookEdit
 model: sonnet
 effort: medium
+autoCompactWindow: 200000
 color: yellow
 ---
 

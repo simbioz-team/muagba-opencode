@@ -1,7 +1,7 @@
 {
   "model": "sonnet",
   "effortLevel": "medium",
-  "autoCompactWindow": 300000,
+  "autoCompactWindow": 200000,
   "permissions": {
     "allow": [
       "Bash(./.claude/check.sh)",

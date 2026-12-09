@@ -4,6 +4,7 @@ description: Проверяет свежим взглядом то, где пр�
 tools: Read, Grep, Glob, Bash
 model: opus
 effort: medium
+autoCompactWindow: 200000
 color: purple
 ---
 

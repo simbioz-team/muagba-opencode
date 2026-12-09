@@ -1706,17 +1706,21 @@ detail "$OC" observe.compact | grep -q '300000 (.claude/settings.json → autoCo
 echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}' > "$OC/.claude/settings.local.json"
 detail "$OC" observe.compact | grep -q '200000 (.claude/settings.local.json → env' \
   || fail "observe.compact: переменная окружения не перебила настройку" "$(detail "$OC" observe.compact)"
-# Журнал напоминает раз в 150 000 — окно 200 000 сожмёт раньше.
+# Журнал напоминает на 75% окна: при 200 000 это 150 000, сжатие на ~167 000 —
+# успевает. При 120 000 75% (90 000) уже за точкой сжатия (~87 000).
 mkdir -p "$OC/docs/journal"
+[ "$(verdict "$OC" observe.compact)" = "ok" ] \
+  || fail "observe.compact: окно 200000 с журналом не принято" "$(detail "$OC" observe.compact)"
+echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "120000"}}' > "$OC/.claude/settings.local.json"
 detail "$OC" observe.compact | grep -q 'раньше напоминания' \
   || fail "observe.compact: напоминание журнала позже сжатия не замечено" "$(detail "$OC" observe.compact)"
-echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000", "MUAGBA_JOURNAL_EVERY": "100000"}}' > "$OC/.claude/settings.local.json"
+echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "120000", "MUAGBA_JOURNAL_EVERY": "60000"}}' > "$OC/.claude/settings.local.json"
 [ "$(verdict "$OC" observe.compact)" = "ok" ] \
-  || fail "observe.compact: порог журнала вдвое ниже окна не принят" "$(detail "$OC" observe.compact)"
+  || fail "observe.compact: порог журнала ниже точки сжатия не принят" "$(detail "$OC" observe.compact)"
 rm -rf "$OC"
 # Каркас ставит окно сам: новый проект зеленеет без вопроса «где это задать».
-python3 -c "import json,sys; assert json.load(open(sys.argv[1]))['autoCompactWindow'] == 300000" \
-  "$SCRIPTS/../../../template/.claude/settings.json" || fail "каркас: нет autoCompactWindow 300000" ""
+python3 -c "import json,sys; assert json.load(open(sys.argv[1]))['autoCompactWindow'] == 200000" \
+  "$SCRIPTS/../../../template/.claude/settings.json" || fail "каркас: нет autoCompactWindow 200000" ""
 
 # --- cycle.release: порядок выпуска ------------------------------------------
 # Слот каркаса — красный; «релизов нет» с причиной — законный ответ.
@@ -2471,6 +2475,9 @@ for R in "$SCRIPTS"/../agents/*.md; do
   FM=$(sed -n '2,/^---$/p' "$R")
   printf '%s\n' "$FM" | grep -q '^model: ' || fail "роль $(basename "$R") без model" ""
   printf '%s\n' "$FM" | grep -q '^effort: ' || fail "роль $(basename "$R") без effort" ""
+  # Окно сжатия субагента задаёт только его frontmatter: настройка сессии на
+  # роль не распространяется, а opus-роли выходили за 200K в 10–16% запросов.
+  printf '%s\n' "$FM" | grep -q '^autoCompactWindow: 200000' || fail "роль $(basename "$R") без autoCompactWindow" ""
 done
 # role_model: model в вызове роли базы — отказ. У наставника 01.12 приёмка
 # (sonnet) ушла на Opus вызовом, 27.11 implementer-deep (opus) — на Sonnet.

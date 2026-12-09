@@ -1698,29 +1698,39 @@ def compact_window(c: Ctx) -> tuple[int | None, str]:
     return None, ""
 
 
+# Запас Claude Code на выжимку: сжатие приходит на окне минус он (/context,
+# «Autocompact buffer»).
+COMPACT_RESERVE = 33_000
+
+
 def pr_observe_compact(c: Ctx) -> V:
     """Окно автосжатия задано проектом, и журнал успевает до сжатия.
 
     Без явного окна Claude Code берёт значение по умолчанию модели или
     эксперимента: на одной машине сжатие пришло на 150 000 токенов, хотя
     окно модели — миллион. Когда сожмётся ночная сессия, решает не проект.
-    Напоминание обновить журнал (`MUAGBA_JOURNAL_EVERY`, 150 000) должно
-    приходить хотя бы вдвое раньше окна, иначе сжатие опередит его.
+    Журнал должен успеть до сжатия. Сжатие приходит на окне минус запас на
+    выжимку (~33 000), а `journal_watch` напоминает на 75% окна или раньше —
+    по росту на `MUAGBA_JOURNAL_EVERY`. При окне 200 000 это 150 000 против
+    ~167 000: успевает. При окне до ~132 000 75% уже за точкой сжатия, и
+    тогда нужен порог роста ниже неё.
     """
     window, src = compact_window(c)
     if window is None:
         return bad("окно автосжатия не задано — его выбирает Claude Code по модели",
-                   ".claude/settings.json → \"autoCompactWindow\": 300000 (В10.5)")
+                   ".claude/settings.json → \"autoCompactWindow\": 200000 (В10.5)")
     every = 150000
     for rel in (".claude/settings.local.json", ".claude/settings.json"):
         v = ((c.json(rel) or {}).get("env") or {}).get("MUAGBA_JOURNAL_EVERY")
         if str(v or "").strip().isdigit():
             every = int(v)
             break
-    if c.p("docs/journal").is_dir() and every * 2 > window:
-        return bad(f"сжатие придёт раньше напоминания журнала: окно {window}, "
-                   f"напоминание раз в {every} ({src})",
-                   f"увеличить окно или env.MUAGBA_JOURNAL_EVERY ≤ {window // 2}")
+    compact_at = window - COMPACT_RESERVE
+    remind_at = min(every, window * 75 // 100)
+    if c.p("docs/journal").is_dir() and remind_at >= compact_at:
+        return bad(f"сжатие придёт раньше напоминания журнала: окно {window} "
+                   f"сжимает на ~{compact_at}, напоминание на {remind_at} ({src})",
+                   f"увеличить окно или env.MUAGBA_JOURNAL_EVERY < {compact_at}")
     return ok(f"{window} ({src})")
 
 

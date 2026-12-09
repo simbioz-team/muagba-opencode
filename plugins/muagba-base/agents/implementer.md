@@ -3,6 +3,7 @@ name: implementer
 description: Реализует ровно одну задачу из tasks.md в изолированном рабочем дереве и доводит её до зелёной проверки. Вызывать, когда задача уже сформулирована и нужен только код. Шаг с риском (конкурентность, транзакции, данные, деньги, вход, прод, состояние формы) или поиск причины сбоя — implementer-deep.
 model: sonnet
 effort: medium
+autoCompactWindow: 200000
 isolation: worktree
 memory: project
 color: green
