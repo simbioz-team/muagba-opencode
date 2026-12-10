@@ -1979,28 +1979,16 @@ git -C "$PB/o.git" rev-parse -q --verify wg >/dev/null || fail "push-branch: в�
 ( cd "$LG" && git switch -q wg && bash "$PB/pb" --force >/dev/null 2>&1 ); [ $? = 2 ] || fail "push-branch: принял аргументы" ""
 rm -rf "$LG" "$PB"
 
-# --- version_check: загружена та версия, что выпущена -----------------------
-VC=$(mktemp -d); mkdir -p "$VC/home" "$VC/cache/p/1.0.0/.claude-plugin" "$VC/mp/.claude-plugin" "$VC/mp/plugins/p/.claude-plugin"
-echo '{"name":"p","version":"1.0.0"}' > "$VC/cache/p/1.0.0/.claude-plugin/plugin.json"
-echo '{"plugins":[{"name":"p","source":"./plugins/p"}]}' > "$VC/mp/.claude-plugin/marketplace.json"
-echo '{"name":"p","version":"1.0.0"}' > "$VC/mp/plugins/p/.claude-plugin/plugin.json"
-( cd "$VC/mp" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm r && git tag p--v1.0.0 )
-SHA=$(git -C "$VC/mp" rev-parse HEAD)
-echo "{\"mp\":{\"installLocation\":\"$VC/mp\"}}" > "$VC/home/known_marketplaces.json"
-inst() { echo "{\"plugins\":{\"p@mp\":[{\"scope\":\"project\",\"installPath\":\"$VC/cache/p/1.0.0\",\"version\":\"1.0.0\",\"gitCommitSha\":\"$1\"}]}}" > "$VC/home/installed_plugins.json"; }
-vc() { CLAUDE_PLUGIN_ROOT="$VC/cache/p/1.0.0" MUAGBA_PLUGINS_HOME="$VC/home" python3 "$SCRIPTS/version_check.py"; }
-inst "$SHA"
-[ -z "$(vc)" ] || fail "version_check: выпущенная и свежая версия вызвала предупреждение" "$(vc)"
-echo '{"name":"p","version":"1.1.0"}' > "$VC/mp/plugins/p/.claude-plugin/plugin.json"
-vc | grep -q 'в маркетплейсе уже 1.1.0.*--scope project' \
-  || fail "version_check: устаревшая версия не замечена" "$(vc)"
-echo '{"name":"p","version":"1.0.0"}' > "$VC/mp/plugins/p/.claude-plugin/plugin.json"
-inst "0000000000000000000000000000000000000000"
-vc | grep -q 'собрана не из выпуска' || fail "version_check: сборка не из тега не замечена" "$(vc)"
-git -C "$VC/mp" tag -d p--v1.0.0 >/dev/null
-vc | grep -q 'нет среди выпусков' || fail "version_check: версия без тега не замечена" "$(vc)"
-[ -z "$(MUAGBA_PLUGINS_HOME="$VC/home" python3 "$SCRIPTS/version_check.py")" ] \
-  || fail "version_check: без CLAUDE_PLUGIN_ROOT не молчит" ""
+# --- version_check: версия пакета и тег -------------------------------------
+VC=$(mktemp -d); git -C "$VC" init -q
+echo '{"name":"muagba-opencode","version":"1.0.0"}' > "$VC/package.json"
+git -C "$VC" add -A; git -C "$VC" -c user.email=t@t -c user.name=t commit -qm r; git -C "$VC" tag v1.0.0
+vc() { MUAGBA_PLUGIN_ROOT="$VC" python3 "$SCRIPTS/version_check.py"; }
+[ -z "$(vc)" ] || fail "version_check: выпущенная версия вызвала предупреждение" "$(vc)"
+echo x > "$VC/next"; git -C "$VC" add -A; git -C "$VC" -c user.email=t@t -c user.name=t commit -qm next
+vc | grep -q 'не из тега v1.0.0' || fail "version_check: сборка не из тега не замечена" "$(vc)"
+git -C "$VC" tag v2.0.0
+vc | grep -q 'уже есть v2.0.0' || fail "version_check: новый тег не замечен" "$(vc)"
 rm -rf "$VC"
 
 # --- ожидание подтверждения и долгие команды --------------------------------
