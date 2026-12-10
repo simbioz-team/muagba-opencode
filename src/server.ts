@@ -554,6 +554,8 @@ export default Plugin.define({
         agent: meta.agent,
         decision: result.ok ? "pass" : "block",
         duration_ms: result.durationMs,
+        code: result.code,
+        ...(result.ok ? {} : { output_tail: result.output.slice(-400) }),
       }
       logEvent("gate", record)
       if (result.ok) {

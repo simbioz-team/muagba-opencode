@@ -10,6 +10,7 @@ export interface GateResult {
   output: string
   durationMs: number
   timedOut: boolean
+  code: number
 }
 
 export interface TreeState {
@@ -87,7 +88,7 @@ export async function runGate(
   const started = Date.now()
   const check = join(agentDir(root), "check.sh")
   if (!existsSync(check)) {
-    return { ok: true, output: "", durationMs: 0, timedOut: false }
+    return { ok: true, output: "", durationMs: 0, timedOut: false, code: 0 }
   }
   const result = await runScript(check, {
     cwd: root,
@@ -103,6 +104,7 @@ export async function runGate(
     output,
     durationMs: Date.now() - started,
     timedOut: result.timedOut,
+    code: result.code,
   }
 }
 

@@ -1628,14 +1628,14 @@ def pr_cycle_night(c: Ctx) -> V:
     cfg = c.json(".opencode/night/settings.json")
     if cfg is None:
         return bad("ночной режим не настроен: нет .opencode/night/settings.json",
-                   "взять .opencode/night/ и .opencode/claude-night из каркаса, поправить "
+                   "взять .opencode/night/ и .opencode/opencode-night из каркаса, поправить "
                    "схему веток (В9.11)")
-    launcher = c.p(".opencode/claude-night")
+    launcher = c.p(".opencode/opencode-night")
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
-        return bad("нет исполняемого .opencode/claude-night — ночь запускать нечем",
+        return bad("нет исполняемого .opencode/opencode-night — ночь запускать нечем",
                    "взять из каркаса, chmod +x")
     prot = protected_patterns_of(c)
-    missing = [p for p in (".opencode/night/settings.json", ".opencode/claude-night")
+    missing = [p for p in (".opencode/night/settings.json", ".opencode/opencode-night")
                if not any(p == x or p.startswith(x.rstrip("/") + "/") for x in prot)]
     if missing:
         return bad(f"не под защитой: {', '.join(missing)} — агент расширил бы себе права на следующую ночь",
