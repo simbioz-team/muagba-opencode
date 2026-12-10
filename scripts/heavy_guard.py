@@ -3,11 +3,11 @@
 
     printf '%s' "$CMD" | python3 heavy_guard.py <корень проекта>
 
-Список тяжёлых команд — `.claude/heavy-commands` проекта: строка —
+Список тяжёлых команд — `.opencode/heavy-commands` проекта: строка —
 регулярное выражение Python, ищется в простой команде (argv через пробел).
 Нет файла — молчим: база ставится на любой проект без подготовки.
 
-Слот (`.claude/heavy-slot`) был добровольным, и 03.12 14:37 исполнитель narta
+Слот (`.opencode/heavy-slot`) был добровольным, и 03.12 14:37 исполнитель narta
 запустил `pytest -n 6` всего бэкенда мимо него — задание получено до того,
 как слот приехал в проект. Порог, а не стена: скрипт или цель make, внутри
 которых тяжёлое, хук не видит, поэтому `check.sh` каркаса берёт слот сам.
@@ -28,7 +28,7 @@ SHELLS = {"sh", "bash", "zsh", "dash"}
 
 
 def patterns(root: Path) -> list[re.Pattern]:
-    f = root / ".claude" / "heavy-commands"
+    f = root / ".opencode" / "heavy-commands"
     out = []
     try:
         lines = f.read_text(encoding="utf-8").splitlines()
@@ -69,8 +69,8 @@ def check(command: str, pats: list[re.Pattern], depth: int = 0) -> tuple[str, st
         line = " ".join(words)
         for p in pats:
             if p.search(line):
-                return (f"тяжёлый прогон без слота («{p.pattern}» из .claude/heavy-commands)",
-                        f"запусти: ./.claude/heavy-slot -- {' '.join(parts)[:160]} — не больше двух "
+                return (f"тяжёлый прогон без слота («{p.pattern}» из .opencode/heavy-commands)",
+                        f"запусти: ./.opencode/heavy-slot -- {' '.join(parts)[:160]} — не больше двух "
                         "прогонов на машину, у каждого предел памяти. Слот может ждать "
                         "дольше 2 минут: дай команде timeout 600000 или run_in_background.")
     return None

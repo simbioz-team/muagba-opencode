@@ -74,7 +74,7 @@ def principles(root: Path) -> list[str]:
 def has_storage(root: Path) -> bool:
     """Признак `storage` из состояния настройки. Не объявлен — не требуем."""
     try:
-        state = json.loads((root / ".claude" / "setup.json").read_text(encoding="utf-8"))
+        state = json.loads((root / ".opencode" / "setup.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return bool((state.get("traits") or {}).get("storage"))

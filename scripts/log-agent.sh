@@ -10,7 +10,7 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 read_hook_input
 
-LOG_DIR="$(project_dir)/.claude/logs"
+LOG_DIR="$(project_dir)/.opencode/logs"
 mkdir -p "$LOG_DIR" 2>/dev/null || exit 0
 
 printf '%s' "$HOOK_INPUT" | python3 -c '

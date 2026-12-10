@@ -1,15 +1,13 @@
 {
-  "_note": "Что база обновляет в проектах сама (ADR-0017). Файлы — целиком, если проект их не менял; блоки — между метками muagba:begin/end. Источник — template/; sync/ собирается: python3 plugins/muagba-base/scripts/template_sync.py --build",
+  "_note": "Что база обновляет в проектах сама (ADR-0017). Файлы — целиком, если проект их не менял; блоки — между метками muagba:begin/end. Источник — template/; sync/ собирается: python3 scripts/template_sync.py --build",
   "files": [
-    {"path": ".claude/check-frames.py"},
-    {"path": ".claude/check-codes.py", "create": true},
-    {"path": ".claude/claude-night", "exec": true, "create": true, "requires": ".claude/night/settings.json"},
-    {"path": ".claude/night-switch", "exec": true, "create": true, "requires": ".claude/night/settings.json"},
-    {"path": ".claude/guards", "exec": true, "create": true},
-    {"path": ".claude/push-branch", "exec": true, "create": true},
-    {"path": ".claude/land", "exec": true, "create": true},
-    {"path": ".claude/heavy-slot", "exec": true, "create": true},
-    {"path": ".claude/heavy-commands", "create": true}
+    {"path": ".opencode/check-frames.py"},
+    {"path": ".opencode/check-codes.py", "create": true},
+    {"path": ".opencode/guards", "exec": true, "create": true},
+    {"path": ".opencode/push-branch", "exec": true, "create": true},
+    {"path": ".opencode/land", "exec": true, "create": true},
+    {"path": ".opencode/heavy-slot", "exec": true, "create": true},
+    {"path": ".opencode/heavy-commands", "create": true}
   ],
   "blocks": [
     {"path": "AGENTS.md", "id": "base-rules"}

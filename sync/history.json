@@ -1,37 +1,37 @@
 {
-  ".claude/check-frames.py": [
+  ".opencode/check-frames.py": [
     "7dacb59479e6584937cfa3dc11c130c1c040adf52940eac209f10095b3cc9039",
     "aee197c476a1332390babfe20bb7b6998b47e03b840f739bd3336cdbd3219fde"
   ],
-  ".claude/check-codes.py": [
+  ".opencode/check-codes.py": [
     "8df8f41303c65db3d54d7dfa6625b4beb7de3bebbb85fa8c2715271867049a7d"
   ],
-  ".claude/claude-night": [
+  ".opencode/claude-night": [
     "4ca6f1bc24a379e20f5b685c79e827104e23dda8f48d4e224307761804cfb2ec",
     "9b91dbbc4e56253c0f79dd99dd7bd1956790efe41a24cc17e5a7fcb73a17102a",
     "a93492b64ae80e436f4ac36f70c88c9ee0519fae2232d701ef5bb82dd49eed4b",
     "f47e6199d47beeab8bab46e1daf8684b539890c13217774c979dda1d775f71ab",
     "fee6006bfde344fc9d21b70537428b931cf0b1a07df61c6aec0d6e4d61f496b0"
   ],
-  ".claude/night-switch": [
+  ".opencode/night-switch": [
     "6508f3ccd1f1b1eeb57bbe15b306246fe85eb4dca7167df7016296839ed4e061",
     "928cfce1b4d0c8881e2e8c3ae95aa45bb8cbe75419d00d2f52835e470d444aad"
   ],
-  ".claude/guards": [
+  ".opencode/guards": [
     "d0a953d354a9af5b3b922223b5741825d7affc04f88b635458116cebbd4c64e8"
   ],
-  ".claude/push-branch": [
+  ".opencode/push-branch": [
     "a29db7db61ce8ac221404425b9eac9fd38d81abcc3df8f6745bc4eeb8a7916eb"
   ],
-  ".claude/land": [
+  ".opencode/land": [
     "2d1074876f5add663870fa791244d596f6a1c3f1b96d9c192d7776a268d0bf03",
     "7a1e46ae5810d48f2cecfcf0ba59826f4772df6bbb0a43d94b9ee311f95b8ab6"
   ],
-  ".claude/heavy-slot": [
+  ".opencode/heavy-slot": [
     "62e06884338403dc55df5465802ccfb1ff9fc5d6a2d9c1e459a6d53452e38d79",
     "c3abd9b9a3f91d69fd37f334072924ce02c382f3837e433a1976fb30da58e5f2"
   ],
-  ".claude/heavy-commands": [
+  ".opencode/heavy-commands": [
     "3604cc581c98a3e1614894af3f4f187edda4e0c0f40310bfce0b73a2253efeb6"
   ],
   "block:base-rules": [

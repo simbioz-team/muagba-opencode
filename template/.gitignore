@@ -4,11 +4,11 @@
 # игнорировать. Поэтому пояснения здесь стоят над строками, а не рядом.
 
 # рабочие деревья параллельных агентов
-.claude/worktrees/
+.opencode/worktrees/
 # личные права, не команда
-.claude/settings.local.json
+.opencode/settings.local.json
 # журнал запусков агентов
-.claude/logs/
+.opencode/logs/
 # личные инструкции
 CLAUDE.local.md
 
@@ -18,7 +18,7 @@ CLAUDE.local.md
 !.env.example
 
 # --- Проверки базы ---
-# .claude/check-frames.py оставляет его в любом проекте
+# .opencode/check-frames.py оставляет его в любом проекте
 __pycache__/
 *.pyc
 

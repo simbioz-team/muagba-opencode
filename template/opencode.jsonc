@@ -1,0 +1,42 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Права. Последнее совпавшее правило выигрывает.
+  "permissions": [
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "read", "resource": "~/.ssh/**", "effect": "deny" },
+    { "action": "read", "resource": "~/.aws/**", "effect": "deny" },
+
+    { "action": "shell", "resource": "git push --force *", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "gh release *", "effect": "ask" },
+
+    { "action": "shell", "resource": "./.opencode/check.sh", "effect": "allow" },
+    { "action": "shell", "resource": "./.opencode/night-switch *", "effect": "allow" },
+    { "action": "shell", "resource": "./.opencode/push-branch", "effect": "allow" },
+    { "action": "shell", "resource": "./.opencode/land *", "effect": "allow" },
+    { "action": "shell", "resource": "./.opencode/heavy-slot -- *", "effect": "allow" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git add *", "effect": "allow" },
+    { "action": "shell", "resource": "git commit *", "effect": "allow" },
+    { "action": "shell", "resource": "git worktree list*", "effect": "allow" },
+    { "action": "shell", "resource": "git worktree prune*", "effect": "allow" },
+    { "action": "shell", "resource": "git worktree remove *", "effect": "allow" },
+    { "action": "shell", "resource": "git branch -d *", "effect": "allow" }
+  ],
+
+  "compaction": {
+    "auto": true,
+    "buffer": "15%"
+  },
+
+  "worktree": {
+    "directory": ".opencode/worktrees"
+  }
+}

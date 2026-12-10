@@ -2,26 +2,26 @@
 name: night
 description: Начать ночь этой сессии. Проводит подготовку, если её сегодня не было, спрашивает подтверждение и выдаёт человеку строки запуска — сессия продолжится ночной через лаунчер, ночные правила получит только она.
 disable-model-invocation: true
-allowed-tools: Bash(./.claude/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.claude/night-switch *)
+allowed-tools: Bash(./.opencode/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.opencode/night-switch *)
 ---
 
 # Ночь этой сессии
 
 Ночь (`ADR-0016`) — эта же сессия, перезапущенная лаунчером
-`.claude/claude-night`: контролёр — режим `auto` Claude Code, правила для
+`.opencode/claude-night`: контролёр — режим `auto` Claude Code, правила для
 него — ночные правила проекта плюс утверждённое на сегодня, а вопрос
-человеку становится отказом с записью в `.claude/logs/morning.md`. Правила
+человеку становится отказом с записью в `.opencode/logs/morning.md`. Правила
 лаунчер передаёт только этому процессу — другие сессии человека ночи не
 получают. Поэтому без перезапуска ночь не начинается.
 
 1. **Найди ночные файлы проекта:**
 
    ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/night_locate.py"
+   python3 "${MUAGBA_PLUGIN_ROOT}/scripts/night_locate.py"
    ```
 
    Если `launcher` — `null`, ночной режим в проекте не настроен. Скажи
-   человеку взять `.claude/night/` из каркаса muagba-pro (вопрос В9.11) и
+   человеку взять `.opencode/night/` из каркаса muagba-pro (вопрос В9.11) и
    остановись.
 2. **Подготовка.** Если сегодня её у этой сессии не было, проведи её по
    `/muagba-base:night-prep` прямо здесь, без её последнего шага — как
@@ -33,10 +33,10 @@ allowed-tools: Bash(./.claude/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.claud
    Без явного «да» дальше не идёт.
 4. **Строки запуска.** После «да» — из корня проекта, именно так,
    относительным путём (разрешение проекта написано на
-   `./.claude/night-switch`, абсолютный путь с ним не совпадёт):
+   `./.opencode/night-switch`, абсолютный путь с ним не совпадёт):
 
    ```bash
-   ./.claude/night-switch on --approved <абсолютный путь файла утверждённого>
+   ./.opencode/night-switch on --approved <абсолютный путь файла утверждённого>
    ```
 
    Она проверит, что утверждённое сегодняшнее, и напечатает две строки:
@@ -46,11 +46,11 @@ allowed-tools: Bash(./.claude/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.claud
    запускай — ни через Bash, ни через `!`: вторая копия этой же сессии
    рядом с открытой — две сессии с одной историей.
 
-   Нет `.claude/night-switch` (проект ещё не получил его от базы) — дай
+   Нет `.opencode/night-switch` (проект ещё не получил его от базы) — дай
    человеку строку и попроси выполнить её с `!` впереди:
 
    ```
-   ! python3 "${CLAUDE_PLUGIN_ROOT}/scripts/night_switch.py" on --session <id этой сессии> --approved <путь>
+   ! python3 "${MUAGBA_PLUGIN_ROOT}/scripts/night_switch.py" on --session <id этой сессии> --approved <путь>
    ```
 
 Ночью сессия начнёт с поручения лаунчера: задачи из утверждённого по

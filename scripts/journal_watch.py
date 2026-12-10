@@ -11,7 +11,7 @@
               подошёл к 75% окна автосжатия или вырос на N токенов с
               последней записи.
   postcompact PostCompact. Сохранить выжимку, которую сделал сам Claude Code,
-              в .claude/logs/compact/. Страховка: агент мог журнал не дописать.
+              в .opencode/logs/compact/. Страховка: агент мог журнал не дописать.
   reinject    SessionStart (compact). Вернуть агенту путь к журналу и
               указание перечитать его и продолжить.
 
@@ -52,7 +52,7 @@ TAIL_BYTES = 1 << 20
 
 
 def journal_dir(inp):
-    cwd = inp.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    cwd = inp.get("cwd") or os.environ.get("MUAGBA_PROJECT_DIR") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     d = Path(cwd) / "docs" / "journal"
     return d if d.is_dir() else None
 
@@ -98,8 +98,8 @@ def compact_window(root):
     if w:
         return w
     cfgs = []
-    for f in (root / ".claude" / "settings.local.json", root / ".claude" / "settings.json",
-              Path.home() / ".claude" / "settings.json"):
+    for f in (root / ".opencode" / "settings.local.json", root / ".opencode" / "settings.json",
+              Path.home() / ".opencode" / "settings.json"):
         try:
             cfgs.append(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, ValueError):
@@ -127,7 +127,7 @@ def newest(jd):
 
 
 def state_path(inp):
-    # Состояние на сессию, не в репозитории: в чужом проекте .claude/logs/
+    # Состояние на сессию, не в репозитории: в чужом проекте .opencode/logs/
     # может не стоять в .gitignore, и хук наплодил бы неотслеживаемых файлов.
     base = inp.get("scratchpad_dir") or os.path.join(
         tempfile.gettempdir(), f"muagba-journal-{os.getuid()}")
@@ -205,9 +205,9 @@ def postcompact(inp):
     if not jd or not summary:
         return
     # Не в docs/: выжимка — сырьё без frontmatter, и система документации
-    # роняла на ней свой гейт (нашёл проект narta). .claude/logs/ каркас и
+    # роняла на ней свой гейт (нашёл проект narta). .opencode/logs/ каркас и
     # так держит в .gitignore.
-    raw = jd.parent.parent / ".claude" / "logs" / "compact"
+    raw = jd.parent.parent / ".opencode" / "logs" / "compact"
     raw.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now()
     sid = str(inp.get("session_id") or "")[:8]
@@ -230,7 +230,7 @@ def reinject(inp):
         lines.append(f"1. Перечитай последнюю запись журнала: docs/journal/{nw.name}.")
     else:
         lines.append("1. Записей журнала пока нет — заведи её до продолжения работы.")
-    lines.append("2. Выжимка этого сжатия сохраняется в .claude/logs/compact/ — сверь её с "
+    lines.append("2. Выжимка этого сжатия сохраняется в .opencode/logs/compact/ — сверь её с "
                  "журналом и перенеси в журнал то, чего там нет.")
     lines.append("3. Продолжай с того, что в журнале названо следующим шагом.")
     print("\n".join(lines))

@@ -8,7 +8,7 @@ read_hook_input
 
 # Рабочая директория, а не project_dir: в worktree-сессии инварианты берутся
 # из дерева, в котором агент работает.
-FILE="$(work_dir)/.claude/invariants.md"
+FILE="$(work_dir)/.opencode/invariants.md"
 [ -f "$FILE" ] || exit 0
 
 echo "Напоминание после компакции — инварианты проекта, которые нельзя терять:"

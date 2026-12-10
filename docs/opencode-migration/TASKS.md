@@ -29,17 +29,18 @@
 - [x] `package.json` с `exports` `./server` и `./tui`
 - [x] `src/server.ts`, `src/adapter.ts`, `src/gate.ts`, `src/config.ts`
 - [x] `src/tui.ts` — заглушка `/progress`
-- [ ] CI и `run.sh` (сейчас ещё клодовские)
-- [ ] `README`/`AGENTS.md` до конца переписаны под OpenCode
+- [~] CI и `run.sh`: путь-тест добавлен; ночной/панельный/`settings.json`-блоки ещё клодовские
+- [~] `README`/`AGENTS.md` до конца переписаны под OpenCode
 
 ### WP2. `.claude/` → `.opencode/` — частично
 
 - [x] Скрипты, скилы, роли, вопросы, sync и night переехали в корень
 - [x] `CLAUDE.md` репозитория стал `AGENTS.md`
 - [x] `agentDir()` умеет `.opencode` с откатом на `.claude`
-- [ ] Заменить литералы `.claude/` в скриптах
-- [ ] Перенести шаблон и `sync/manifest.json` на `.opencode`
-- [ ] Тест: в коде не осталось `.claude`
+- [x] Заменить литералы `.claude/` в скриптах, шаблоне и sync
+- [x] Перенести шаблон и `sync/manifest.json` на `.opencode`
+- [x] Убрать `template/.opencode/settings.json`, добавить `template/opencode.jsonc`
+- [x] Тест `scripts/tests/paths.sh`: проектные пути только в `.opencode`
 
 ### WP3. Защита и права — частично
 
@@ -71,7 +72,7 @@
 
 ### WP6. Каркас и setup
 
-- [ ] `opencode.jsonc`-шаблон
+- [~] `opencode.jsonc`-шаблон: базовые права, compaction, worktree есть
 - [ ] `AGENTS.md` + вложенные `AGENTS.md` вместо `paths:`
 - [ ] `setup_state.py`, `copy_template.py`, вопросы банка
 - [ ] Проверка docsys как внешней зависимости

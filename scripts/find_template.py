@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,27 +18,18 @@ MARKER = "docs/constitution.md"  # по нему отличаем каркас �
 
 
 def looks_like_template(p: Path) -> bool:
-    return p.is_dir() and (p / MARKER).exists() and (p / ".claude").is_dir()
+    return p.is_dir() and (p / MARKER).exists() and (p / ".opencode").is_dir()
 
 
 def candidates() -> list[Path]:
     out: list[Path] = []
-    # 1. Репозиторий базы, если скрипт запущен прямо из него.
+    # 1. Плагин сам говорит, где его корень: так делает shell-хук OpenCode.
+    env = os.environ.get("MUAGBA_PLUGIN_ROOT")
+    if env:
+        out.append(Path(env) / "template")
+    # 2. Репозиторий базы, если скрипт запущен прямо из него.
     for parent in HERE.parents:
         out.append(parent / "template")
-    # 2. Маркетплейсы Claude Code: installLocation указывает на корень репозитория
-    #    и для github-источника, и для локального каталога.
-    reg = Path.home() / ".claude" / "plugins" / "known_marketplaces.json"
-    try:
-        data = json.loads(reg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    for name, entry in (data or {}).items():
-        loc = (entry or {}).get("installLocation")
-        if loc:
-            out.append(Path(loc) / "template")
-    # 3. Каталог маркетплейсов на случай, если запись не завелась.
-    out += sorted((Path.home() / ".claude" / "plugins" / "marketplaces").glob("*/template"))
     return out
 
 

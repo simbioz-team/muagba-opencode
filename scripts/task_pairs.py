@@ -12,14 +12,14 @@
 ревью, по очереди `--ff-only`; обогнанную — rebase в её дереве и следом.
 Конфликт — ветка не тронута и уходит в доработку, остальные вливаются.
 В конце — нужен ли один прогон проверки (был rebase) или зелёный коммит
-ревьюера и есть влитое. `--require-green` (так зовёт `./.claude/land`,
+ревьюера и есть влитое. `--require-green` (так зовёт `./.opencode/land`,
 разрешённая без подтверждения): вливается только зелёная по проверкам
 проекта ветка, только `--ff-only`, без rebase, и не в main/master/основную
 ветку origin. На 65 задачах фичи координатор делал ~265 ходов
 вливания подряд, и при 4 исполнителях работали 2.0–2.2 (модель
 исследования разложения 24.11).
 
-Перед вливанием `land` спрашивает `.claude/land-ready <ветка фичи>`
+Перед вливанием `land` спрашивает `.opencode/land-ready <ветка фичи>`
 проекта, если он есть: не 0 — ничего не вливается, выход 3 («очередь:
 прогон прошлого вливания не закончился»).
 
@@ -52,7 +52,7 @@
 Абзацы со стрелками вне задач («T019, T020 → T021», диапазон «T023–T026» —
 один уровень) — рёбра графа, связь ищется с транзитивностью.
 
-`.claude/pair-rules.txt` проекта, по строке:
+`.opencode/pair-rules.txt` проекта, по строке:
     shared <путь или префикс>   пересечение допустимо: регистрация, генерируемое
     serial <путь или префикс>   у обеих задач — не пара (миграции, общие меры)
 Без файла `serial` — обычные каталоги миграций.
@@ -153,7 +153,7 @@ def reach(a: str, b: str, edges: set) -> bool:
 def rules(root: Path) -> tuple[list[str], list[str]]:
     shared, serial = [], []
     try:
-        lines = (root / ".claude" / "pair-rules.txt").read_text(encoding="utf-8").splitlines()
+        lines = (root / ".opencode" / "pair-rules.txt").read_text(encoding="utf-8").splitlines()
     except OSError:
         return shared, list(SERIAL_DEFAULT)
     for line in lines:
@@ -264,15 +264,15 @@ PROTECTED = ("main", "master")
 def green(root: Path, sha: str) -> tuple[bool, str]:
     """Зелена ли ветка по проверкам, заданным проектом.
 
-    `.claude/merge-check` проекта (исполняемый, получает коммит; 0 —
+    `.opencode/merge-check` проекта (исполняемый, получает коммит; 0 —
     зелено) — например, ответ CI по коммиту. Нет его — список зелёных
     деревьев гейта: дерево коммита прошло проверку сдачи (SubagentStop).
     """
-    mc = root / ".claude" / "merge-check"
+    mc = root / ".opencode" / "merge-check"
     if mc.is_file() and os.access(mc, os.X_OK):
         r = subprocess.run([str(mc), sha], cwd=root, capture_output=True, text=True)
         why = (r.stdout + r.stderr).strip().splitlines()
-        return r.returncode == 0, f".claude/merge-check: {why[-1] if why else r.returncode}"
+        return r.returncode == 0, f".opencode/merge-check: {why[-1] if why else r.returncode}"
     tree = git(root, "rev-parse", f"{sha}^{{tree}}").stdout.strip()
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     try:
@@ -286,13 +286,13 @@ def green(root: Path, sha: str) -> tuple[bool, str]:
 def ready(root: Path, target: str) -> tuple[bool, str]:
     """Можно ли вливать в target сейчас — очередь вливания.
 
-    `.claude/land-ready` проекта (исполняемый, получает ветку; 0 — можно):
+    `.opencode/land-ready` проекта (исполняемый, получает ветку; 0 — можно):
     например, «прогон CI прошлого вливания закончился». Без очереди 16
     вливаний в день при прогоне 15+ минут снимали друг друга: у наставника
     за 27.11–02.12 из 80 прогонов develop ни одного зелёного, 61 снят.
     Нет файла — очереди нет, вливать можно.
     """
-    lr = root / ".claude" / "land-ready"
+    lr = root / ".opencode" / "land-ready"
     if not (lr.is_file() and os.access(lr, os.X_OK)):
         return True, ""
     r = subprocess.run([str(lr), target], cwd=root, capture_output=True, text=True)

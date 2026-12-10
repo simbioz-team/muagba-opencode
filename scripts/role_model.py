@@ -8,7 +8,7 @@ $22 вместо ~$13 за одну задачу. Правило «вызово�
 не держали.
 
 Отказ — только когда роль из плагина (`muagba-base:<роль>`) и `model` не
-совпадает с моделью роли. Своя роль проекта (`.claude/agents/`) и
+совпадает с моделью роли. Своя роль проекта (`.opencode/agents/`) и
 `effort` не трогаются: effort вызову разрешён правилами (поиск причины
 сбоя — high). Сняты ограничения агентов (guards_switch off) — no-op.
 """
@@ -62,7 +62,7 @@ def guards_off(cwd):
         c = ""
     if c:
         return os.path.exists(os.path.join(c, "muagba-guards-off"))
-    return os.path.exists(os.path.join(cwd, ".claude", "muagba-guards-off"))
+    return os.path.exists(os.path.join(cwd, ".opencode", "muagba-guards-off"))
 
 
 def main():

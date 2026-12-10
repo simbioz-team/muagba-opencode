@@ -8,7 +8,7 @@
 - **файлы-механизмы** (`sync/manifest.json` → files): в них нет ничего от
   проекта. Переписываются, если проект их не менял: текущее содержимое
   совпадает с одной из выпущенных версий (`sync/history.json`) или с тем,
-  что база записала в прошлый раз (`.claude/muagba-sync.json`);
+  что база записала в прошлый раз (`.opencode/muagba-sync.json`);
 - **управляемые блоки** (→ blocks): правила базы между метками
   `<!-- muagba:begin <id> -->` и `<!-- muagba:end <id> -->`, остальное в
   файле — проекта. Нет меток — блок дописывается в конец файла один раз.
@@ -38,7 +38,7 @@ from frame_lock import (block_bounds, begin_line, is_base_repo, project_root,  #
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SYNC = PLUGIN / "sync"
-STATE = ".claude/muagba-sync.json"
+STATE = ".opencode/muagba-sync.json"
 
 
 def sha(b: bytes) -> str:
@@ -210,7 +210,7 @@ def main() -> int:
     cwd = Path(inp.get("cwd") or os.getcwd())
     root = project_root(cwd)
     # Репозиторий самой базы: template/ — исходник, синхронизировать некуда.
-    if is_base_repo(root) or not (root / ".claude").is_dir():
+    if is_base_repo(root) or not (root / ".opencode").is_dir():
         return 0
     version = load(PLUGIN / ".claude-plugin" / "plugin.json").get("version", "?")
     w = window(root)
@@ -226,7 +226,7 @@ def main() -> int:
     # Зовут двое: хук SessionStart и модуль tasks.tsx (он же — после
     # /reload-plugins, где хук молчит). Второй ждёт первого и видит, что версия
     # уже записана.
-    # Блокировка — во временном каталоге: в .claude/ она всплыла бы в git status.
+    # Блокировка — во временном каталоге: в .opencode/ она всплыла бы в git status.
     import fcntl
     import tempfile
     lock_path = Path(tempfile.gettempdir()) / f"muagba-sync-{sha(str(root).encode())[:16]}.lock"

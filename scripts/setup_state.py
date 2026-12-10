@@ -8,7 +8,7 @@
 обоснование — ADR-0004. Зависимости: только стандартная библиотека.
 
 Скрипт ничего не чинит и не пишет в репозиторий. Единственный файл, который он
-трогает, — .claude/setup.json, и только по командам confirm/unconfirm/trait.
+трогает, — .opencode/setup.json, и только по командам confirm/unconfirm/trait.
 """
 from __future__ import annotations
 
@@ -260,10 +260,10 @@ class Ctx:
         return "\n".join(self.read(n) or "" for n in ("AGENTS.md", "CLAUDE.md"))
 
     def settings(self) -> dict:
-        return self.json(".claude/settings.json") or {}
+        return self.json(".opencode/settings.json") or {}
 
     def doc_config(self) -> dict:
-        return self.json(".claude/doc-config.json") or {}
+        return self.json(".opencode/doc-config.json") or {}
 
     def registry(self) -> str:
         cfg = self.doc_config()
@@ -288,7 +288,7 @@ def find_root(start: Path) -> Path | None:
     """Корень проекта. Домашний каталог корнем не считается никогда.
 
     `~/.claude/` — конфиг самого Claude Code, а не проект. Поиск по признаку
-    «есть .claude/» доезжал до дома и объявлял корнем его: в пустой папке без
+    «есть .opencode/» доезжал до дома и объявлял корнем его: в пустой папке без
     git первая же команда `trait` писала в ГЛОБАЛЬНЫЙ `~/.claude/setup.json`.
     Найдено обкаткой; самый дорогой дефект из первого круга.
     """
@@ -301,7 +301,7 @@ def find_root(start: Path) -> Path | None:
             return d
         if home is not None and d == home:
             break
-        if (d / ".claude").is_dir():
+        if (d / ".opencode").is_dir():
             return d
     return None
 
@@ -345,15 +345,15 @@ def pr_git_repo(c: Ctx) -> V:
     return bad("это не git-репозиторий", "git init")
 
 
-AGENT_IGNORES = [".claude/worktrees/", ".claude/settings.local.json",
-                 ".claude/logs/", "CLAUDE.local.md", ".env"]
+AGENT_IGNORES = [".opencode/worktrees/", ".opencode/settings.local.json",
+                 ".opencode/logs/", "CLAUDE.local.md", ".env"]
 
 
 # Каталог сам по себе check-ignore не проверяет — нужен путь внутри него.
 IGNORE_SAMPLES = {
-    ".claude/worktrees/": ".claude/worktrees/w/README.md",
-    ".claude/settings.local.json": ".claude/settings.local.json",
-    ".claude/logs/": ".claude/logs/agents.jsonl",
+    ".opencode/worktrees/": ".opencode/worktrees/w/README.md",
+    ".opencode/settings.local.json": ".opencode/settings.local.json",
+    ".opencode/logs/": ".opencode/logs/agents.jsonl",
     "CLAUDE.local.md": "CLAUDE.local.md",
     ".env": ".env",
 }
@@ -366,7 +366,7 @@ def pr_git_ignore(c: Ctx) -> V:
     if rc != 0:
         return bad("не git-репозиторий, спросить git нечем", "git init")
     # Спрашиваем git, а не ищем подстроку. Строка с комментарием в конце —
-    # `.claude/logs/    # журнал` — в файле есть, но шаблоном становится вся
+    # `.opencode/logs/    # журнал` — в файле есть, но шаблоном становится вся
     # строка целиком, вместе с пробелами и словом «журнал», и не игнорирует
     # ничего. Круг 2 поймал это на самом каркасе: два прогона независимо, и
     # оба — последствием (git add -A утащил рабочие деревья), а не чтением.
@@ -429,7 +429,7 @@ def pr_entry_size(c: Ctx) -> V:
                 long.append(f"{name}: {n} строк")
     if long:
         return bad("свой текст свода (без блоков базы) разросся — " + ", ".join(long),
-                   "вынести то, что касается части кода, в .claude/rules/")
+                   "вынести то, что касается части кода, в .opencode/rules/")
     return ok()
 
 
@@ -439,12 +439,12 @@ def pr_entry_plugins(c: Ctx) -> V:
     missing = [p for p in ("muagba-base", "docsys") if p not in have]
     if missing:
         return bad("не объявлены плагины конвейера: " + ", ".join(missing),
-                   ".claude/settings.json → enabledPlugins")
+                   ".opencode/settings.json → enabledPlugins")
     return ok()
 
 
 def pr_entry_docsys(c: Ctx) -> V:
-    if c.exists(".claude/doc-config.json"):
+    if c.exists(".opencode/doc-config.json"):
         return ok()
     return bad("система документации не развёрнута", "/doc-init")
 
@@ -502,7 +502,7 @@ def find_docsys_script(name: str) -> Path | None:
         if parent.name == "cache":
             candidates += sorted(parent.glob(f"*/docsys/*/scripts/{name}"), reverse=True)
             break
-    candidates += sorted(Path.home().glob(f".claude/plugins/cache/*/docsys/*/scripts/{name}"),
+    candidates += sorted(Path.home().glob(f".opencode/plugins/cache/*/docsys/*/scripts/{name}"),
                          reverse=True)
     # Рядом, если базу и docsys держат в соседних каталогах
     candidates.append(HERE.parents[2] / "docsys" / "plugins" / "docsys" / "scripts" / name)
@@ -660,7 +660,7 @@ def pr_dod_exists(c: Ctx) -> V:
         return bad("нет docs/definition-of-done.md", "завести определение готовности")
     if "check.sh" not in text:
         return bad("«готово» не ссылается на команду проверки",
-                   "docs/definition-of-done.md: пункт про ./.claude/check.sh")
+                   "docs/definition-of-done.md: пункт про ./.opencode/check.sh")
     return ok()
 
 
@@ -728,14 +728,14 @@ def pr_env_lock(c: Ctx) -> V:
 
 
 def run_recipes(c: Ctx) -> list[Path]:
-    return [p for p in c.glob(".claude/skills/run-*/SKILL.md")]
+    return [p for p in c.glob(".opencode/skills/run-*/SKILL.md")]
 
 
 def pr_env_recipe(c: Ctx) -> V:
     if run_recipes(c):
         return ok()
     return bad("рецепт запуска не записан",
-               "`.claude/skills/run-<имя>/SKILL.md`: команды установки и старта, "
+               "`.opencode/skills/run-<имя>/SKILL.md`: команды установки и старта, "
                "порт, признак готовности. Проверь их на чистом окружении, прежде "
                "чем записывать")
 
@@ -808,11 +808,11 @@ def pr_env_browser_cfg(c: Ctx) -> V:
 
 # Э6 ------------------------------------------------------------------------
 def pr_check_exists(c: Ctx) -> V:
-    p = c.p(".claude/check.sh")
+    p = c.p(".opencode/check.sh")
     if not p.exists():
-        return bad("нет .claude/check.sh", "единая команда проверки")
+        return bad("нет .opencode/check.sh", "единая команда проверки")
     if not os.access(p, os.X_OK):
-        return bad(".claude/check.sh не исполняем", "chmod +x .claude/check.sh")
+        return bad(".opencode/check.sh не исполняем", "chmod +x .opencode/check.sh")
     return ok()
 
 
@@ -827,19 +827,19 @@ def pr_check_levels(c: Ctx) -> V:
     # Без среза комментариев проверка из одних объяснений, почему тесты пока
     # не запускаются, засчитывалась как настроенная: пробы искали слова в
     # сыром тексте. Круг 2 прошёл так четыре пробы Э6 из семи.
-    text = strip_sh_comments(c.read(".claude/check.sh"))
+    text = strip_sh_comments(c.read(".opencode/check.sh"))
     if "проверка кода ещё не настроена" in text:
         return bad("check.sh всё ещё угадывает, а не вызывает объявленные уровни",
-                   ".claude/check.sh: заменить автоопределение явными командами")
+                   ".opencode/check.sh: заменить автоопределение явными командами")
     found = [name for name, rx in LEVEL_HINTS.items() if re.search(rx, text, re.I)]
     if not found:
         return bad("в check.sh не видно ни одного уровня проверки",
-                   ".claude/check.sh: линт, типы, тесты — что решили на З6.1")
+                   ".opencode/check.sh: линт, типы, тесты — что решили на З6.1")
     return ok("уровни: " + ", ".join(found))
 
 
 def pr_check_e2e(c: Ctx) -> V:
-    text = strip_sh_comments(c.read(".claude/check.sh"))
+    text = strip_sh_comments(c.read(".opencode/check.sh"))
     if re.search(r"\b(e2e|playwright|cypress|browser)\b", text, re.I):
         return ok()
     return bad("браузерные сценарии не вызываются из check.sh",
@@ -848,9 +848,9 @@ def pr_check_e2e(c: Ctx) -> V:
 
 
 def pr_check_green(c: Ctx) -> V:
-    p = c.p(".claude/check.sh")
+    p = c.p(".opencode/check.sh")
     if not p.exists():
-        return bad("нет .claude/check.sh")
+        return bad("нет .opencode/check.sh")
     try:
         r = subprocess.run(["bash", str(p)], cwd=c.root, capture_output=True,
                            text=True, timeout=600)
@@ -863,7 +863,7 @@ def pr_check_green(c: Ctx) -> V:
         return ok()
     tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
     return bad(f"check.sh вышел с кодом {r.returncode}: " + " / ".join(tail),
-               "прогнать ./.claude/check.sh и прочитать вывод целиком")
+               "прогнать ./.opencode/check.sh и прочитать вывод целиком")
 
 
 def yaml_run_commands(text: str) -> str:
@@ -1014,7 +1014,7 @@ def pr_check_ci(c: Ctx) -> V:
 def gate_split(c: Ctx) -> bool:
     """check.sh различает гейт хода (`MUAGBA_GATE_EVENT`) — в коде, а не в
     комментарии: каркас держит пример в комментарии, и это не деление."""
-    text = c.read(".claude/check.sh") or ""
+    text = c.read(".opencode/check.sh") or ""
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     return "MUAGBA_GATE_EVENT" in code
 
@@ -1053,38 +1053,38 @@ def pr_check_codes(c: Ctx) -> V:
     check.sh и каждый шаблон употребления что-то находит. Шаблон, не
     находящий ничего, — зелёная проверка, которая смотрит мимо.
     """
-    cfg = c.json(".claude/response-codes.json")
-    if cfg is None and c.exists(".claude/response-codes.json"):
-        return bad(".claude/response-codes.json — не JSON")
+    cfg = c.json(".opencode/response-codes.json")
+    if cfg is None and c.exists(".opencode/response-codes.json"):
+        return bad(".opencode/response-codes.json — не JSON")
     if cfg is None:
-        return bad("коды ответа не решены: нет .claude/response-codes.json",
+        return bad("коды ответа не решены: нет .opencode/response-codes.json",
                    "реестры и шаблоны употребления — или {\"none\": \"почему\"} (В6.10)")
     if not isinstance(cfg, dict):
-        return bad(".claude/response-codes.json — не объект")
+        return bad(".opencode/response-codes.json — не объект")
     if cfg.get("none") and not cfg.get("registries"):
         return ok(f"своих сетевых ответов нет: {cfg['none']}")
     if not cfg.get("registries") or not cfg.get("usage"):
-        return bad("в .claude/response-codes.json нет registries или usage",
+        return bad("в .opencode/response-codes.json нет registries или usage",
                    "реестр и хотя бы один шаблон употребления")
-    if not c.exists(".claude/check-codes.py"):
-        return bad("нет .claude/check-codes.py", "файл базы — придёт с обновлением плагина")
-    text = c.read(".claude/check.sh") or ""
+    if not c.exists(".opencode/check-codes.py"):
+        return bad("нет .opencode/check-codes.py", "файл базы — придёт с обновлением плагина")
+    text = c.read(".opencode/check.sh") or ""
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     if "check-codes.py" not in code:
         return bad("check.sh не вызывает check-codes.py",
-                   "python3 .claude/check-codes.py || exit 1 — после check-frames")
+                   "python3 .opencode/check-codes.py || exit 1 — после check-frames")
     try:
-        r = subprocess.run([sys.executable, str(c.p(".claude/check-codes.py")), "--stats"],
+        r = subprocess.run([sys.executable, str(c.p(".opencode/check-codes.py")), "--stats"],
                            cwd=c.root, capture_output=True, text=True, timeout=60)
         stats = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         stats = None
     if stats is None:
-        return bad("check-codes.py --stats не отработал", "прогнать python3 .claude/check-codes.py")
+        return bad("check-codes.py --stats не отработал", "прогнать python3 .opencode/check-codes.py")
     blind = [s["pattern"] for s in stats if not s.get("hits")]
     if blind:
         return bad("шаблон не находит ни одного употребления: " + ", ".join(blind),
-                   "поправить files или pattern в .claude/response-codes.json")
+                   "поправить files или pattern в .opencode/response-codes.json")
     return ok(f"шаблонов {len(stats)}, употреблений {sum(s['hits'] for s in stats)}")
 
 
@@ -1112,7 +1112,7 @@ def pr_enforce_permissions(c: Ctx) -> V:
     deny = ((c.settings().get("permissions") or {}).get("deny")) or []
     if deny:
         return ok(f"{len(deny)} запретов")
-    return bad("список deny пуст", ".claude/settings.json → permissions.deny")
+    return bad("список deny пуст", ".opencode/settings.json → permissions.deny")
 
 
 def pr_enforce_attribution(c: Ctx) -> V:
@@ -1123,7 +1123,7 @@ def pr_enforce_attribution(c: Ctx) -> V:
     Ответ «да, подписывать» законен — проба ловит только отсутствие решения.
     Решение бывает проектным (`settings.json`) и личным (`settings.local.json`).
     """
-    for rel in (".claude/settings.json", ".claude/settings.local.json"):
+    for rel in (".opencode/settings.json", ".opencode/settings.local.json"):
         cfg = c.json(rel) or {}
         attr = cfg.get("attribution")
         if isinstance(attr, dict) and isinstance(attr.get("commit"), str) \
@@ -1134,7 +1134,7 @@ def pr_enforce_attribution(c: Ctx) -> V:
         if isinstance(cfg.get("includeCoAuthoredBy"), bool):
             return ok(f"{rel}: includeCoAuthoredBy (устаревший ключ; новый — attribution)")
     return bad("не решено, подписывается ли агент соавтором",
-               ".claude/settings.json → attribution: {\"commit\": \"\", \"pr\": \"\"} — "
+               ".opencode/settings.json → attribution: {\"commit\": \"\", \"pr\": \"\"} — "
                "спросить человека; личное решение — в settings.local.json")
 
 
@@ -1145,7 +1145,7 @@ def protected_patterns_of(c: Ctx) -> list[str]:
 
 def protected_patterns(c: Ctx) -> list[str]:
     out = []
-    for line in (c.read(".claude/protected-paths.txt") or "").splitlines():
+    for line in (c.read(".opencode/protected-paths.txt") or "").splitlines():
         line = line.split("#")[0].replace(" ", "")
         if line:
             out.append(line)
@@ -1155,21 +1155,21 @@ def protected_patterns(c: Ctx) -> list[str]:
 def pr_enforce_protected(c: Ctx) -> V:
     if protected_patterns(c):
         return ok()
-    return bad("нет .claude/protected-paths.txt или он пуст",
+    return bad("нет .opencode/protected-paths.txt или он пуст",
                "перечислить файлы, которые правит только человек")
 
 
 def pr_enforce_invariants(c: Ctx) -> V:
-    text = c.read(".claude/invariants.md")
+    text = c.read(".opencode/invariants.md")
     if not meaningful(text):
-        return bad(".claude/invariants.md пуст",
+        return bad(".opencode/invariants.md пуст",
                    "то, потеря чего ломает работу после сжатия контекста")
     # Три строки приносит каркас, и они верны для любого проекта. Проба,
     # довольная ими, не говорит о проекте ничего — а слот в конце заготовки
     # прямо просит дописать своё.
     if SLOT.search(FENCE.sub("", COMMENT.sub("", text))):
         return bad("в инвариантах остался слот — проектного ничего не дописано",
-                   ".claude/invariants.md: 3–7 строк, без которых агент "
+                   ".opencode/invariants.md: 3–7 строк, без которых агент "
                    "начнёт делать неправильно немедленно")
     return ok()
 
@@ -1205,8 +1205,8 @@ def pr_enforce_gate_works(c: Ctx) -> V:
     """Гейт проверяется на заведомо красном — во временном каталоге, не в проекте."""
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
-        (d / ".claude").mkdir()
-        red = d / ".claude" / "check.sh"
+        (d / ".opencode").mkdir()
+        red = d / ".opencode" / "check.sh"
         red.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
         red.chmod(0o755)
         code = call_hook("gate-check.sh", {"cwd": str(d)}, d, timeout=30)
@@ -1221,7 +1221,7 @@ EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 
 
 def agent_file(c: Ctx, name: str) -> Path | None:
-    for base in (c.root / ".claude" / "agents", HERE.parent / "agents"):
+    for base in (c.root / ".opencode" / "agents", HERE.parent / "agents"):
         p = base / f"{name}.md"
         if p.exists():
             return p
@@ -1266,7 +1266,7 @@ def pr_roles_defined(c: Ctx) -> V:
             continue
         if kind == ROLE_AGENT and agent_file(c, who) is None:
             out.append(f"{label} назван агентом «{who}», а такой роли нет "
-                       "ни в .claude/agents/, ни в плагинах")
+                       "ни в .opencode/agents/, ни в плагинах")
         seen[label] = (who, kind)
     if out:
         return bad("; ".join(out), "docs/workflow.md, раздел «Кто делает»")
@@ -1375,7 +1375,7 @@ def pr_cycle_intake(c: Ctx) -> V:
 # ничего не говорит. ADR-0007: проверяем свойство, а не инструмент.
 #
 # Проба ничего не запускает намеренно. Названную проверку исполняет
-# `.claude/check.sh`, а её зелёность держит check.green: гейт, который сам
+# `.opencode/check.sh`, а её зелёность держит check.green: гейт, который сам
 # бегает по объявленным командам, — вторая точка запуска и второй источник
 # правды о том, что считается пройденным.
 SPEC_FIELDS = (
@@ -1406,7 +1406,7 @@ def spec_commands(declared: str) -> list[str]:
 # Где команда может вызываться. Список закрыт: check.sh — контракт Э6, но он
 # часто делегирует, и требовать имя скрипта именно в нём значит краснеть на
 # проекте, который всё сделал правильно через make (ADR-0011, правило 1).
-CHECK_HOMES = (".claude/check.sh", "Makefile", "justfile", "package.json",
+CHECK_HOMES = (".opencode/check.sh", "Makefile", "justfile", "package.json",
                "pyproject.toml", "Taskfile.yml", "noxfile.py")
 # Имя самого контейнера проверкой не считается: «вызывается из check.sh» без
 # скрипта иначе находило бы себя в тексте check.sh и зеленело впустую.
@@ -1461,7 +1461,7 @@ def pr_cycle_specs(c: Ctx) -> V:
             if tok in body:
                 return ok(f"{tok} вызывается из {rel}")
     return bad(f"проверка формы объявлена ({tokens[0]}), но нигде не вызывается",
-               "вызвать её из .claude/check.sh — той единственной команды, "
+               "вызвать её из .opencode/check.sh — той единственной команды, "
                "которую гоняют гейт и CI. Проверка, которую никто не "
                "запускает, ничего не ловит")
 
@@ -1480,17 +1480,17 @@ def pr_cycle_goal(c: Ctx) -> V:
 def pr_cycle_verify(c: Ctx) -> V:
     """Подтверждение на живом приложении.
 
-    Раньше проба искала `.claude/skills/verify/SKILL.md` — артефакт команды
+    Раньше проба искала `.opencode/skills/verify/SKILL.md` — артефакт команды
     `/verify`, которой в Claude Code может не быть вовсе. Строить гейт вокруг
     команды, существование которой не проверено, — то же самое, что строить
     его вокруг обещания. Проверяется то, что делает проект: записанный рецепт
     запуска и сказанное вслух, чем подтверждается работа на живом приложении.
     """
-    if c.exists(".claude/skills/verify/SKILL.md"):
+    if c.exists(".opencode/skills/verify/SKILL.md"):
         return ok()
     if not run_recipes(c):
         return bad("нечем поднять приложение для проверки вживую",
-                   "рецепт `.claude/skills/run-<имя>/SKILL.md`")
+                   "рецепт `.opencode/skills/run-<имя>/SKILL.md`")
     body = meaningful(section(c.read("docs/workflow.md") or "", "Кто проверяет"))
     if not re.search(r"жив|вручную|браузер|прогон приложени", body, re.I):
         return bad("не сказано, чем подтверждается работа на живом приложении",
@@ -1583,21 +1583,21 @@ def pr_cycle_night(c: Ctx) -> V:
     при запуске, — поэтому лаунчер, и поэтому оба файла под защитой: агент,
     правящий их, расширял бы себе права на следующую ночь.
     """
-    cfg = c.json(".claude/night/settings.json")
+    cfg = c.json(".opencode/night/settings.json")
     if cfg is None:
-        return bad("ночной режим не настроен: нет .claude/night/settings.json",
-                   "взять .claude/night/ и .claude/claude-night из каркаса, поправить "
+        return bad("ночной режим не настроен: нет .opencode/night/settings.json",
+                   "взять .opencode/night/ и .opencode/claude-night из каркаса, поправить "
                    "схему веток (В9.11)")
-    launcher = c.p(".claude/claude-night")
+    launcher = c.p(".opencode/claude-night")
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
-        return bad("нет исполняемого .claude/claude-night — ночь запускать нечем",
+        return bad("нет исполняемого .opencode/claude-night — ночь запускать нечем",
                    "взять из каркаса, chmod +x")
     prot = protected_patterns_of(c)
-    missing = [p for p in (".claude/night/settings.json", ".claude/claude-night")
+    missing = [p for p in (".opencode/night/settings.json", ".opencode/claude-night")
                if not any(p == x or p.startswith(x.rstrip("/") + "/") for x in prot)]
     if missing:
         return bad(f"не под защитой: {', '.join(missing)} — агент расширил бы себе права на следующую ночь",
-                   ".claude/protected-paths.txt")
+                   ".opencode/protected-paths.txt")
     return ok()
 
 
@@ -1631,7 +1631,7 @@ def agents_ran(q: Path) -> bool:
 
 
 def pr_observe_log(c: Ctx) -> V:
-    p = c.p(".claude/logs/agents.jsonl")
+    p = c.p(".opencode/logs/agents.jsonl")
     if agents_ran(p):
         return ok()
     # log-agent.sh намеренно пишет в каталог сессии, а не в дерево, где
@@ -1642,16 +1642,16 @@ def pr_observe_log(c: Ctx) -> V:
     # Э10 именно так и правильно отказались подложить файл руками.
     sess = os.environ.get("CLAUDE_PROJECT_DIR")
     if sess:
-        q = Path(sess) / ".claude" / "logs" / "agents.jsonl"
+        q = Path(sess) / ".opencode" / "logs" / "agents.jsonl"
         if q.resolve() != p.resolve() and agents_ran(q):
             return ok(f"журнал ведётся в каталоге сессии: {q}")
     # Пробы гоняют и в рабочем дереве — например, чтобы понять, что там
-    # покраснело. `.claude/logs/` в игноре и в дерево не копируется, поэтому
+    # покраснело. `.opencode/logs/` в игноре и в дерево не копируется, поэтому
     # журнала там нет никогда. Спрашиваем основной checkout: журнал ведётся
     # в проекте сессии, а дерево — лишь её временный checkout.
     main = main_checkout(c)
     if main:
-        q = main / ".claude" / "logs" / "agents.jsonl"
+        q = main / ".opencode" / "logs" / "agents.jsonl"
         if agents_ran(q):
             return ok(f"журнал в основном checkout: {q}")
     return bad("в журнале нет ни одного запуска агента",
@@ -1675,7 +1675,7 @@ def pr_observe_journal(c: Ctx) -> V:
         sample = "docs/journal/2026-01-01.md"
         if not any(fnmatch.fnmatchcase(sample, p) for p in excl):
             return bad("система документации проверяет записи журнала — у них нет frontmatter",
-                       ".claude/doc-config.json → exclude: добавить \"docs/journal/**\"")
+                       ".opencode/doc-config.json → exclude: добавить \"docs/journal/**\"")
     return ok()
 
 
@@ -1685,7 +1685,7 @@ def compact_window(c: Ctx) -> tuple[int | None, str]:
     Порядок — как у Claude Code: переменная `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
     сильнее настройки `autoCompactWindow`, личный файл сильнее общего.
     """
-    files = (".claude/settings.local.json", ".claude/settings.json")
+    files = (".opencode/settings.local.json", ".opencode/settings.json")
     cfgs = [(rel, c.json(rel) or {}) for rel in files]
     for rel, cfg in cfgs:
         v = (cfg.get("env") or {}).get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
@@ -1718,9 +1718,9 @@ def pr_observe_compact(c: Ctx) -> V:
     window, src = compact_window(c)
     if window is None:
         return bad("окно автосжатия не задано — его выбирает Claude Code по модели",
-                   ".claude/settings.json → \"autoCompactWindow\": 200000 (В10.5)")
+                   ".opencode/settings.json → \"autoCompactWindow\": 200000 (В10.5)")
     every = 150000
-    for rel in (".claude/settings.local.json", ".claude/settings.json"):
+    for rel in (".opencode/settings.local.json", ".opencode/settings.json"):
         v = ((c.json(rel) or {}).get("env") or {}).get("MUAGBA_JOURNAL_EVERY")
         if str(v or "").strip().isdigit():
             every = int(v)
@@ -1767,7 +1767,7 @@ def strip_sh_comments(text: str | None) -> str:
 
 
 def pr_dry_strict(c: Ctx) -> V:
-    if "--soft" in strip_sh_comments(c.read(".claude/check.sh")):
+    if "--soft" in strip_sh_comments(c.read(".opencode/check.sh")):
         return bad("в check.sh остался --soft",
                    "послабление на время настройки снимается, когда рамки дописаны")
     # Защита документов рамок — такое же послабление наоборот: пока они
@@ -1776,14 +1776,14 @@ def pr_dry_strict(c: Ctx) -> V:
     missing = [d for d in FRAMES_DOCS if d not in guarded]
     if missing:
         return bad("документы рамок не защищены: " + ", ".join(missing),
-                   ".claude/protected-paths.txt: раскомментировать строки рамок")
+                   ".opencode/protected-paths.txt: раскомментировать строки рамок")
     return ok()
 
 
 def pr_dry_frames(c: Ctx) -> V:
-    script = c.p(".claude/check-frames.py")
+    script = c.p(".opencode/check-frames.py")
     if not script.exists():
-        return bad("нет .claude/check-frames.py")
+        return bad("нет .opencode/check-frames.py")
     try:
         r = subprocess.run([sys.executable, str(script)], cwd=c.root,
                            capture_output=True, text=True, timeout=60)
@@ -1793,7 +1793,7 @@ def pr_dry_frames(c: Ctx) -> V:
         return ok()
     tail = (r.stdout + r.stderr).strip().splitlines()
     return bad("; ".join(tail[:3]) or "в документах рамок остались слоты",
-               "прогнать python3 .claude/check-frames.py")
+               "прогнать python3 .opencode/check-frames.py")
 
 
 def pr_dry_baseline(c: Ctx) -> V:
@@ -1854,7 +1854,7 @@ PROBES = [
     Probe("dod.exists", "Э3", "«готово» определено и исполнимо",
           fills=("docs/definition-of-done.md", "пункт «проектные пункты»"), run=pr_dod_exists),
     Probe("const.enforced", "Э3", "обещания «машинно» подтверждены", kind=HUMAN,
-          watch=["docs/constitution.md", ".claude/settings.json"],
+          watch=["docs/constitution.md", ".opencode/settings.json"],
           fills=("подтверждение const.enforced", None), confirm_at="Э7"),
     Probe("const.audit", "Э3", "принципы обоснованы, ограничения измеримы", kind=HUMAN,
           watch=["docs/constitution.md", "docs/definition-of-done.md"]),
@@ -1876,7 +1876,7 @@ PROBES = [
 
     Probe("env.lock", "Э5", "зависимости воспроизводимы", run=pr_env_lock),
     Probe("env.recipe", "Э5", "запуск записан, а не угадывается",
-          fills=("рецепт .claude/skills/run-<имя>/SKILL.md", None), run=pr_env_recipe),
+          fills=("рецепт .opencode/skills/run-<имя>/SKILL.md", None), run=pr_env_recipe),
     Probe("env.logs", "Э5", "агент видит ошибки приложения",
           fills=("рецепт запуска либо свод правил", "раздел «Команды»"), run=pr_env_logs),
     Probe("env.seed", "Э5", "состояние воспроизводимо", needs="storage",
@@ -1884,40 +1884,40 @@ PROBES = [
     Probe("env.secrets", "Э5", "стартует у пришедшего впервые",
           fills=(".env.example", None), run=pr_env_secrets),
     Probe("env.boots", "Э5", "приложение действительно поднимается", kind=HUMAN,
-          watch=[".claude/skills"]),
+          watch=[".opencode/skills"]),
     Probe("env.browser-cfg", "Э5", "браузер подключён", needs="ui", run=pr_env_browser_cfg),
     Probe("env.browser-works", "Э5", "браузер доходит до приложения", kind=HUMAN,
           needs="ui", watch=[".mcp.json"]),
 
     Probe("check.exists", "Э6", "единая команда есть", run=pr_check_exists),
     Probe("check.levels", "Э6", "уровни решены, а не подразумеваются",
-          fills=(".claude/check.sh", None), run=pr_check_levels),
+          fills=(".opencode/check.sh", None), run=pr_check_levels),
     Probe("check.e2e", "Э6", "браузерные сценарии в контракте", needs="ui",
-          fills=(".claude/check.sh", "вызов e2e"), run=pr_check_e2e),
+          fills=(".opencode/check.sh", "вызов e2e"), run=pr_check_e2e),
     Probe("check.green", "Э6", "проверка проходит", cost=EXPENSIVE, run=pr_check_green),
     Probe("check.ci", "Э6", "арбитр вызывает ту же команду",
           fills=("workflow CI", None), run=pr_check_ci),
     Probe("check.split", "Э6", "быстрый гейт подкреплён полной проверкой",
-          fills=(".claude/check.sh", "развилка MUAGBA_GATE_EVENT"), run=pr_check_split),
+          fills=(".opencode/check.sh", "развилка MUAGBA_GATE_EVENT"), run=pr_check_split),
     Probe("check.codes", "Э6", "коды ответа сверяются с реестром",
-          fills=(".claude/response-codes.json", None), run=pr_check_codes),
+          fills=(".opencode/response-codes.json", None), run=pr_check_codes),
     Probe("check.ladder", "Э6", "жёсткость гейта выбрана",
           fills=("docs/workflow.md", "Жёсткость гейта"), run=pr_check_ladder),
     Probe("check.ci-ran", "Э6", "беспристрастный прогон хоть раз состоялся",
-          kind=HUMAN, needs="remote", watch=[".claude/check.sh"],
+          kind=HUMAN, needs="remote", watch=[".opencode/check.sh"],
           applies=ci_possible,
           fills=("подтверждение зелёного прогона CI", None)),
     Probe("check.red", "Э6", "проверка краснеет на сломанном", kind=HUMAN,
-          watch=[".claude/check.sh"]),
+          watch=[".opencode/check.sh"]),
 
     Probe("enforce.permissions", "Э7", "опасное закрыто правами",
-          fills=(".claude/settings.json", "deny"), run=pr_enforce_permissions),
+          fills=(".opencode/settings.json", "deny"), run=pr_enforce_permissions),
     Probe("enforce.protected", "Э7", "защищённые пути объявлены",
-          fills=(".claude/protected-paths.txt", None), run=pr_enforce_protected),
+          fills=(".opencode/protected-paths.txt", None), run=pr_enforce_protected),
     Probe("enforce.invariants", "Э7", "критичное переживёт компакцию",
-          fills=(".claude/invariants.md", None), run=pr_enforce_invariants),
+          fills=(".opencode/invariants.md", None), run=pr_enforce_invariants),
     Probe("enforce.attribution", "Э7", "соавторство агента решено явно",
-          fills=(".claude/settings.json", "attribution"), run=pr_enforce_attribution),
+          fills=(".opencode/settings.json", "attribution"), run=pr_enforce_attribution),
     Probe("enforce.paths-work", "Э7", "запрет на правку срабатывает", run=pr_enforce_paths_work),
     Probe("enforce.bash-works", "Э7", "запрет на команду срабатывает", run=pr_enforce_bash_works),
     Probe("enforce.gate-works", "Э7", "красная проверка держит ход", run=pr_enforce_gate_works),
@@ -1950,16 +1950,16 @@ PROBES = [
     Probe("cycle.rollback", "Э9", "порядок отката записан",
           fills=("docs/workflow.md", "Откат"), run=pr_cycle_rollback),
     Probe("cycle.night", "Э9", "ночной режим настроен",
-          fills=(".claude/night/settings.json", None), run=pr_cycle_night),
+          fills=(".opencode/night/settings.json", None), run=pr_cycle_night),
     Probe("cycle.release", "Э9", "порядок выпуска записан",
           fills=("docs/workflow.md", "Релизы"), run=pr_cycle_release),
 
     Probe("observe.log", "Э10", "видно, кто что делал",
-          fills=("формат .claude/logs/agents.jsonl", None), run=pr_observe_log),
+          fills=("формат .opencode/logs/agents.jsonl", None), run=pr_observe_log),
     Probe("observe.journal", "Э10", "журнал сессии переживёт сжатие",
           fills=("docs/journal/", None), run=pr_observe_journal),
     Probe("observe.compact", "Э10", "окно автосжатия задано проектом",
-          fills=(".claude/settings.json", "autoCompactWindow"), run=pr_observe_compact),
+          fills=(".opencode/settings.json", "autoCompactWindow"), run=pr_observe_compact),
     Probe("observe.rule", "Э10", "обратная связь формализована", run=pr_observe_rule),
     Probe("observe.lessons", "Э10", "есть куда складывать выученное", run=pr_observe_lessons),
     Probe("observe.plugins", "Э10", "набор плагинов пересмотрен", kind=HUMAN,
@@ -1969,7 +1969,7 @@ PROBES = [
           fills=("снятие --soft и временных исключений", None), run=pr_dry_strict),
     Probe("dry.frames", "Э11", "документы дозаполнены", run=pr_dry_frames),
     Probe("dry.passed", "Э11", "задача прошла весь путь", kind=HUMAN,
-          watch=[".claude/check.sh"], fills=("выбор задачи для прогона", None)),
+          watch=[".opencode/check.sh"], fills=("выбор задачи для прогона", None)),
     Probe("dry.baseline", "Э11", "база зафиксирована", run=pr_dry_baseline),
 ]
 BY_ID = {p.id: p for p in PROBES}
@@ -1978,7 +1978,7 @@ BY_ID = {p.id: p for p in PROBES}
 # --------------------------------------------------------------------------
 # Файл состояния
 # --------------------------------------------------------------------------
-STATE_REL = ".claude/setup.json"
+STATE_REL = ".opencode/setup.json"
 STATE_VERSION = 1
 
 
@@ -2471,7 +2471,7 @@ def main(argv=None) -> int:
 
     root = find_root(Path.cwd())
     if root is None:
-        # До Э0 корня ещё нет: ни .git, ни .claude/. Это не ошибка, а самое
+        # До Э0 корня ещё нет: ни .git, ни .opencode/. Это не ошибка, а самое
         # начало — то состояние, ради которого база и сделана («ставится на
         # любой проект без подготовки»). Единственная точка входа конвейера
         # обязана отвечать и здесь: раньше она падала с exit 2 и прозой в

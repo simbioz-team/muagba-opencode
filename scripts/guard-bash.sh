@@ -62,11 +62,11 @@ fi
 
 # Снять ограничения агентов может только человек (guards_switch.py). Агенту
 # запрещены и `off`, и запись пометки руками; `on` и `status` — можно.
-if [[ "$CMD" == *muagba-guards-off* ]] || { [[ "$CMD" == *guards_switch.py* || "$CMD" == *.claude/guards* ]] \
+if [[ "$CMD" == *muagba-guards-off* ]] || { [[ "$CMD" == *guards_switch.py* || "$CMD" == *.opencode/guards* ]] \
      && [[ "$CMD" =~ (^|[[:space:]])off([[:space:]]|$) ]]; }; then
   CLASS=guards-off; TARGET=""
   block "снятие ограничений агентов" \
-        "это делает человек: попроси его выполнить '! ./.claude/guards off' в сессии."
+        "это делает человек: попроси его выполнить '! ./.opencode/guards off' в сессии."
 fi
 
 # Команда, роняющая машину (форк-бомба через `node -e`), — до проверки
@@ -79,7 +79,7 @@ if [ -n "$MACHINE" ]; then
 fi
 
 WORK=$(work_dir)
-# Тяжёлый прогон без слота (.claude/heavy-commands проекта, ADR-0021) — тоже
+# Тяжёлый прогон без слота (.opencode/heavy-commands проекта, ADR-0021) — тоже
 # до снятых ограничений: перерасход памяти закрывает вкладки с сессиями.
 # Список берём у проекта рабочей директории; нет файла — no-op.
 HEAVY_ROOT=$(owner_dir "$WORK/.") || HEAVY_ROOT="$WORK"
@@ -171,7 +171,7 @@ if [ -n "$TARGETS" ]; then
         fi
       fi
       block "запись в защищённый путь '$target'" \
-            "этот файл правит человек. Шаблон '$pat' из .claude/protected-paths.txt."
+            "этот файл правит человек. Шаблон '$pat' из .opencode/protected-paths.txt."
     fi
   done <<< "$TARGETS"
 fi
@@ -214,7 +214,7 @@ if [ -n "$DELETES" ]; then
     if pat=$(protected_pattern_for "$abs"); then
       CLASS=delete-protected; TARGET="$pat"
       block "удаление защищённого пути '$target'" \
-            "этот файл правит человек, а удаление — самая необратимая из правок. Шаблон '$pat' из .claude/protected-paths.txt."
+            "этот файл правит человек, а удаление — самая необратимая из правок. Шаблон '$pat' из .opencode/protected-paths.txt."
     fi
     # Не запрет, а вопрос: хук не знает, ценны ли эти данные, а человек знает.
     # Живой случай — агент одной цепочкой `проверил && rm -f` снёс базу с

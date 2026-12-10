@@ -15,8 +15,8 @@ disable-model-invocation: true
 2. Запусти:
 
    ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline_queues.py" \
-     --since <начало> [--until <конец>] --ci --csv .claude/logs/pipeline
+   python3 "${MUAGBA_PLUGIN_ROOT}/scripts/pipeline_queues.py" \
+     --since <начало> [--until <конец>] --ci --csv .opencode/logs/pipeline
    ```
 
    Ключ задачи по умолчанию — `T\d{3}` в описании или тексте поручения.

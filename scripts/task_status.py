@@ -18,7 +18,7 @@
   одна из них (наставник, 20.11);
 - **сделано** — строки `- [x]` в её tasks.md;
 - **в работе** — исполнители **этой сессии** (`session_id` входа),
-  запущенные и не остановленные, по журналу агентов `.claude/logs/agents.jsonl` (log-agent.sh). Без сети: строка
+  запущенные и не остановленные, по журналу агентов `.opencode/logs/agents.jsonl` (log-agent.sh). Без сети: строка
   обновляется часто, и запрос к трекеру её бы тормозил;
 - **осталось** — открытые `- [ ]` за вычетом тех, что в работе.
 
@@ -28,10 +28,10 @@
 - `--narta-keys` — номера задач сессии из её стенограммы: созданные
   (`create_tasks`), взятые (`take_task`), переведённые (`transition_task`).
   Стенограмма читается с места, где кончилось прошлое чтение, позиция — в
-  `.claude/logs/progress/<сессия>.scan.json`;
+  `.opencode/logs/progress/<сессия>.scan.json`;
 - статусы спрашивает мод `hooks/tasks.tsx` — у Narta через подключение самой
   сессии, без своих ключей, — и пишет итог в
-  `.claude/logs/progress/<сессия>.json`;
+  `.opencode/logs/progress/<сессия>.json`;
 - строка состояния читает этот итог, если он свежий: `N ✓12 ⏵2 ◐3 ○5` —
   сделано, в работе, на проверке (`review`, если есть), осталось.
 
@@ -125,7 +125,7 @@ def running(log: Path, now: datetime, sid: str = "") -> list[dict]:
 
 
 def progress_dir(proj: Path) -> Path:
-    return proj / ".claude" / "logs" / "progress"
+    return proj / ".opencode" / "logs" / "progress"
 
 
 def narta_keys(transcript: str, cache: Path) -> dict:
@@ -246,7 +246,7 @@ def main() -> int:
             print("null")
         return 0
     # Журнал агентов пишет сессия, а не дерево (log-agent.sh, project_dir).
-    agents = running(proj / ".claude" / "logs" / "agents.jsonl", datetime.now(), sid)
+    agents = running(proj / ".opencode" / "logs" / "agents.jsonl", datetime.now(), sid)
     if spec is None:
         if as_json:
             print(json.dumps({"spec": None, "branch": branch, "busy": len(agents),

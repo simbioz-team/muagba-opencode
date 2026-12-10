@@ -2,10 +2,10 @@
 """Утренний отчёт ночного прогона (ADR-0016).
 
 Источники:
-- `.claude/logs/morning.md` — что агенты отложили человеку: вопросы
+- `.opencode/logs/morning.md` — что агенты отложили человеку: вопросы
   целиком и действия, требовавшие разрешения (пишет хук log-wait.sh в
   ночном режиме);
-- `.claude/logs/agents.jsonl` — события night_deferred, gate, запуски
+- `.opencode/logs/agents.jsonl` — события night_deferred, gate, запуски
   агентов;
 - стенограммы сессий проекта (~/.claude/projects/<проект>/ и его рабочих
   деревьев), основные и сабагентов, — отказы контролёра (режим auto):
@@ -61,7 +61,7 @@ def main() -> int:
     since = ts(o.since) or (dt.datetime.now().astimezone() - dt.timedelta(hours=o.hours))
     L = [f"# Утро после ночи — с {since:%Y-%m-%d %H:%M}", ""]
 
-    morning = root / ".claude" / "logs" / "morning.md"
+    morning = root / ".opencode" / "logs" / "morning.md"
     text = morning.read_text(encoding="utf-8") if morning.exists() else ""
     L += ["## Отложено человеку", ""]
     L += [text.rstrip() or "Ничего: ни одного вопроса и ни одного действия, ждавшего человека.", ""]
@@ -88,7 +88,7 @@ def main() -> int:
     L += [""]
 
     ev = []
-    log = root / ".claude" / "logs" / "agents.jsonl"
+    log = root / ".opencode" / "logs" / "agents.jsonl"
     if log.exists():
         for line in log.read_text(encoding="utf-8").splitlines():
             try:
@@ -103,7 +103,7 @@ def main() -> int:
     started = sum(1 for e in ev if e.get("event") == "SubagentStart")
 
     slug = re.sub(r"[^A-Za-z0-9]", "-", str(root))
-    tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".claude" / "projects" / slug
+    tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".opencode" / "projects" / slug
     denials: Counter = Counter()
     merges = 0
     tdirs = [tdir] if o.transcripts else [tdir] + [Path(d) for d in glob.glob(str(tdir) + "--claude-worktrees-*")]

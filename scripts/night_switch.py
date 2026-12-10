@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ночь конкретной сессии (ADR-0016, дополнение 2026-11-09).
 
-Ночь — это процесс Claude, запущенный лаунчером `.claude/claude-night`:
+Ночь — это процесс Claude, запущенный лаунчером `.opencode/claude-night`:
 правила контролёра режима `auto` он получает через `--settings` и видит их
 только он, а `MUAGBA_MODE=night` в его окружении говорит хукам, что
 человека нет. Другие сессии человека ночи не получают. Снять правила
@@ -41,7 +41,7 @@ from pathlib import Path
 
 
 def home() -> Path:
-    return Path(os.path.expanduser("~")) / ".claude"
+    return Path(os.path.expanduser("~")) / ".opencode"
 
 
 def state_dir() -> Path:
@@ -143,7 +143,7 @@ def on(a) -> int:
         return 1
     loc = locate(a.cwd)
     if not loc.get("launcher"):
-        print("night_switch: ночной режим в проекте не настроен — нет .claude/night/settings.json (В9.11).")
+        print("night_switch: ночной режим в проекте не настроен — нет .opencode/night/settings.json (В9.11).")
         return 1
     approved = Path(a.approved).resolve() if a.approved else Path(loc["approved"])
     if load(approved).get("date") != datetime.date.today().isoformat():

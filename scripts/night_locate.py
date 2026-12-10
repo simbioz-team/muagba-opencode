@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Где лаунчер ночи этого проекта — без привязки к каталогу (ADR-0016).
 
-Ищет `.claude/claude-night` рядом с `.claude/night/settings.json` в
+Ищет `.opencode/claude-night` рядом с `.opencode/night/settings.json` в
 каталоге сессии, в основном checkout и в его рабочих деревьях: у narta
 ночные файлы лежали в дереве координатора, а сессия — в основном checkout.
 Из нескольких предпочитает тот, где уже есть утверждённое на сегодня, затем
@@ -28,13 +28,13 @@ def main() -> int:
                        capture_output=True, text=True)
     if r.returncode == 0 and r.stdout.strip():
         main_root = Path(r.stdout.strip()).parent
-        roots += [main_root] + sorted(Path(p) for p in glob.glob(str(main_root / ".claude" / "worktrees" / "*")))
+        roots += [main_root] + sorted(Path(p) for p in glob.glob(str(main_root / ".opencode" / "worktrees" / "*")))
     today = datetime.date.today().isoformat()
     found = []
     for root in dict.fromkeys(roots):
-        launcher = root / ".claude" / "claude-night"
-        if launcher.is_file() and (root / ".claude" / "night" / "settings.json").is_file():
-            appr = root / ".claude" / "night" / "approved.json"
+        launcher = root / ".opencode" / "claude-night"
+        if launcher.is_file() and (root / ".opencode" / "night" / "settings.json").is_file():
+            appr = root / ".opencode" / "night" / "approved.json"
             try:
                 ok = json.loads(appr.read_text(encoding="utf-8")).get("date") == today
             except (OSError, ValueError):

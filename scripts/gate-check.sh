@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stop и SubagentStop: гейт завершения хода.
-# Запускает .claude/check.sh проекта. Нет файла — гейта нет, exit 0.
+# Запускает .opencode/check.sh проекта. Нет файла — гейта нет, exit 0.
 # Claude Code перебивает Stop-хук после 8 подряд блокировок, так что
 # вечного цикла не будет.
 #
@@ -101,7 +101,7 @@ fi
 # Важно: берём cwd из входа, а не CLAUDE_PROJECT_DIR. В worktree-сессии
 # агент работает в своём дереве, и проверять надо именно его.
 WORK=$(work_dir)
-CHECK="$WORK/.claude/check.sh"
+CHECK="$WORK/.opencode/check.sh"
 # Ограничения сняты человеком (guards_switch.py off) — гейта нет.
 if guards_off "$WORK"; then log_event gate decision=guards_off; exit 0; fi
 [ -x "$CHECK" ] || exit 0
@@ -165,13 +165,13 @@ release_question() {  # <код>
   python3 -c '
 import json, sys
 print(json.dumps({"systemMessage":
-    f"Внимание: .claude/check.sh красный (код {sys.argv[1]}). Агент остановился "
+    f"Внимание: .opencode/check.sh красный (код {sys.argv[1]}). Агент остановился "
     "ради вопроса, а не доложил готовность — работа не закончена."},
     ensure_ascii=False))' "$1"
 }
 block_message() {  # <код> <вывод> [<пометка>]
   {
-    echo "Гейт не пройден: .claude/check.sh завершился с кодом $1."
+    echo "Гейт не пройден: .opencode/check.sh завершился с кодом $1."
     [ -n "${3:-}" ] && echo "$3"
     echo "Ход не может быть закрыт, пока проверка красная."
     echo "--- последние 50 строк вывода ---"
@@ -301,7 +301,7 @@ if [ -n "$KEY" ]; then
 fi
 trap '[ -n "$CHANGED" ] && rm -f "$CHANGED"' EXIT
 
-# Подготовка дерева проекта (.claude/worktree-setup: зависимости, .env) —
+# Подготовка дерева проекта (.opencode/worktree-setup: зависимости, .env) —
 # перед прогоном, а не до кэша: зелёное из кэша её не ждёт. Дерево, которое
 # Claude Code завёл сам, хук `git worktree add` не видел, и без node_modules
 # быстрая часть краснела на tsc (наставник, 26.11). Нет скрипта — no-op.
@@ -311,7 +311,7 @@ SETUP_NOTE=""
 SETUP_OUT=$(python3 "$(dirname "${BASH_SOURCE[0]}")/worktree_include.py" setup "$WORK" 2>&1)
 SETUP_CODE=$?
 if [ "$SETUP_CODE" -ne 0 ]; then
-  SETUP_NOTE=".claude/worktree-setup упал (код $SETUP_CODE), проверка шла без подготовки дерева:
+  SETUP_NOTE=".opencode/worktree-setup упал (код $SETUP_CODE), проверка шла без подготовки дерева:
 $(printf '%s\n' "$SETUP_OUT" | tail -n 15)"
   log_event gate worktree_setup=failed code="$SETUP_CODE"
 fi
@@ -340,7 +340,7 @@ if [ $STATUS -eq 124 ]; then
   python3 -c '
 import json, sys
 print(json.dumps({"systemMessage":
-    f"Внимание: гейт хода не дождался .claude/check.sh — не уложился в {sys.argv[1]} с. "
+    f"Внимание: гейт хода не дождался .opencode/check.sh — не уложился в {sys.argv[1]} с. "
     "Зелёная ли проверка, неизвестно: ход отпущен без неё. Ускорьте check.sh "
     "или поднимите MUAGBA_GATE_TIMEOUT (и timeout хука)."}, ensure_ascii=False))' \
     "${MUAGBA_GATE_TIMEOUT:-1500}"

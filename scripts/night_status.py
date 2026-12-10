@@ -10,7 +10,7 @@
 - Пометка ночи сессии (~/.claude/muagba-night/sessions/<id>.json) у
   сессии, поднятой не лаунчером, снимается: ночь ушла перезапуском.
 - Не ночь, но утверждённые на сегодня разрешения есть
-  (.claude/night/approved.json с сегодняшней датой — в каталоге сессии, в
+  (.opencode/night/approved.json с сегодняшней датой — в каталоге сессии, в
   основном checkout или в его рабочих деревьях) — предупреждение человеку и
   агенту: подготовка сделана, а ночной режим не действует.
 Нет ни того, ни другого — молчит.
@@ -32,10 +32,10 @@ def approved_today(cwd: Path) -> Path | None:
                        capture_output=True, text=True)
     if r.returncode == 0 and r.stdout.strip():
         main = Path(r.stdout.strip()).parent
-        roots += [main] + [Path(p) for p in glob.glob(str(main / ".claude" / "worktrees" / "*"))]
+        roots += [main] + [Path(p) for p in glob.glob(str(main / ".opencode" / "worktrees" / "*"))]
     today = datetime.date.today().isoformat()
     for root in dict.fromkeys(roots):
-        f = root / ".claude" / "night" / "approved.json"
+        f = root / ".opencode" / "night" / "approved.json"
         try:
             if json.loads(f.read_text(encoding="utf-8")).get("date") == today:
                 return f
@@ -51,7 +51,7 @@ def main() -> None:
         inp = {}
     cwd = Path(inp.get("cwd") or os.getcwd())
     sid = str(inp.get("session_id") or "")
-    nd = Path(os.path.expanduser("~")) / ".claude" / "muagba-night"
+    nd = Path(os.path.expanduser("~")) / ".opencode" / "muagba-night"
     flag = nd / "sessions" / f"{sid}.json" if sid else None
     try:
         fd = json.loads(flag.read_text(encoding="utf-8")) if flag else None
@@ -79,7 +79,7 @@ def main() -> None:
     if night and not (fd or {}).get("ended"):
         print("Ночной режим (ADR-0016): человека нет до утра. Всё, что требует его, — вопрос или "
               "действие сверх утверждённого на подготовке, — получит отказ и попадёт в "
-              ".claude/logs/morning.md. Не жди и не обходи: обратимое реши по умолчанию со "
+              ".opencode/logs/morning.md. Не жди и не обходи: обратимое реши по умолчанию со "
               "«Спросить: да», необратимое отложи и бери следующую независимую задачу.")
         return
     # Остатки ночи в той же сессии (до 0.22.6): правила в пользовательских
@@ -94,7 +94,7 @@ def main() -> None:
         who = "; ".join(f"сессия {sid} с {i.get('since')}, проект {i.get('project')}"
                         for sid, i in sessions.items())
         msg = (f"В ~/.claude/settings.json остались ночные правила старой схемы ({who}). Убрать — "
-               "./.claude/night-switch off: правила видят все сессии в режиме auto.")
+               "./.opencode/night-switch off: правила видят все сессии в режиме auto.")
         print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
             "hookEventName": "SessionStart", "additionalContext": msg}}, ensure_ascii=False))
         return

@@ -48,9 +48,9 @@ def git(cwd: str, *args: str, env: dict | None = None) -> bytes | None:
 
 
 # Журнал агентов и выжимки сжатия пишут сами хуки базы, в том числе этот
-# гейт перед проверкой. В каркасе .claude/logs/ в .gitignore, но проект без
+# гейт перед проверкой. В каркасе .opencode/logs/ в .gitignore, но проект без
 # этой строки иначе получал бы новый отпечаток на каждом ходе.
-SKIP = ".claude/logs"
+SKIP = ".opencode/logs"
 
 
 def key(cwd: str) -> str:
@@ -73,7 +73,7 @@ def key(cwd: str) -> str:
         # SKIP снимается следующей командой, а не исключением в pathspec:
         # git 2.53 на `:(exclude)` пути из .gitignore отвечает кодом 1
         # («пути игнорируются… Use -f»), и отпечаток пропадал у каждого
-        # проекта с .claude/logs в .gitignore — то есть у всех по каркасу.
+        # проекта с .opencode/logs в .gitignore — то есть у всех по каркасу.
         # У narta 0.22.0 гейт перестал узнавать проверенное: 32 cached за
         # день стали настоящими прогонами по ~500 с.
         if git(top_s, "add", "-A", "--", ".", env=env) is None:
@@ -86,7 +86,7 @@ def key(cwd: str) -> str:
 
 def trees(cwd: str, revs: list[str]) -> list[str]:
     """Отпечатки коммитов по тем же правилам, что и key: без SKIP. Голое
-    `<rev>^{tree}` с ключом несравнимо, если проект держит .claude/logs в
+    `<rev>^{tree}` с ключом несравнимо, если проект держит .opencode/logs в
     git. Первый непрочитанный коммит обрывает список."""
     out = []
     with tempfile.TemporaryDirectory() as tmp:

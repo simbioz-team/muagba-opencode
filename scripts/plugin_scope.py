@@ -11,10 +11,10 @@
 токенов) из 68 тыс. токенов старта исполнителя: финансы, продакт, дизайн,
 Figma, Google, — для кода не нужны.
 
-Пишет в `.claude/settings.local.json` проекта (личный файл, не в git):
+Пишет в `.opencode/settings.local.json` проекта (личный файл, не в git):
 
 - `enabledPlugins`: `false` каждому плагину, включённому в
-  `~/.claude/settings.json`, но не упомянутому в `.claude/settings.json`
+  `~/.claude/settings.json`, но не упомянутому в `.opencode/settings.json`
   проекта. Шаблона «выключить всё, кроме» у Claude Code нет — только
   перечислением. Плагины самой базы (`muagba-base`, `docsys`) не трогает:
   у проекта, настроенного до 0.23.23, их нет в своём `settings.json`.
@@ -48,9 +48,9 @@ BASE = {"muagba-base@muagba-pro", "docsys@docsys"}
 
 
 def plan(root: str, home: str) -> tuple[dict, list[str]]:
-    user = load(os.path.join(home, ".claude", "settings.json"))
-    proj = load(os.path.join(root, ".claude", "settings.json"))
-    local = load(os.path.join(root, ".claude", "settings.local.json"))
+    user = load(os.path.join(home, ".opencode", "settings.json"))
+    proj = load(os.path.join(root, ".opencode", "settings.json"))
+    local = load(os.path.join(root, ".opencode", "settings.local.json"))
     mentioned = BASE | set(proj.get("enabledPlugins") or {}) | set(local.get("enabledPlugins") or {})
     changes: dict = {}
     notes: list[str] = []
@@ -71,7 +71,7 @@ def plan(root: str, home: str) -> tuple[dict, list[str]]:
 
 
 def apply(root: str, changes: dict) -> None:
-    path = os.path.join(root, ".claude", "settings.local.json")
+    path = os.path.join(root, ".opencode", "settings.local.json")
     local = load(path)
     for k, v in changes.items():
         if k == "enabledPlugins":
@@ -92,8 +92,8 @@ def main() -> int:
     ap.add_argument("--home", default=os.path.expanduser("~"))
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args()
-    if not os.path.isdir(os.path.join(a.root, ".claude")):
-        print("нет .claude/ — проект не настроен базой, ничего не делаю")
+    if not os.path.isdir(os.path.join(a.root, ".opencode")):
+        print("нет .opencode/ — проект не настроен базой, ничего не делаю")
         return 0
     changes, notes = plan(a.root, a.home)
     if not changes:
@@ -103,7 +103,7 @@ def main() -> int:
         print(("выключено: " if a.apply else "к выключению: ") + n)
     if a.apply:
         apply(a.root, changes)
-        print("записано в .claude/settings.local.json; действует со следующей сессии")
+        print("записано в .opencode/settings.local.json; действует со следующей сессии")
         return 0
     print("применить: plugin_scope.py --apply")
     return 1

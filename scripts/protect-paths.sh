@@ -15,7 +15,7 @@ FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители
 WORK=$(owner_dir "$FILE_PATH") || WORK=$(work_dir)
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
 guards_off "$WORK" && exit 0
-LIST="$WORK/.claude/protected-paths.txt"
+LIST="$WORK/.opencode/protected-paths.txt"
 
 if [ -f "$LIST" ]; then
   PATTERNS=()
@@ -71,7 +71,7 @@ MSG
   cat >&2 <<MSG
 Запрещено: $FILE_PATH попадает под защищённый шаблон '$p'.
 Что делать: правка этого файла — работа человека. Попроси внести её самому
-либо снять шаблон из .claude/protected-paths.txt, если запрет уже не нужен.
+либо снять шаблон из .opencode/protected-paths.txt, если запрет уже не нужен.
 MSG
   exit 2
 done

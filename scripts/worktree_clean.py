@@ -7,7 +7,7 @@ Claude Code убирает дерево сабагента, только есл�
 стояло 315 деревьев (246 ГБ), у narta 89 (48 ГБ), своп был забит.
 
 Убирается дерево, только если всё сразу:
-  - это дерево агента: `<checkout>/.claude/worktrees/agent-*`;
+  - это дерево агента: `<checkout>/.opencode/worktrees/agent-*`;
   - не заблокировано (`git worktree lock` — Claude Code держит так живые);
   - не трогалось `MUAGBA_WORKTREE_CLEAN_AGE_H` часов (3);
   - чистое: `git status --porcelain` пуст, неотслеживаемых тоже нет;
@@ -36,7 +36,7 @@ git сам откажется, если там работа. Склеенная 
                     уборку в фоне, не чаще раза в 10 минут на репозиторий;
   run <путь>      — убрать сейчас, вывести итог;
   run <путь> --dry-run — только показать.
-Журнал — `.claude/logs/worktree-clean.log` основного checkout'а.
+Журнал — `.opencode/logs/worktree-clean.log` основного checkout'а.
 `MUAGBA_WORKTREE_CLEAN=off` — no-op. Нет деревьев агентов — no-op.
 """
 from __future__ import annotations
@@ -108,7 +108,7 @@ def agent_trees(main: Path) -> list[dict]:
             k, _, v = line.partition(" ")
             info[k] = v
         p = info.get("worktree", "")
-        if "/.claude/worktrees/agent-" in p and Path(p).is_dir():
+        if "/.opencode/worktrees/agent-" in p and Path(p).is_dir():
             out.append(info)
     return out
 
@@ -192,7 +192,7 @@ def run(main: Path, dry: bool) -> dict:
         if branch and how == "ancestor":
             git(main, "branch", "-d", branch)
         res["removed"].append((tree.name, branch, how))
-    wdir = main / ".claude" / "worktrees"
+    wdir = main / ".opencode" / "worktrees"
     for d in sorted(wdir.glob("agent-*")) if wdir.is_dir() else []:
         if not d.is_dir() or os.path.realpath(d) in known:
             continue
@@ -217,7 +217,7 @@ def run(main: Path, dry: bool) -> dict:
 def log(main: Path, res: dict) -> None:
     if not (res["removed"] or res["failed"] or res.get("stale")):
         return
-    d = main / ".claude" / "logs"
+    d = main / ".opencode" / "logs"
     try:
         d.mkdir(parents=True, exist_ok=True)
         with open(d / "worktree-clean.log", "a", encoding="utf-8") as f:
@@ -261,7 +261,7 @@ def cmd_hook() -> int:
         if not TRIGGER.search(cmd):
             return 0
     main = main_checkout(data.get("cwd") or os.getcwd())
-    if not main or not (main / ".claude" / "worktrees").is_dir():
+    if not main or not (main / ".opencode" / "worktrees").is_dir():
         return 0
     common = git(main, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     stamp = Path(common) / "muagba-worktree-clean"

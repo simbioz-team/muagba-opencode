@@ -103,7 +103,7 @@ def main() -> int:
     if not root:
         return 0
     home = Path(os.environ.get("MUAGBA_PLUGINS_HOME")
-                or Path.home() / ".claude" / "plugins")
+                or Path.home() / ".opencode" / "plugins")
     try:
         found = problems(Path(root), home)
     except Exception:

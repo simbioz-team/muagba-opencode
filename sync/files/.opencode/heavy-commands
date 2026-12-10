@@ -1,0 +1,16 @@
+# Тяжёлые команды проекта (ADR-0021 базы). Без `./.opencode/heavy-slot --`
+# хук guard-bash их не пускает: не больше двух прогонов разом на машину, у
+# каждого предел памяти. Строка — регулярное выражение Python, ищется в
+# простой команде (argv через пробел). Своё — добавь, лишнее —
+# закомментируй; файл после правки остаётся за проектом.
+\bjest\b
+\bvitest\b
+\b(npm|pnpm|yarn)\s+(run\s+)?test\b
+\btsc\b.*--noEmit
+\bnext\s+build\b
+\b(npm|pnpm|yarn)\s+(run\s+)?build\b
+\bplaywright\s+test\b
+\bpytest\b.*\s(-n|--numprocesses|--dist)\b
+\bmanage\.py\s+test\b
+\bgo\s+test\s+\./\.\.\.
+\bcargo\s+test\b

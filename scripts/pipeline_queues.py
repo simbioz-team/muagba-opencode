@@ -326,7 +326,7 @@ def main() -> int:
     ap.add_argument("--transcripts", help="каталог стенограмм (по умолчанию ~/.claude/projects/<проект>)")
     o = ap.parse_args()
     root = str(Path(o.cwd).resolve())
-    tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".claude" / "projects" / slug(root)
+    tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".opencode" / "projects" / slug(root)
     files = sorted(glob.glob(str(tdir / "*.jsonl")))
     if not files:
         print(f"pipeline_queues: стенограмм нет в {tdir}")

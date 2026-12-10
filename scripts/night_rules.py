@@ -2,7 +2,7 @@
 """Ночные правила: базовые из плагина + проекта + утверждённое на сегодня.
 
 Базовые (`night/base.json` плагина) обновляются с плагином; проект в
-`.claude/night/settings.json` дописывает своё. Общая функция для
+`.opencode/night/settings.json` дописывает своё. Общая функция для
 night_switch.py и лаунчера. Запуск из лаунчера:
   python3 night_rules.py <project-settings.json> <approved.json> <out.json> [night_start]
 """

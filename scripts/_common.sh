@@ -30,17 +30,17 @@ if cur is not None:
 guards_off() {
   local c
   c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-  if [ -n "$c" ]; then [ -f "$c/muagba-guards-off" ]; else [ -f "$1/.claude/muagba-guards-off" ]; fi
+  if [ -n "$c" ]; then [ -f "$c/muagba-guards-off" ]; else [ -f "$1/.opencode/muagba-guards-off" ]; fi
 }
 
 # Корень проекта, где стартовала сессия.
 project_dir() {
-  printf '%s' "${CLAUDE_PROJECT_DIR:-$PWD}"
+  printf '%s' "${MUAGBA_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 }
 
 # Рабочая директория ЭТОГО вызова. В worktree-сессии она отличается от
-# project_dir: ${CLAUDE_PROJECT_DIR} остаётся на основном checkout, а cwd
-# едет за агентом. Всё, что проверяет файлы проекта, должно брать её.
+# project_dir: корень сессии остаётся на основном checkout, а cwd едет за
+# агентом. Всё, что проверяет файлы проекта, должно брать её.
 work_dir() {
   local cwd
   cwd=$(jq_get cwd)
@@ -48,25 +48,25 @@ work_dir() {
 }
 
 # Проект, которому принадлежит ФАЙЛ. Поднимаемся от него, пока не найдём
-# .claude/. Это важнее cwd сессии: правила, действующие на файл, — это
+# .opencode/. Это важнее cwd сессии: правила, действующие на файл, — это
 # правила того проекта, в котором файл лежит. Сессия может настраивать
 # соседний каталог (скил настройки прямо это умеет), и тогда cwd указывает
 # не туда: применялись бы правила чужого проекта, а то и захардкоженные
 # умолчания. Найдено обкаткой.
 #
 # Исключение — каркас в репозитории самой базы (`template/` рядом с
-# `plugins/muagba-base`). Его `.claude/protected-paths.txt` — исходник для
-# проектов, а не правила репозитория базы: применённый к самому каркасу, он
-# запрещал править то, что база и выпускает.
+# `package.json` и `scripts/`). Его `.opencode/protected-paths.txt` — исходник
+# для проектов, а не правила репозитория базы: применённый к самому каркасу,
+# он запрещал править то, что база и выпускает.
 owner_dir() {
   local d
   d=$(dirname -- "$1" 2>/dev/null) || return 1
   while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
-    if [ "$(basename -- "$d")" = template ] && [ -d "$(dirname -- "$d")/plugins/muagba-base/.claude-plugin" ]; then
+    if [ "$(basename -- "$d")" = template ] && [ -f "$(dirname -- "$d")/package.json" ] && [ -d "$(dirname -- "$d")/scripts" ]; then
       d=$(dirname -- "$d")
       continue
     fi
-    if [ -d "$d/.claude" ] || [ -d "$d/.git" ]; then
+    if [ -d "$d/.opencode" ] || [ -d "$d/.opencode" ] || [ -d "$d/.git" ]; then
       printf '%s' "$d"
       return 0
     fi
@@ -78,7 +78,7 @@ owner_dir() {
 # Шаблоны защищённых путей проекта, по одному на строку. Молчит, если проект
 # список не завёл: база обязана быть no-op на неподготовленном проекте.
 protected_patterns() {
-  local list="$1/.claude/protected-paths.txt"
+  local list="$1/.opencode/protected-paths.txt"
   [ -f "$list" ] || return 0
   while IFS= read -r line; do
     line="${line%%#*}"; line="${line// /}"
@@ -114,14 +114,14 @@ mentions() {
 
 # log_event <event> [ключ=значение ...] — строка в журнал агентов.
 # Журнал тот же, что у log-agent.sh, и по той же причине в проекте сессии.
-# Пишем, только если проект уже завёл .claude/logs/: на неподготовленном
+# Пишем, только если проект уже завёл .opencode/logs/: на неподготовленном
 # проекте хук не создаёт каталогов — база ставится без подготовки.
 # Полный текст команды в журнал не попадает: только класс и шаблон пути.
 log_event() {
   # Синтетические вызовы (предстартовая проверка) — не работа агента.
   [ -n "${MUAGBA_NO_LOG:-}" ] && return 0
   local dir
-  dir="$(project_dir)/.claude/logs"
+  dir="$(project_dir)/.opencode/logs"
   [ -d "$dir" ] || return 0
   local branch
   # symbolic-ref знает имя и на ветке без коммитов, где rev-parse отдаёт

@@ -10,7 +10,7 @@
 командой, git его не хранит, а людям он мешает. Блокировка здесь — сторож
 по последствиям: после каждого действия агента (PostToolUse) файлы базы
 сверяются с законным состоянием — тем, что записала база
-(`.claude/muagba-sync.json` → written), — и изменённое возвращается из копии
+(`.opencode/muagba-sync.json` → written), — и изменённое возвращается из копии
 в плагине. Сторожу всё равно, каким путём пришла правка — Edit, `sed`,
 путь в переменной или скрипт: он смотрит на результат, а не на команду.
 
@@ -49,7 +49,7 @@ from guards_switch import is_off as guards_is_off  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SYNC = PLUGIN / "sync"
-STATE = ".claude/muagba-sync.json"
+STATE = ".opencode/muagba-sync.json"
 
 
 def sha(b: bytes) -> str:
@@ -79,7 +79,7 @@ def project_root(cwd: Path) -> Path:
 
 
 def is_base_repo(root: Path) -> bool:
-    return (root / "plugins" / "muagba-base" / ".claude-plugin").is_dir()
+    return (root / "package.json").is_file() and (root / "scripts").is_dir() and (root / "template").is_dir()
 
 
 # --------------------------------------------------------------------------
@@ -141,7 +141,7 @@ def window_path(root: Path) -> Path:
     if r.returncode == 0 and r.stdout.strip():
         p = Path(r.stdout.decode().strip())
         return p if p.is_absolute() else root / p
-    return root / ".claude" / "muagba-frame-window"
+    return root / ".opencode" / "muagba-frame-window"
 
 
 def alive(pid: int) -> bool:
@@ -241,7 +241,7 @@ def guard(root: Path) -> list[str]:
 def log_event(rec: dict) -> None:
     if os.environ.get("MUAGBA_NO_LOG"):
         return
-    d = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()) / ".claude" / "logs"
+    d = Path(os.environ.get("MUAGBA_PROJECT_DIR") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()) / ".opencode" / "logs"
     if not d.is_dir():
         return
     rec = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), **rec}

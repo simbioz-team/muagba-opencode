@@ -2,17 +2,17 @@
 name: day
 description: Утро — снять ночной режим и разобрать ночь. Хуки сразу перестают отказывать вместо человека; ночные разрешения уходят перезапуском сессии — строку для него даёт тут же. Затем утренний отчёт.
 disable-model-invocation: true
-allowed-tools: Bash(./.claude/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.claude/night-switch *)
+allowed-tools: Bash(./.opencode/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.opencode/night-switch *)
 ---
 
 # Утро: снять ночь
 
 1. **Сними ночь сам** — из корня проекта, именно так, относительным путём
-   (разрешение проекта написано на `./.claude/night-switch`, абсолютный
+   (разрешение проекта написано на `./.opencode/night-switch`, абсолютный
    путь с ним не совпадёт, и ночью контролёр откажет):
 
    ```bash
-   ./.claude/night-switch off
+   ./.opencode/night-switch off
    ```
 
    Она закрывает пометку ночи: хуки сразу перестают отказывать, вопросы
@@ -23,14 +23,14 @@ allowed-tools: Bash(./.claude/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.claud
    перезапустил сессию: разрешения ещё ночные.
 
    Ответ назвал другие ночные сессии — перечисли их человеку и спроси,
-   снять ли ночь у всех. Да — `./.claude/night-switch off --all`, и строки
+   снять ли ночь у всех. Да — `./.opencode/night-switch off --all`, и строки
    перезапуска каждой.
 
-   Нет `.claude/night-switch` (проект ещё не получил его от базы) — дай
+   Нет `.opencode/night-switch` (проект ещё не получил его от базы) — дай
    человеку строку и попроси выполнить её с `!` впереди:
 
    ```
-   ! python3 "${CLAUDE_PLUGIN_ROOT}/scripts/night_switch.py" off
+   ! python3 "${MUAGBA_PLUGIN_ROOT}/scripts/night_switch.py" off
    ```
 2. Режим `auto` человек оставляет или выключает сам (Shift+Tab).
 3. Проведи утренний разбор по `/muagba-base:night-report`.

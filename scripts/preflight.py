@@ -7,13 +7,13 @@ narta так и простоял: агент склеивал `git push && gh pr
 разрешённых вовсе. Узнали утром. Проверить это можно до ухода человека.
 
 Берёт список рутинных команд этапа — по одной на строку, из файла
-`.claude/autonomy-commands.txt` или переданного аргументом — и для каждой
+`.opencode/autonomy-commands.txt` или переданного аргументом — и для каждой
 говорит, что будет: пройдёт, спросит или будет запрещена, и почему.
 
 Что учитывается:
 - правила `permissions.allow/ask/deny` вида `Bash(...)` из
-  `~/.claude/settings.json`, `.claude/settings.json`,
-  `.claude/settings.local.json`. Составная команда проверяется по каждой
+  `~/.claude/settings.json`, `.opencode/settings.json`,
+  `.opencode/settings.local.json`. Составная команда проверяется по каждой
   простой: разрешение нужно всем, запрета или вопроса хватает одной;
 - хуки PreToolUse на Bash: `guard-bash.sh` базы и проектные из
   `settings.json`, вызванные на синтетическом входе. allow хука не
@@ -35,7 +35,7 @@ narta так и простоял: агент склеивал `git push && gh pr
 агент выполняет их по-своему: у narta в списке стояли одиночные `git push`
 и `gh pr create`, preflight был зелёным, а ночью агент склеил их в одну
 команду и простоял до утра дважды — 5 ч 47 мин и 4 ч 51 мин. Поэтому
-события `wait` из журнала агентов (`.claude/logs/agents.jsonl`) за
+события `wait` из журнала агентов (`.opencode/logs/agents.jsonl`) за
 последние `MUAGBA_PREFLIGHT_DAYS` дней (по умолчанию 7) сверяются со
 списком по классу команды (`git push+gh pr`): класса, которого в списке
 нет, preflight не проверял — это находка. Текста команды журнал не хранит,
@@ -71,9 +71,9 @@ def load(p: Path) -> dict:
 
 
 def settings_files(root: Path) -> list[Path]:
-    return [Path.home() / ".claude" / "settings.json",
-            root / ".claude" / "settings.json",
-            root / ".claude" / "settings.local.json"]
+    return [Path.home() / ".opencode" / "settings.json",
+            root / ".opencode" / "settings.json",
+            root / ".opencode" / "settings.local.json"]
 
 
 def bash_rules(root: Path) -> dict[str, list[str]]:
@@ -132,7 +132,7 @@ def by_hooks(command: str, root: Path) -> list[tuple[str, str, str]]:
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
                           "cwd": str(root), "hook_event_name": "PreToolUse",
                           "session_id": "preflight"})
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root))
+    env = dict(os.environ, MUAGBA_PROJECT_DIR=str(root), CLAUDE_PROJECT_DIR=str(root))
     # Журнал предстартовой проверки не нужен: это не работа агента.
     env["MUAGBA_NO_LOG"] = "1"
     out = []
@@ -200,13 +200,13 @@ def spec_questions(root: Path) -> list[tuple[str, int, int, int]]:
 def agents_log(root: Path) -> Path | None:
     """Журнал агентов пишется в основной checkout (`CLAUDE_PROJECT_DIR`), а
     preflight могут запустить и из рабочего дерева."""
-    own = root / ".claude" / "logs" / "agents.jsonl"
+    own = root / ".opencode" / "logs" / "agents.jsonl"
     if own.is_file():
         return own
     r = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute",
                         "--git-common-dir"], capture_output=True, text=True)
     if r.returncode == 0 and r.stdout.strip():
-        main = Path(r.stdout.strip()).parent / ".claude" / "logs" / "agents.jsonl"
+        main = Path(r.stdout.strip()).parent / ".opencode" / "logs" / "agents.jsonl"
         if main.is_file():
             return main
     return None
@@ -268,7 +268,7 @@ def main() -> int:
         i = args.index("--cwd")
         root = Path(args[i + 1]).resolve()
         del args[i:i + 2]
-    src = Path(args[0]) if args else root / ".claude" / "autonomy-commands.txt"
+    src = Path(args[0]) if args else root / ".opencode" / "autonomy-commands.txt"
     cmds: list[str] = []
     if not src.is_file():
         print(f"preflight: нет {src}. Запиши туда рутинные команды этапа — по одной "

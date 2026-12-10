@@ -2,7 +2,7 @@
 """Выключатель ограничений агентов в проекте: off | on | status.
 
   off     хуки-ограничители базы молчат, правила `deny` из
-          .claude/settings.json и .claude/settings.local.json проекта
+          .opencode/settings.json и .opencode/settings.local.json проекта
           убраны (во всех рабочих деревьях репозитория);
   on      правила возвращены ровно на места, хуки снова работают;
   status  что сейчас.
@@ -22,7 +22,7 @@
 Запускает человек (`!` в сессии): агенту guard-bash запрещает и `off`, и
 запись пометки. Порог, а не стена — команду, собранную в переменной, хук
 не увидит; но выключение тогда видно в журнале и в начале каждой сессии.
-Пока ограничения сняты, .claude/settings.json изменён — не коммитьте его.
+Пока ограничения сняты, .opencode/settings.json изменён — не коммитьте его.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 MARK = "muagba-guards-off"
-SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
+SETTINGS = (".opencode/settings.json", ".opencode/settings.local.json")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -47,11 +47,11 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def mark_path(cwd: Path) -> Path:
-    """Пометка репозитория, которому принадлежит cwd. Вне git — в .claude/."""
+    """Пометка репозитория, которому принадлежит cwd. Вне git — в .opencode/."""
     common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if common:
         return Path(common) / MARK
-    return cwd / ".claude" / MARK
+    return cwd / ".opencode" / MARK
 
 
 def is_off(cwd: Path) -> bool:
@@ -81,7 +81,7 @@ def write_json(p: Path, d: dict) -> None:
 
 def log_event(cwd: Path, decision: str) -> None:
     root = Path(git(cwd, "rev-parse", "--show-toplevel") or cwd)
-    d = root / ".claude" / "logs"
+    d = root / ".opencode" / "logs"
     if os.environ.get("MUAGBA_NO_LOG") or not d.is_dir():
         return
     rec = {"ts": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -115,7 +115,7 @@ def cmd_off(cwd: Path) -> int:
     print("Ограничения агентов сняты: protect-paths, guard-bash, сторож файлов базы, гейт.")
     for p, deny in taken.items():
         print(f"  deny убран ({len(deny)}): {p}")
-    print("Вернуть: ./.claude/guards on. Пока сняты, settings.json изменён — не коммитьте его.")
+    print("Вернуть: ./.opencode/guards on. Пока сняты, settings.json изменён — не коммитьте его.")
     return 0
 
 
@@ -145,7 +145,7 @@ def cmd_on(cwd: Path) -> int:
 def cmd_status(cwd: Path) -> int:
     mark = mark_path(cwd)
     if mark.is_file():
-        print(f"Ограничения сняты с {load(mark).get('since', '?')}. Вернуть: ./.claude/guards on")
+        print(f"Ограничения сняты с {load(mark).get('since', '?')}. Вернуть: ./.opencode/guards on")
     else:
         print("Ограничения действуют.")
     return 0
@@ -162,7 +162,7 @@ def cmd_notice() -> int:
         return 0
     msg = (f"⚠ Ограничения агентов в этом проекте сняты с {load(mark).get('since', '?')}: "
            "защита путей, разбор команд, сторож файлов базы, гейт и правила deny не действуют. "
-           "Вернуть — человек: ! ./.claude/guards on")
+           "Вернуть — человек: ! ./.opencode/guards on")
     print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
         "hookEventName": "SessionStart", "additionalContext": msg}}, ensure_ascii=False))
     return 0

@@ -13,11 +13,11 @@
 #
 # В журнал — класс команды (`git push+gh pr`), не её текст.
 #
-# Ночной режим (MUAGBA_MODE=night, ставит лаунчер .claude/claude-night,
+# Ночной режим (MUAGBA_MODE=night, ставит лаунчер .opencode/claude-night,
 # пока утро не закрыло пометку сессии; ADR-0016): спрашивать некого, и
 # вопрос висел бы до утра — так ночные прогоны вставали через полчаса
 # после начала. Всё, что дошло до вопроса человеку, получает отказ с
-# причиной, а в .claude/logs/morning.md записывается, что агенту было
+# причиной, а в .opencode/logs/morning.md записывается, что агенту было
 # нужно: утром это список вопросов. Вопрос
 # агента (AskUserQuestion) пишется целиком — его текст и есть то, что
 # спросить. Контролёр ночью — режим auto Claude Code; сюда доходит только
@@ -44,13 +44,13 @@ case "$(jq_get hook_event_name)" in
     # делает: ночь — только процесс, запущенный лаунчером (с 0.22.6).
     NIGHT="${MUAGBA_MODE:-}"
     SID=$(jq_get session_id)
-    FLAG="$HOME/.claude/muagba-night/sessions/$SID.json"
+    FLAG="$HOME/.opencode/muagba-night/sessions/$SID.json"
     if [ "$NIGHT" = night ] && [ -n "$SID" ] && [ -f "$FLAG" ] && grep -q '"ended"' "$FLAG"; then
       NIGHT=day
     fi
     if [ "$NIGHT" = night ]; then
       log_event night_deferred tool="$TOOL" class="$CLASS"
-      MORNING="$(project_dir)/.claude/logs/morning.md"
+      MORNING="$(project_dir)/.opencode/logs/morning.md"
       [ -d "$(dirname "$MORNING")" ] || MORNING=""
       printf '%s' "$HOOK_INPUT" | python3 -c '
 import json, sys, datetime
@@ -65,7 +65,7 @@ if tool == "AskUserQuestion":
         " — варианты: " + "; ".join(str(o.get("label")) for o in q.get("options") or [])
         if q.get("options") else "") for q in qs) or "  - (вопрос без текста)"
     entry = f"- {now} · {who} · вопрос:\n{body}\n"
-    msg = ("Ночной режим: человека нет до утра, вопрос записан в .claude/logs/morning.md. "
+    msg = ("Ночной режим: человека нет до утра, вопрос записан в .opencode/logs/morning.md. "
            "Не жди ответа: прими решение по умолчанию с отметкой «Спросить: да», если оно "
            "обратимо, иначе отложи эту задачу и бери следующую независимую.")
 else:
@@ -73,7 +73,7 @@ else:
     what = inp.get("description") or cls
     entry = f"- {now} · {who} · нужно разрешение: {tool} — {what}\n"
     msg = ("Ночной режим: это действие требует человека, а его нет до утра. Записано в "
-           ".claude/logs/morning.md. Не повторяй его в обход и не жди: отложи эту часть "
+           ".opencode/logs/morning.md. Не повторяй его в обход и не жди: отложи эту часть "
            "и бери следующую независимую задачу этапа.")
 if out:
     with open(out, "a", encoding="utf-8") as f:
