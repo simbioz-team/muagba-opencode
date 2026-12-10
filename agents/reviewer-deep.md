@@ -1,10 +1,6 @@
 ---
 name: reviewer-deep
 description: Проверяет свежим взглядом то, где пропуск дорог, — дифф задачи implementer-deep или находки про опасное место (конкурентность, миграция данных, деньги, права, выкатка, состояние формы), а также спеку, план и аудит. Ничего не правит. Обычная задача implementer и закрытие находок по ней — reviewer.
-tools: Read, Grep, Glob, Bash
-model: opus
-effort: medium
-autoCompactWindow: 200000
 color: purple
 ---
 

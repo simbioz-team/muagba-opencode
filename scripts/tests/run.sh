@@ -2461,51 +2461,16 @@ printf '{"hook_event_name":"SessionStart","cwd":"%s"}' "$WC/bare" | python3 "$SC
 [ ! -e "$WC/bare/.git/muagba-worktree-clean" ] || fail "worktree_clean hook: без деревьев агентов не no-op" ""
 sleep 1; rm -rf "$WC"
 
-# --- роли: модель и effort задаёт роль (ADR-0020) ----------------------------
-# Без model роль наследует модель сессии — у владельца это Opus на xhigh, и
-# весь выбор по шагу молча пропадает: так было с 99% запусков до 0.23.0.
+# --- роли: тело и описание, модель и усилие задаёт проект -------------------
+# В OpenCode модель выбирается проектом: agents.<роль>.model в opencode.jsonc.
+# Роль не должна нести Claude-поля: они молча не работают.
 python3 "$SCRIPTS/role_variants.py" --check >/dev/null 2>&1 \
   || fail "role_variants: вариант роли разошёлся с исходником" "$(python3 "$SCRIPTS/role_variants.py" --check)"
 for R in "$SCRIPTS"/../agents/*.md; do
   FM=$(sed -n '2,/^---$/p' "$R")
-  printf '%s\n' "$FM" | grep -q '^model: ' || fail "роль $(basename "$R") без model" ""
-  printf '%s\n' "$FM" | grep -q '^effort: ' || fail "роль $(basename "$R") без effort" ""
-  # Окно сжатия субагента задаёт только его frontmatter: настройка сессии на
-  # роль не распространяется, а opus-роли выходили за 200K в 10–16% запросов.
-  printf '%s\n' "$FM" | grep -q '^autoCompactWindow: 200000' || fail "роль $(basename "$R") без autoCompactWindow" ""
-done
-# role_model: model в вызове роли базы — отказ. У наставника 01.12 приёмка
-# (sonnet) ушла на Opus вызовом, 27.11 implementer-deep (opus) — на Sonnet.
-RMD=$(mktemp -d)
-rmhook() {  # <subagent_type> <model|-> → код; stderr в $RMD/err
-  python3 - "$1" "$2" "$RMD" <<'PY' | python3 "$SCRIPTS/role_model.py" 2>"$RMD/err"
-import json,sys
-t,m,d=sys.argv[1:]
-i={"subagent_type":t,"prompt":"x","description":"x","effort":"high"}
-if m!="-": i["model"]=m
-print(json.dumps({"tool_name":"Agent","cwd":d,"tool_input":i}))
-PY
-  echo $?
-}
-[ "$(rmhook muagba-base:acceptance opus)" = 2 ] && grep -q 'acceptance — sonnet' "$RMD/err" \
-  || fail "role_model: model: opus у acceptance не отклонён" "$(cat "$RMD/err")"
-[ "$(rmhook muagba-base:implementer-deep sonnet)" = 2 ] && grep -q 'implementer (sonnet)' "$RMD/err" \
-  || fail "role_model: отказ не называет роль нужной ступени" "$(cat "$RMD/err")"
-[ "$(rmhook muagba-base:implementer -)" = 0 ] || fail "role_model: вызов без model отклонён" ""
-[ "$(rmhook muagba-base:reviewer claude-sonnet-5-5)" = 0 ] || fail "role_model: совпадающая модель отклонена" ""
-[ "$(rmhook acceptance opus)" = 0 ] || fail "role_model: своя роль проекта тронута" ""
-[ "$(rmhook general-purpose opus)" = 0 ] || fail "role_model: чужая роль тронута" ""
-mkdir -p "$RMD/.opencode" && touch "$RMD/.opencode/muagba-guards-off"
-[ "$(rmhook muagba-base:acceptance opus)" = 0 ] || fail "role_model: при снятых ограничениях не no-op" ""
-rm -rf "$RMD"
-# Проверяющие роли ничего не правят: ни списком tools, ни через запрет.
-for R in reviewer researcher acceptance; do
-  FM=$(sed -n '2,/^---$/p' "$SCRIPTS/../agents/$R.md")
-  if printf '%s\n' "$FM" | grep -q '^tools: '; then
-    printf '%s\n' "$FM" | grep '^tools: ' | grep -qE 'Edit|Write' && fail "роль $R умеет править" ""
-  else
-    printf '%s\n' "$FM" | grep -E '^disallowedTools: .*Write.*Edit|^disallowedTools: .*Edit.*Write' >/dev/null \
-      || fail "роль $R без tools и без запрета правки" ""
+  printf '%s\n' "$FM" | grep -q '^description: ' || fail "роль $(basename "$R") без description" ""
+  if printf '%s\n' "$FM" | grep -qE '^(model|effort|autoCompactWindow|isolation|memory|tools|disallowedTools):'; then
+    fail "роль $(basename "$R") несёт Claude-поле frontmatter" ""
   fi
 done
 

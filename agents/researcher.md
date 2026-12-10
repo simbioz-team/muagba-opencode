@@ -1,10 +1,6 @@
 ---
 name: researcher
 description: Исследует кодовую базу или внешние источники и возвращает выжимку. Вызывать, когда ответ требует прочитать много файлов, а в основной контекст нужен только вывод.
-tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
-model: sonnet
-effort: medium
-autoCompactWindow: 200000
 color: cyan
 ---
 

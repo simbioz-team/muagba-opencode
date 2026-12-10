@@ -58,18 +58,18 @@
 - [x] Роли регистрируются из `agents/*.md` без захардкоженной модели
 - [x] `muagba_dispatch` с worktree
 - [x] Проектная модель может наследоваться от сессии
-- [ ] Карта `agents.<роль>.model` в `opencode.jsonc` и UI настройки
-- [ ] Варианты/усилие/бюджет через `#variant` и `capabilities.reasoning`
-- [ ] `muagba_models` для setup
-- [ ] Удалить `role_model.py`
-- [ ] Тесты на разных провайдерах
+- [x] Карта `agents.<роль>.model` в `opencode.jsonc` (нативно) + `muagba_check_role`
+- [x] Варианты/усилие/бюджет: `muagba_models` отдаёт variants и reasoning
+- [x] `muagba_roles`: какие роли и какая модель у каждой
+- [x] Удалить `role_model.py`; роли больше не несут Claude-поля
+- [~] Тесты на разных провайдерах: проверен `ds-opencode` с variants; нужны ещё провайдеры
 
 ### WP5. Скилы и команды — частично
 
 - [x] Скилы из пакета регистрируются через `skill.transform`
 - [x] Команды `muagba-base/<скил>` регистрируются через `command.transform`
 - [x] `MUAGBA_PLUGIN_ROOT` и `MUAGBA_PROJECT_DIR` прокидываются в shell
-- [ ] Заменить `${CLAUDE_PLUGIN_ROOT}` в текстах скилов
+- [x] Заменить `${CLAUDE_PLUGIN_ROOT}` на `${MUAGBA_PLUGIN_ROOT}` в текстах скилов
 - [ ] Проверить команды с `/` в имени в интерактивном TUI
 
 ### WP6. Каркас и setup

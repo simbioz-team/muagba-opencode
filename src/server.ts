@@ -6,6 +6,14 @@ import { claudeToolInput, runScript } from "./adapter"
 import { looksLikeQuestion, runGate } from "./gate"
 
 const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
+const READ_ONLY_ROLES = new Set([
+  "architect",
+  "researcher",
+  "researcher-light",
+  "reviewer",
+  "reviewer-deep",
+  "acceptance",
+])
 
 type SessionMeta = {
   parentID?: string
@@ -174,6 +182,9 @@ export default Plugin.define({
             agent.description = role.description
             agent.mode = "subagent"
             agent.system = role.body
+            if (READ_ONLY_ROLES.has(id)) {
+              agent.permissions = [{ action: "edit", resource: "*", effect: "deny" }]
+            }
           })
         }
       })
@@ -224,6 +235,130 @@ export default Plugin.define({
         }
       })
     }
+
+    // Model inventory for setup: provider-neutral, variants and reasoning controls.
+    const listModels = async (): Promise<any[]> => {
+      const raw: any = await ctx.model.list()
+      return Array.isArray(raw) ? raw : (raw?.models ?? raw?.items ?? raw?.data ?? [])
+    }
+    const splitModelRef = (ref: string) => {
+      const withoutVariant = ref.split("#", 1)[0]
+      const slash = withoutVariant.indexOf("/")
+      const providerID = slash < 0 ? "" : withoutVariant.slice(0, slash)
+      const id = slash < 0 ? "" : withoutVariant.slice(slash + 1)
+      const hash = ref.indexOf("#")
+      const variant = hash < 0 ? undefined : ref.slice(hash + 1)
+      return { providerID, id, variant }
+    }
+    const modelBrief = (model: any) => ({
+      ref: `${model.providerID}/${model.id}`,
+      providerID: model.providerID,
+      id: model.id,
+      name: model.name,
+      context: model.limit?.context,
+      output: model.limit?.output,
+      tools: model.capabilities?.tools === true,
+      reasoning: model.capabilities?.reasoning,
+      variants: (model.variants ?? []).map((variant: any) => variant.id),
+      cost: model.cost,
+      status: model.status,
+    })
+
+    await ctx.tool.transform((editor: any) => {
+      editor.add({
+        name: "muagba_models",
+        description:
+          "List OpenCode models with context limits, tool support, reasoning controls, variants and cost.",
+        input: {
+          type: "object",
+          properties: {
+            toolsOnly: { type: "boolean" },
+            provider: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+        execute: async (input: any) => {
+          const models = await listModels()
+          const filtered = models.filter((model: any) => {
+            if (model.enabled === false || model.status === "deprecated") return false
+            if (model.type && model.type !== "chat") return false
+            if (input?.toolsOnly && model.capabilities?.tools !== true) return false
+            if (input?.provider && model.providerID !== input.provider) return false
+            return true
+          })
+          return { content: JSON.stringify({ count: filtered.length, models: filtered.map(modelBrief) }) }
+        },
+      })
+
+      editor.add({
+        name: "muagba_roles",
+        description: "List muagba roles and the model each role currently resolves to.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        execute: async () => {
+          const agents: any = await ctx.agent.list()
+          const list = Array.isArray(agents) ? agents : (agents?.agents ?? agents?.data ?? [])
+          const roles = list
+            .filter((agent: any) => agent.mode === "subagent" || agent.mode === "all")
+            .map((agent: any) => ({
+              id: agent.id,
+              description: agent.description,
+              model: agent.model ? `${agent.model.providerID}/${agent.model.id}${agent.model.variant ? "#" + agent.model.variant : ""}` : null,
+            }))
+          return { content: JSON.stringify({ count: roles.length, roles }) }
+        },
+      })
+
+      editor.add({
+        name: "muagba_check_role",
+        description:
+          "Check that a role's model reference exists and that the requested variant and tool support are available.",
+        input: {
+          type: "object",
+          properties: {
+            role: { type: "string" },
+            model: { type: "string" },
+          },
+          required: ["model"],
+          additionalProperties: false,
+        },
+        execute: async (input: any) => {
+          const models = await listModels()
+          const { providerID, id, variant } = splitModelRef(String(input.model))
+          const model = models.find((m: any) => m.providerID === providerID && m.id === id)
+          if (!model) {
+            return {
+              content: JSON.stringify({ ok: false, reason: `model not found: ${input.model}` }),
+            }
+          }
+          const variants = (model.variants ?? []).map((v: any) => v.id)
+          if (variant && !variants.includes(variant)) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                reason: `variant '${variant}' not found; available: ${variants.join(", ") || "(none)"}`,
+              }),
+            }
+          }
+          if (model.capabilities?.tools !== true) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                reason: "model does not support tools; a muagba role cannot work with it",
+              }),
+            }
+          }
+          return {
+            content: JSON.stringify({
+              ok: true,
+              role: input.role ?? null,
+              ref: input.model,
+              context: model.limit?.context,
+              reasoning: model.capabilities?.reasoning,
+            }),
+          }
+        },
+      })
+    })
 
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
