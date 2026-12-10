@@ -1,5 +1,7 @@
-import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { agentDir } from "./config"
 import { runScript } from "./adapter"
 
@@ -8,6 +10,72 @@ export interface GateResult {
   output: string
   durationMs: number
   timedOut: boolean
+}
+
+export interface TreeState {
+  key: string
+  head: string
+  dirty: boolean
+}
+
+function git(root: string, ...args: string[]): string {
+  try {
+    return execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+  } catch {
+    return ""
+  }
+}
+
+export function treeState(root: string): TreeState {
+  const head = git(root, "rev-parse", "HEAD").trim()
+  const status = git(root, "status", "--porcelain=v1", "-z")
+  const key = createHash("sha256").update(head).update("\0").update(status).digest("hex")
+  return { key, head, dirty: status.length > 0 }
+}
+
+function greenFile(root: string): string | null {
+  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").trim()
+  return common ? join(common, "muagba-gate-green.json") : null
+}
+
+export function greenKeys(root: string): Record<string, number> {
+  const file = greenFile(root)
+  if (!file || !existsSync(file)) return {}
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8"))
+    return value && typeof value === "object" ? value : {}
+  } catch {
+    return {}
+  }
+}
+
+export function markGreen(root: string, key: string): void {
+  const file = greenFile(root)
+  if (!file) return
+  const keys = greenKeys(root)
+  keys[key] = Date.now()
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(keys))
+  } catch {
+    // Cache is best-effort.
+  }
+}
+
+export function unmarkGreen(root: string, key: string): void {
+  const file = greenFile(root)
+  if (!file) return
+  const keys = greenKeys(root)
+  if (!(key in keys)) return
+  delete keys[key]
+  try {
+    writeFileSync(file, JSON.stringify(keys))
+  } catch {
+    // Cache is best-effort.
+  }
 }
 
 /** Run the project's single check command, as the Claude Stop hook did. */

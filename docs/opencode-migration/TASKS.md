@@ -85,9 +85,9 @@
 - [x] Гейт на `session.execution.succeeded` и `session.prompt`
 - [x] `SubagentStop` по `parentID`/`agent`
 - [x] Бюджет 8 блокировок
-- [ ] `gate_key`/`gate_scope` без стенограмм
-- [ ] Фоновые shell, таймаут, «остановка ради вопроса» на реальных сообщениях
-- [ ] `MUAGBA_GATE_EVENT`, `MUAGBA_GATE_ALWAYS`, `MUAGBA_GATE_STOP`
+- [x] Отпечаток дерева и кеш зелёных — в `gate.ts`, без стенограмм
+- [x] Фоновые shell (`defer`), таймаут и «остановка ради вопроса»
+- [x] `MUAGBA_GATE_EVENT`, `MUAGBA_GATE_ALWAYS`, `MUAGBA_GATE_STOP`
 
 ### WP8. Наблюдаемость
 

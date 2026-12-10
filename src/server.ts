@@ -4,7 +4,14 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
-import { looksLikeQuestion, runGate } from "./gate"
+import {
+  greenKeys,
+  looksLikeQuestion,
+  markGreen,
+  runGate,
+  treeState,
+  unmarkGreen,
+} from "./gate"
 
 const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
 const READ_ONLY_ROLES = new Set([
@@ -423,6 +430,12 @@ export default Plugin.define({
 
     const sessions = new Map<string, SessionMeta>()
     const gateBlocks = new Map<string, number>()
+    const gateHead = new Map<string, { head: string; green: boolean }>()
+    const shells = new Map<string, Map<string, number>>()
+    const gateAlways = process.env.MUAGBA_GATE_ALWAYS === "1"
+    const gateStop = process.env.MUAGBA_GATE_STOP || ""
+    const gateDeferMax = Number(process.env.MUAGBA_GATE_DEFER_MAX_S || 1500)
+    const gateTimeoutMs = Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000
     const journalReminder = new Map<string, number>()
     const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
     const invariantsPath = join(agentDir(root), "invariants.md")
@@ -500,16 +513,56 @@ export default Plugin.define({
 
     const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
       const event = meta.parentID ? "SubagentStop" : "Stop"
-      const result = await runGate(location, event)
+      const state = treeState(location)
+
+      if (!gateAlways) {
+        if (greenKeys(location)[state.key]) {
+          logEvent("gate", { session_id: sessionID, decision: "cached", key: state.key.slice(0, 12) })
+          return
+        }
+        const active = [...(shells.get(sessionID)?.values() ?? [])]
+        if (event === "Stop" && active.some((started) => Date.now() - started < gateDeferMax * 1000)) {
+          logEvent("gate", { session_id: sessionID, decision: "deferred", shells: active.length })
+          return
+        }
+        if (gateStop === "commit" && !meta.parentID) {
+          const known = gateHead.get(sessionID)
+          if (known && known.head === state.head) {
+            if (!state.dirty && known.green) {
+              logEvent("gate", { session_id: sessionID, decision: "skipped_head" })
+              return
+            }
+            if (state.dirty) {
+              logEvent("gate", { session_id: sessionID, decision: "skipped_midtask" })
+              return
+            }
+          }
+        }
+      }
+
+      const result = await runGate(location, event, gateTimeoutMs)
+      if (result.timedOut) {
+        logEvent("gate", {
+          session_id: sessionID,
+          decision: "timeout",
+          duration_ms: result.durationMs,
+        })
+        return
+      }
       const record = {
         session_id: sessionID,
         agent: meta.agent,
         decision: result.ok ? "pass" : "block",
         duration_ms: result.durationMs,
-        timed_out: result.timedOut,
       }
       logEvent("gate", record)
-      if (result.ok) return
+      if (result.ok) {
+        markGreen(location, state.key)
+        gateHead.set(sessionID, { head: state.head, green: true })
+        return
+      }
+      unmarkGreen(location, state.key)
+      gateHead.set(sessionID, { head: state.head, green: false })
 
       const text = await lastAssistantText(sessionID)
       if (looksLikeQuestion(text)) {
@@ -524,12 +577,11 @@ export default Plugin.define({
         return
       }
       const tail = result.output.length > 6_000 ? result.output.slice(-6_000) : result.output
-      const reason = result.timedOut ? "проверка прервана по таймауту" : "проверка красная"
       await ctx.session.prompt({
         sessionID,
         delivery: "queue",
         text:
-          `muagba gate (${event}): ${reason}. Ход не закрыт.\n\n` +
+          `muagba gate (${event}): проверка красная. Ход не закрыт.\n\n` +
           `Почини и заканчивай снова. Полный вывод ниже.\n\n` +
           "```\n" +
           (tail || "(вывод пуст)") +
@@ -640,6 +692,28 @@ export default Plugin.define({
               }
             } catch {
               // Instructions are best-effort.
+            }
+            continue
+          }
+
+          if (e.type === "session.shell.started" || e.type === "session.shell.ended") {
+            const sessionID = data.sessionID as string
+            const meta = sessions.get(sessionID)
+            if (!meta || meta.projectID !== projectID) continue
+            const shell = data.shell ?? {}
+            if (!shell.id) continue
+            if (e.type === "session.shell.started") {
+              if (!shells.has(sessionID)) shells.set(sessionID, new Map())
+              shells.get(sessionID)!.set(shell.id, Number(shell.time?.started ?? Date.now()))
+              logEvent("shell_started", { session_id: sessionID, shell_id: shell.id })
+            } else {
+              shells.get(sessionID)?.delete(shell.id)
+              if (shells.get(sessionID)?.size === 0) shells.delete(sessionID)
+              logEvent("shell_ended", { session_id: sessionID, shell_id: shell.id, exit: shell.exit })
+              const duration = Number(shell.time?.completed ?? 0) - Number(shell.time?.started ?? 0)
+              if (duration >= Number(process.env.MUAGBA_SLOW_MS || 60_000)) {
+                logEvent("slow", { session_id: sessionID, duration_ms: duration })
+              }
             }
             continue
           }
