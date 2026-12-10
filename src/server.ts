@@ -143,6 +143,21 @@ export default Plugin.define({
     await ctx.permission.hook("evaluate", (event: any) => {
       if (guardsOff(root)) return
 
+      if (nightMode() && event.effect === "ask") {
+        const resources = (event.resources ?? []).map(String)
+        if (nightAllowed(resources)) {
+          event.effect = "allow"
+          event.message = "muagba night: действие утверждено на подготовке"
+        } else {
+          event.effect = "deny"
+          event.message =
+            "muagba night: человека нет, действие не утверждено на подготовке. " +
+            "Отложи его в .opencode/logs/morning.md и возьми независимую задачу."
+          logEvent("night_deferred", { action: event.action, resources })
+          noteMorning(String(event.action), resources)
+        }
+      }
+
       // Base deny: .env is a secret, .env.example is the file to fill in.
       if (event.action === "read") {
         const isSecret = (event.resources ?? []).some((resource: string) => {
@@ -410,6 +425,49 @@ export default Plugin.define({
     const journalReminder = new Map<string, number>()
     const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
     const invariantsPath = join(agentDir(root), "invariants.md")
+    const nightMode = () => process.env.MUAGBA_MODE === "night"
+    const nightApproved = (): string[] => {
+      const out: string[] = []
+      const files = [
+        join(agentDir(root), "night", "approved.json"),
+        join(root, ".opencode", "night", "approved.json"),
+      ]
+      for (const file of files) {
+        if (!existsSync(file)) continue
+        try {
+          const data: any = JSON.parse(readFileSync(file, "utf8"))
+          for (const item of data.allow_commands ?? []) out.push(String(item))
+          for (const item of data.allow_rules ?? []) out.push(String(item))
+        } catch {
+          // ignore malformed approval file
+        }
+      }
+      return out
+    }
+    const nightAllowed = (resources: string[]): boolean => {
+      const patterns = nightApproved()
+      if (!patterns.length) return false
+      return resources.every((resource) =>
+        patterns.some((pattern) => {
+          const re = new RegExp(
+            "^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\*/g, ".*") + "$",
+          )
+          return re.test(resource) || resource.includes(pattern)
+        }),
+      )
+    }
+    const noteMorning = (action: string, resources: string[]) => {
+      const dir = join(agentDir(root), "logs")
+      try {
+        mkdirSync(dir, { recursive: true })
+        appendFileSync(
+          join(dir, "morning.md"),
+          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${resources.join(", ")}\n`,
+        )
+      } catch {
+        // Morning report is best-effort.
+      }
+    }
     const controller = new AbortController()
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
@@ -532,6 +590,50 @@ export default Plugin.define({
               }
             } catch {
               // Session instructions may not be ready yet; the marker still disables hooks.
+            }
+            try {
+              if (nightMode()) {
+                await ctx.session.instructions.entry.put({
+                  sessionID: data.sessionID,
+                  key: "muagba-night",
+                  value:
+                    "Ночной режим: человека нет до утра. Всё, что требует его — вопрос или " +
+                    "действие сверх утверждённого на подготовке, — получит отказ и попадёт в " +
+                    ".opencode/logs/morning.md. Обратимое реши по умолчанию с «Спросить: да», " +
+                    "необратимое отложи и возьми следующую независимую задачу.",
+                })
+              } else {
+                const today = new Date().toISOString().slice(0, 10)
+                let approved: any = null
+                for (const file of [
+                  join(agentDir(root), "night", "approved.json"),
+                  join(root, ".opencode", "night", "approved.json"),
+                ]) {
+                  if (!existsSync(file)) continue
+                  try {
+                    const data: any = JSON.parse(readFileSync(file, "utf8"))
+                    if (data.date === today) approved = data
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (approved) {
+                  await ctx.session.instructions.entry.put({
+                    sessionID: data.sessionID,
+                    key: "muagba-night",
+                    value:
+                      "Подготовка к ночи на сегодня есть, но эта сессия запущена без лаунчера — " +
+                      "ночной режим НЕ действует: вопросы и подтверждения будут ждать человека.",
+                  })
+                } else {
+                  await ctx.session.instructions.entry.remove({
+                    sessionID: data.sessionID,
+                    key: "muagba-night",
+                  })
+                }
+              }
+            } catch {
+              // Instructions are best-effort.
             }
             continue
           }

@@ -1,40 +1,62 @@
 #!/usr/bin/env bash
-# Ограничения агентов в этом проекте (базы muagba-pro): off | on | status.
-#   ! ./.opencode/guards off     — снять: хуки-ограничители базы молчат,
-#                                правила deny проекта убраны
-#   ! ./.opencode/guards on      — вернуть ровно снятое
+# Ограничения агентов в этом проекте (базы muagba-opencode): off | on | status.
+#   ! ./.opencode/guards off     — снять: хуки-ограничители базы молчат
+#   ! ./.opencode/guards on      — вернуть
 #   ! ./.opencode/guards status
 #
-# Запускает человек — через '!' в сессии или в терминале. Агенту `off`
-# запрещает guard-bash, а в разрешения проекта эта команда не вносится.
-# Срока нет: снято, пока не вернёте; каждая сессия напоминает об этом.
-# Пока ограничения сняты, .opencode/settings.json изменён — не коммитьте его.
-#
-# Обёртка над guards_switch.py установленного плагина: путь плагина
-# меняется с каждой версией, а этот — постоянный.
+# Пометка одна на репозиторий, в общем каталоге git, поэтому действует во
+# всех рабочих деревьях. Срока нет: снято, пока не вернёте.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+MARK="${COMMON:-$ROOT/.opencode}/muagba-guards-off"
+LOGDIR="$ROOT/.opencode/logs"
 
-# Плагин ищется по списку установленных, как в claude-night: сначала
-# установка этого проекта, затем пользовательская.
-PLUGIN_SCRIPTS=$(python3 - "$ROOT" <<'PY'
-import json, os, subprocess, sys
-root = sys.argv[1]
-r = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                   capture_output=True, text=True)
-main = os.path.dirname(r.stdout.strip()) if r.returncode == 0 else root
-try:
-    d = json.load(open(os.path.expanduser("~/.claude/plugins/installed_plugins.json")))
-except (OSError, ValueError):
-    sys.exit(0)
-es = d.get("plugins", {}).get("muagba-base@muagba-pro", [])
-es = sorted(es, key=lambda e: (e.get("projectPath") not in (root, main), e.get("scope") != "user"))
-for e in es:
-    p = os.path.join(e.get("installPath", ""), "scripts")
-    if os.path.isfile(os.path.join(p, "guards_switch.py")):
-        print(p)
-        break
+log() {
+  [ -d "$LOGDIR" ] || return 0
+  python3 - "$1" <<'PY' >> "$LOGDIR/agents.jsonl" 2>/dev/null
+import datetime, json, sys
+print(json.dumps({"ts": datetime.datetime.now().isoformat(timespec="seconds"),
+                  "event": "guards", "decision": sys.argv[1]}, ensure_ascii=False))
 PY
-)
-[ -n "$PLUGIN_SCRIPTS" ] || { echo "guards: не найден установленный плагин muagba-base (≥ 0.22.3)." >&2; exit 1; }
-exec python3 "$PLUGIN_SCRIPTS/guards_switch.py" "$@" --cwd "$PWD"
+}
+
+case "${1:-status}" in
+  off)
+    if [ -f "$MARK" ]; then
+      echo "Ограничения уже сняты."
+      exit 0
+    fi
+    mkdir -p "$(dirname "$MARK")"
+    python3 - "$MARK" <<'PY'
+import datetime, json, sys
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({
+    "since": datetime.datetime.now().isoformat(timespec="seconds"),
+    "by": "human",
+}, ensure_ascii=False) + "\n")
+PY
+    log off
+    echo "Ограничения агентов сняты: protect-paths, guard-bash, heavy_guard, frame_lock, гейт."
+    echo "Вернуть: ./.opencode/guards on"
+    ;;
+  on)
+    if [ ! -f "$MARK" ]; then
+      echo "Ограничения и так действуют."
+      exit 0
+    fi
+    rm -f "$MARK"
+    log on
+    echo "Ограничения агентов действуют."
+    ;;
+  status)
+    if [ -f "$MARK" ]; then
+      echo "Ограничения сняты. Вернуть: ./.opencode/guards on"
+    else
+      echo "Ограничения действуют."
+    fi
+    ;;
+  *)
+    echo "guards: off | on | status" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Ночной запуск OpenCode в отдельном сервере.
+#
+#   ./.opencode/opencode-night --approved .opencode/night/approved.json
+#   ./.opencode/opencode-night --session ses_... --approved ...
+#
+# Отдельный сервер (`--standalone`) важен: env ночи принадлежит этому
+# процессу, а не общему фоновому серверу. Закрыл процесс — ночь кончилась.
+set -uo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+APPROVED=""
+ARGS=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --approved)
+      APPROVED="${2:-}"
+      shift 2 || shift
+      ;;
+    --yes|--bg)
+      shift
+      ;;
+    --resume)
+      # Claude-флаг; в OpenCode та же сессия — через --session.
+      [ -n "${2:-}" ] && ARGS+=(--session "$2")
+      shift 2 || shift
+      ;;
+    *)
+      ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+export MUAGBA_MODE=night
+export MUAGBA_NIGHT_START="$(date -Iseconds)"
+if [ -n "$APPROVED" ]; then
+  export MUAGBA_NIGHT_APPROVED="$APPROVED"
+fi
+
+cd "$ROOT"
+exec opencode --standalone "${ARGS[@]}"

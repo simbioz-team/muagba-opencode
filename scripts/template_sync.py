@@ -195,11 +195,11 @@ def _apply(root, man, hist, written, held, updated, conflicts) -> None:
 def main() -> int:
     args = sys.argv[1:]
     if args and args[0] in ("--build", "--check"):
-        repo = PLUGIN.parent.parent
+        repo = PLUGIN
         diffs = build(repo, write=args[0] == "--build")
         if args[0] == "--check" and diffs:
             print("sync/ не собран из текущего template/: " + ", ".join(diffs)
-                  + ". Запусти: python3 plugins/muagba-base/scripts/template_sync.py --build")
+                  + ". Запусти: python3 scripts/template_sync.py --build")
             return 1
         print("sync/: " + (", ".join(diffs) if diffs else "без изменений"))
         return 0
