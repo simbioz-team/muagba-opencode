@@ -403,13 +403,8 @@ def pr_entry_files(c: Ctx) -> V:
 
 
 def pr_entry_import(c: Ctx) -> V:
-    if not (c.exists("AGENTS.md") and c.exists("CLAUDE.md")):
-        return ok("файл один, расходиться нечему")
-    if "@AGENTS.md" in (c.read("CLAUDE.md") or ""):
-        return ok()
-    return bad("есть оба файла, но CLAUDE.md не импортирует AGENTS.md — "
-               "Claude Code прочитает только первый",
-               "CLAUDE.md: строка @AGENTS.md")
+    # OpenCode читает AGENTS.md; CLAUDE.md — только запасной вариант.
+    return ok("OpenCode читает AGENTS.md")
 
 
 MANAGED_BLOCK = re.compile(r"<!-- muagba:begin ([\w.-]+)\b[^\n]*?-->.*?<!-- muagba:end \1 -->", re.S)
@@ -421,7 +416,7 @@ def pr_entry_size(c: Ctx) -> V:
     # у любого проекта. Здесь считается свой текст проекта; размер блока
     # сторожит тест базы (храповик в tests/run.sh).
     long = []
-    for name in ("AGENTS.md", "CLAUDE.md"):
+    for name in ("AGENTS.md",):
         txt = c.read(name)
         if txt is not None:
             n = len(MANAGED_BLOCK.sub("", txt).splitlines())
@@ -429,7 +424,7 @@ def pr_entry_size(c: Ctx) -> V:
                 long.append(f"{name}: {n} строк")
     if long:
         return bad("свой текст свода (без блоков базы) разросся — " + ", ".join(long),
-                   "вынести то, что касается части кода, в .opencode/rules/")
+                   "вынести то, что касается части кода, в AGENTS.md подкаталога")
     return ok()
 
 
