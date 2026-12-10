@@ -314,6 +314,63 @@ def report(a: dict, ci: list[dict] | None) -> str:
     return "\n".join(L) + "\n"
 
 
+def journal_report(root: str, lo, hi) -> int:
+    """Очереди по журналу агентов OpenCode: роли, ходы, гейт, ожидания."""
+    path = Path(root) / ".opencode" / "logs" / "agents.jsonl"
+    if not path.is_file():
+        print(f"pipeline_queues: журнала нет в {path}")
+        return 1
+    starts: dict[str, tuple] = {}
+    runs: list[dict] = []
+    decisions: dict[str, int] = {}
+    waits: dict[str, int] = {}
+    turns = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            e = json.loads(line)
+            t = dt.datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if (lo and t < lo) or (hi and t > hi):
+            continue
+        kind = e.get("event")
+        if kind == "SubagentStart" and e.get("agent_id"):
+            starts[e["agent_id"]] = (t, e.get("agent_type") or "?")
+        elif kind == "SubagentStop" and e.get("agent_id"):
+            start = starts.pop(e["agent_id"], None)
+            if start:
+                runs.append({"agent": start[1], "min": (t - start[0]).total_seconds() / 60})
+        elif kind == "turn":
+            turns += 1
+        elif kind == "gate":
+            d = e.get("decision") or "?"
+            decisions[d] = decisions.get(d, 0) + 1
+        elif kind == "wait":
+            action = e.get("action") or "?"
+            waits[action] = waits.get(action, 0) + 1
+    by_agent: dict[str, list[float]] = {}
+    for run in runs:
+        by_agent.setdefault(run["agent"], []).append(run["min"])
+    print(f"# Очереди по журналу: {root}")
+    print()
+    print(f"Ходов: {turns}. Запусков ролей: {len(runs)}.")
+    print()
+    print("| роль | запусков | всего, мин | самый долгий, мин |")
+    print("|---|---|---|---|")
+    for agent, values in sorted(by_agent.items(), key=lambda kv: -sum(kv[1])):
+        print(f"| {agent} | {len(values)} | {sum(values):.1f} | {max(values):.1f} |")
+    if decisions:
+        print()
+        print("Гейт: " + ", ".join(f"{k} {v}" for k, v in sorted(decisions.items())))
+    if waits:
+        print()
+        print("Ожидания: " + ", ".join(f"{k} {v}" for k, v in sorted(waits.items())))
+    if not runs and not decisions and not waits:
+        print()
+        print("Событий работы в окне нет.")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--cwd", default=".")
@@ -323,11 +380,16 @@ def main() -> int:
     ap.add_argument("--spec-re", default=r"\b(\d{3})\b", help="номер спеки; пустая строка — без спек")
     ap.add_argument("--ci", action="store_true")
     ap.add_argument("--csv")
+    ap.add_argument("--journal", action="store_true", help="читать .opencode/logs/agents.jsonl")
     ap.add_argument("--transcripts", help="каталог стенограмм (по умолчанию ~/.claude/projects/<проект>)")
     o = ap.parse_args()
     root = str(Path(o.cwd).resolve())
-    tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".opencode" / "projects" / slug(root)
+    lo, hi = ts(o.since), ts(o.until)
+    tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".claude" / "projects" / slug(root)
     files = sorted(glob.glob(str(tdir / "*.jsonl")))
+    if o.journal or not files:
+        if (Path(root) / ".opencode" / "logs" / "agents.jsonl").is_file():
+            return journal_report(root, lo, hi)
     if not files:
         print(f"pipeline_queues: стенограмм нет в {tdir}")
         return 1
