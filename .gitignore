@@ -1,10 +1,17 @@
-# Рабочие деревья параллельных агентов
+# OpenCode: рабочие деревья, логи и личные настройки
+.opencode/worktrees/
+.opencode/logs/
+.opencode/muagba-guards-off
+.opencode/setup.json
+
+# Claude (совместимость на время переноса)
 .claude/worktrees/
-# Личные настройки и инструкции — не команда
 .claude/settings.local.json
 CLAUDE.local.md
-# Логи агентов
 .claude/logs/
+
+# Зависимости плагина
+node_modules/
 # Секреты
 .env
 .env.*

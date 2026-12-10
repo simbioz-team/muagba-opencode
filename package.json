@@ -1,0 +1,32 @@
+{
+  "name": "muagba-opencode",
+  "version": "0.1.0",
+  "description": "MUAGBA base for OpenCode: guardrails, roles, setup and observability",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/server.ts",
+    "./tui": "./src/tui.ts"
+  },
+  "files": [
+    "src",
+    "scripts",
+    "skills",
+    "agents",
+    "questions",
+    "sync",
+    "night",
+    "template",
+    "docs",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.9.0",
+    "solid-js": ">=1.9.0"
+  }
+}

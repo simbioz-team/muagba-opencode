@@ -1,0 +1,407 @@
+import { Plugin } from "@opencode/plugin"
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { join } from "node:path"
+import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
+import { claudeToolInput, runScript } from "./adapter"
+import { looksLikeQuestion, runGate } from "./gate"
+
+const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
+
+type SessionMeta = {
+  parentID?: string
+  agent?: string
+  projectID?: string
+  location?: string
+}
+
+function parseFrontmatter(text: string): { front: Record<string, string>; body: string } {
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
+  if (!match) return { front: {}, body: text }
+  const front: Record<string, string> = {}
+  for (const line of match[1].split(/\r?\n/)) {
+    const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
+    if (kv) front[kv[1]] = kv[2].trim()
+  }
+  return { front, body: match[2] }
+}
+
+function readDirNames(path: string): string[] {
+  try {
+    return readdirSync(path).filter((name) => {
+      try {
+        return statSync(join(path, name)).isDirectory()
+      } catch {
+        return false
+      }
+    })
+  } catch {
+    return []
+  }
+}
+
+export default Plugin.define({
+  id: "muagba.base",
+  async setup(ctx) {
+    const root = ctx.location.directory
+    const projectID = ctx.location.project?.id
+    const pluginRoot = PLUGIN_ROOT
+    const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
+      if (!hasLogs(root)) return
+      const record = {
+        ts: new Date().toISOString(),
+        event,
+        cwd: root,
+        ...extra,
+      }
+      try {
+        appendFileSync(join(agentDir(root), "logs", "agents.jsonl"), JSON.stringify(record) + "\n")
+      } catch {
+        // Logging must never break a tool call.
+      }
+    }
+
+    logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
+
+    // Project data lives in .opencode; scripts can still be called with this env.
+    await ctx.shell.hook("create.before", (event: any) => {
+      event.env.MUAGBA_PLUGIN_ROOT = pluginRoot
+      event.env.MUAGBA_PROJECT_DIR = root
+      event.env.MUAGBA_DIR = agentDir(root)
+    })
+
+    await ctx.tool.hook("execute.before", async (event: any) => {
+      if (guardsOff(root)) return
+      const input = event.input ?? {}
+      const dir = agentDir(root)
+
+      if (event.tool === "edit" || event.tool === "write" || event.tool === "patch") {
+        const payload = claudeToolInput(event.tool, input)
+        const paths: string[] =
+          event.tool === "patch" && payload.tool_input.patch_paths?.length
+            ? payload.tool_input.patch_paths
+            : [payload.tool_input.file_path]
+        for (const path of paths) {
+          if (!path) continue
+          const result = await runScript(join(pluginRoot, "scripts", "protect-paths.sh"), {
+            cwd: root,
+            input: JSON.stringify({ ...payload, tool_input: { ...payload.tool_input, file_path: path } }),
+            env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+            timeoutMs: 15_000,
+          })
+          if (result.code === 2) {
+            logEvent("guard", { hook: "protect-paths", tool: event.tool, path })
+            throw new Error(result.stderr.trim() || `muagba: path is protected: ${path}`)
+          }
+        }
+      }
+
+      if (event.tool === "shell") {
+        const result = await runScript(join(pluginRoot, "scripts", "guard-bash.sh"), {
+          cwd: root,
+          input: JSON.stringify({
+            tool_name: "Bash",
+            tool_input: { command: String(input.command ?? "") },
+            cwd: root,
+          }),
+          env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+          timeoutMs: 15_000,
+        })
+        if (result.code === 2) {
+          logEvent("guard", { hook: "guard-bash", tool: "shell" })
+          throw new Error(result.stderr.trim() || "muagba: command is blocked")
+        }
+      }
+    })
+
+    await ctx.tool.hook("execute.after", async (event: any) => {
+      if (guardsOff(root)) return
+      if (!["edit", "write", "patch", "shell"].includes(event.tool)) return
+      const payload = claudeToolInput(event.tool, event.input ?? {})
+      const result = await runScript(join(pluginRoot, "scripts", "frame_lock.py"), {
+        cwd: root,
+        input: JSON.stringify(payload),
+        env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+        timeoutMs: 15_000,
+        args: ["guard"],
+      })
+      const message = result.stdout.trim()
+      if (message && event.status === "completed" && event.result && typeof event.result === "object") {
+        const content = (event.result as any).content
+        if (Array.isArray(content)) content.push({ type: "text", text: message })
+        else if (typeof content === "string") (event.result as any).content = `${content}\n${message}`
+      }
+    })
+
+    await ctx.permission.hook("evaluate", (event: any) => {
+      if (guardsOff(root)) return
+      if (event.effect !== "allow") {
+        logEvent("permission", { action: event.action, resources: event.resources, effect: event.effect })
+      }
+    })
+
+    // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
+    const agentsDir = join(pluginRoot, "agents")
+    const roleBodies = new Map<string, { description: string; body: string }>()
+    if (existsSync(agentsDir)) {
+      for (const name of readdirSync(agentsDir).filter((f) => f.endsWith(".md"))) {
+        const text = readFileSync(join(agentsDir, name), "utf8")
+        const { front, body } = parseFrontmatter(text)
+        roleBodies.set(name.replace(/\.md$/, ""), {
+          description: front.description || name,
+          body: body.trim(),
+        })
+      }
+    }
+    if (roleBodies.size) {
+      await ctx.agent.transform((editor: any) => {
+        for (const [id, role] of roleBodies) {
+          editor.update(id, (agent: any) => {
+            agent.description = role.description
+            agent.mode = "subagent"
+            agent.system = role.body
+          })
+        }
+      })
+    }
+
+    // Register package skills. Project skills are discovered by OpenCode itself.
+    const skillsDir = join(pluginRoot, "skills")
+    const skillDefs: { id: string; name: string; description: string; path: string; content: string; autoinvoke: boolean }[] = []
+    for (const name of readDirNames(skillsDir)) {
+      const path = join(skillsDir, name, "SKILL.md")
+      if (!existsSync(path)) continue
+      const { front, body } = parseFrontmatter(readFileSync(path, "utf8"))
+      skillDefs.push({
+        id: name,
+        name: front.name || name,
+        description: front.description || name,
+        path,
+        content: body.trim(),
+        autoinvoke: front["disable-model-invocation"] !== "true",
+      })
+    }
+    if (skillDefs.length) {
+      await ctx.skill.transform((editor: any) => {
+        for (const skill of skillDefs) {
+          editor.add({
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            path: skill.path,
+            content: skill.content,
+            autoinvoke: skill.autoinvoke,
+          })
+        }
+      })
+      await ctx.command.transform((editor: any) => {
+        for (const skill of skillDefs) {
+          editor.add({
+            name: `muagba-base/${skill.id}`,
+            description: skill.description.slice(0, 160),
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await ctx.session.prompt({
+                sessionID,
+                text: `Load skill "${skill.id}" and follow it.\n\n${prompt.text}`,
+                delivery,
+              })
+            },
+          })
+        }
+      })
+    }
+
+    // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
+    await ctx.tool.transform((editor: any) => {
+      editor.add({
+        name: "muagba_dispatch",
+        description:
+          "Run a muagba role as a child session. By default the child gets its own git worktree.",
+        input: {
+          type: "object",
+          properties: {
+            agent: { type: "string" },
+            prompt: { type: "string" },
+            worktree: { type: "boolean" },
+          },
+          required: ["agent", "prompt"],
+          additionalProperties: false,
+        },
+        execute: async (input: any, context: any) => {
+          const useWorktree = input.worktree !== false
+          let directory: string | undefined
+          let worktreeName: string | undefined
+          if (useWorktree) {
+            worktreeName = `muagba-${input.agent}-${Date.now()}`
+            const wt = await ctx.worktree.create({ projectID, name: worktreeName })
+            directory = wt.directory
+          }
+          const child = await ctx.session.create({
+            parentID: context.sessionID,
+            agent: input.agent,
+            title: `muagba: ${input.agent}`,
+          })
+          if (directory) {
+            await ctx.session.move({ sessionID: child.id, directory })
+          }
+          await ctx.session.prompt({ sessionID: child.id, text: input.prompt })
+          return {
+            content: JSON.stringify({
+              sessionID: child.id,
+              agent: input.agent,
+              worktree: directory ?? null,
+            }),
+          }
+        },
+      })
+    })
+
+    const sessions = new Map<string, SessionMeta>()
+    const gateBlocks = new Map<string, number>()
+    const controller = new AbortController()
+
+    const lastAssistantText = async (sessionID: string): Promise<string> => {
+      try {
+        const messages: any = await ctx.session.context({ sessionID })
+        const list = Array.isArray(messages) ? messages : (messages?.messages ?? [])
+        for (let i = list.length - 1; i >= 0; i--) {
+          const message = list[i]
+          if (message?.role !== "assistant") continue
+          const parts = message.parts ?? message.content ?? []
+          if (typeof parts === "string") return parts
+          if (Array.isArray(parts)) {
+            return parts
+              .filter((part: any) => part?.type === "text")
+              .map((part: any) => part.text)
+              .join("\n")
+          }
+        }
+      } catch {
+        // Context shape may change; gate remains best-effort.
+      }
+      return ""
+    }
+
+    const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
+      const event = meta.parentID ? "SubagentStop" : "Stop"
+      const result = await runGate(location, event)
+      const record = {
+        session_id: sessionID,
+        agent: meta.agent,
+        decision: result.ok ? "pass" : "block",
+        duration_ms: result.durationMs,
+        timed_out: result.timedOut,
+      }
+      logEvent("gate", record)
+      if (result.ok) return
+
+      const text = await lastAssistantText(sessionID)
+      if (looksLikeQuestion(text)) {
+        logEvent("gate", { session_id: sessionID, decision: "released_on_question" })
+        return
+      }
+
+      const blocks = (gateBlocks.get(sessionID) ?? 0) + 1
+      gateBlocks.set(sessionID, blocks)
+      if (blocks > 8) {
+        logEvent("gate", { session_id: sessionID, decision: "released_on_limit" })
+        return
+      }
+      const tail = result.output.length > 6_000 ? result.output.slice(-6_000) : result.output
+      const reason = result.timedOut ? "проверка прервана по таймауту" : "проверка красная"
+      await ctx.session.prompt({
+        sessionID,
+        delivery: "queue",
+        text:
+          `muagba gate (${event}): ${reason}. Ход не закрыт.\n\n` +
+          `Почини и заканчивай снова. Полный вывод ниже.\n\n` +
+          "```\n" +
+          (tail || "(вывод пуст)") +
+          "\n```",
+      })
+    }
+
+    void (async () => {
+      try {
+        for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
+          const data: any = (e as any).data ?? {}
+          if (e.type === "session.created") {
+            const meta: SessionMeta = {
+              parentID: data.parentID,
+              agent: data.agent,
+              projectID: data.projectID,
+              location: data.location?.directory,
+            }
+            sessions.set(data.sessionID, meta)
+            logEvent("agent_start", {
+              session_id: data.sessionID,
+              parent_id: data.parentID,
+              agent_type: data.agent,
+              model: data.model,
+            })
+            continue
+          }
+
+          if (e.type === "session.execution.succeeded") {
+            const sessionID = data.sessionID as string
+            let info: any = null
+            try {
+              info = await ctx.session.get({ sessionID })
+            } catch {
+              continue
+            }
+            if (process.env.MUAGBA_DEBUG) {
+              logEvent("debug_execution", {
+                session_id: sessionID,
+                info_project: info?.projectID,
+                plugin_project: projectID,
+                info_location: info?.location?.directory,
+              })
+            }
+            if (info?.projectID !== projectID) continue
+            const known = sessions.get(sessionID) ?? {}
+            const meta: SessionMeta = {
+              ...known,
+              parentID: info?.parentID ?? known.parentID,
+              agent: info?.agent ?? known.agent,
+              location: info?.location?.directory ?? root,
+            }
+            logEvent("turn", {
+              session_id: sessionID,
+              parent_id: meta.parentID,
+              agent_type: meta.agent,
+              model: info?.model,
+              tokens: info?.tokens,
+              cost: info?.cost,
+            })
+            if (meta.parentID && !IMPLEMENTER_ROLES.has(String(meta.agent))) continue
+            await gateSession(sessionID, meta, meta.location || root)
+            continue
+          }
+
+          if (e.type === "permission.asked") {
+            logEvent("wait", { session_id: data.sessionID, action: data.action, resources: data.resources })
+            continue
+          }
+
+          if (e.type === "session.compaction.ended") {
+            if (data.sessionID) {
+              logEvent("compact", { session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
+              const compactDir = join(agentDir(root), "logs", "compact")
+              if (existsSync(compactDir) && data.text) {
+                try {
+                  appendFileSync(join(compactDir, `${data.sessionID}.md`), String(data.text))
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) logEvent("plugin_error", { error: String(error) })
+      }
+    })()
+
+    return () => controller.abort()
+  },
+})

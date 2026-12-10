@@ -2,58 +2,72 @@
 
 Отметки: `[x]` сделано, `[~]` частично, `[ ]` не начато.
 
+## Сводка
+
+| Этап | Сделано | Осталось |
+|---|---|---|
+| Spike | 8 | 1 частично (TUI) |
+| Основной порт | 5 пакетов начато | 11 пакетов, полностью не закрыт ни один |
+
 ## Этап 0. Spike
 
 - [x] S1. Отдельный репозиторий из истории muagba-pro + ветка `spike`
 - [x] S2. Минимальный плагин и тестовый проект
 - [x] S3. `execute.before`/`execute.after`: блокировка и наблюдение
 - [x] S4. `permission.evaluate`: динамический `deny`
-- [x] S5. Гейт на `execution.succeeded` + `session.prompt`
+- [x] S5. Гейт на `session.execution.succeeded` + `session.prompt`
 - [x] S6. Сабагенты, `parentID`, глубина 2
 - [x] S7. Worktree через `worktree.create` + `session.move`
 - [~] S8. Трансформации агентов/скилов/команд; TUI не проверен в CLI
 - [x] S9. ADR с результатами (`docs/opencode-migration/spike-results.md`)
 
-**Итог: 8 из 9 сделано, 1 частично (TUI).**
-
 ## Основной порт
 
-### WP1. Каркас репозитория
+### WP1. Каркас репозитория — частично
 
-- [ ] Убрать клодовские `.claude-plugin/`, `marketplace.json`, `hooks/hooks.json`, `tasks.tsx`
-- [ ] `package.json` с `exports` для `./server` и `./tui`
-- [ ] `src/server.ts`, `src/adapter.ts`, `src/gate.ts`, `src/roles.ts`
-- [ ] CI и `run.sh`
+- [x] Убраны `marketplace.json`, `plugin.json`, `hooks/hooks.json`, `tasks.tsx`, клодовские tests/types
+- [x] `package.json` с `exports` `./server` и `./tui`
+- [x] `src/server.ts`, `src/adapter.ts`, `src/gate.ts`, `src/config.ts`
+- [x] `src/tui.ts` — заглушка `/progress`
+- [ ] CI и `run.sh` (сейчас ещё клодовские)
+- [ ] `README`/`AGENTS.md` до конца переписаны под OpenCode
 
-### WP2. `.claude/` → `.opencode/`
+### WP2. `.claude/` → `.opencode/` — частично
 
-- [ ] Единый `MUAGBA_DIR`/`agent_path()` в bash и python
-- [ ] Заменить литералы `.claude/` в скриптах, questions, skills
-- [ ] Перенести шаблон, sync manifest, setup state
+- [x] Скрипты, скилы, роли, вопросы, sync и night переехали в корень
+- [x] `CLAUDE.md` репозитория стал `AGENTS.md`
+- [x] `agentDir()` умеет `.opencode` с откатом на `.claude`
+- [ ] Заменить литералы `.claude/` в скриптах
+- [ ] Перенести шаблон и `sync/manifest.json` на `.opencode`
 - [ ] Тест: в коде не осталось `.claude`
 
-### WP3. Защита и права
+### WP3. Защита и права — частично
 
-- [ ] `protect-paths`, `guard-bash`, `heavy_guard`, `rm`, `branch_policy`
+- [x] `protect-paths.sh` вызывается из `execute.before`
+- [x] `guard-bash.sh` вызывается из `execute.before`
+- [x] `frame_lock.py guard` вызывается из `execute.after`
 - [ ] `permission.evaluate` для базовых запретов
 - [ ] `guards off/on/status`
 - [ ] Права проекта в `opencode.jsonc`
 
-### WP4. Роли и модели
+### WP4. Роли и модели — частично
 
-- [ ] Регистрация ролей без захардкоженных моделей
-- [ ] Карта `agents.<роль>.model` в `opencode.jsonc`
+- [x] Роли регистрируются из `agents/*.md` без захардкоженной модели
+- [x] `muagba_dispatch` с worktree
+- [x] Проектная модель может наследоваться от сессии
+- [ ] Карта `agents.<роль>.model` в `opencode.jsonc` и UI настройки
 - [ ] Варианты/усилие/бюджет через `#variant` и `capabilities.reasoning`
 - [ ] `muagba_models` для setup
-- [ ] `muagba_dispatch` с worktree
 - [ ] Удалить `role_model.py`
 - [ ] Тесты на разных провайдерах
 
-### WP5. Скилы и команды
+### WP5. Скилы и команды — частично
 
-- [ ] Портировать `SKILL.md`
-- [ ] `$MUAGBA_PLUGIN_ROOT` через `ctx.shell.hook("create.before")`
-- [ ] Команды `/muagba-base/*`
+- [x] Скилы из пакета регистрируются через `skill.transform`
+- [x] Команды `muagba-base/<скил>` регистрируются через `command.transform`
+- [x] `MUAGBA_PLUGIN_ROOT` и `MUAGBA_PROJECT_DIR` прокидываются в shell
+- [ ] Заменить `${CLAUDE_PLUGIN_ROOT}` в текстах скилов
+- [ ] Проверить команды с `/` в имени в интерактивном TUI
 
 ### WP6. Каркас и setup
 
@@ -65,14 +79,16 @@
 
 ### WP7. Гейт
 
+- [x] Гейт на `session.execution.succeeded` и `session.prompt`
+- [x] `SubagentStop` по `parentID`/`agent`
+- [x] Бюджет 8 блокировок
 - [ ] `gate_key`/`gate_scope` без стенограмм
-- [ ] Фоновые shell, вопрос, таймаут, бюджет блокировок
-- [ ] `MUAGBA_GATE_EVENT`
-- [ ] `SubagentStop` по `session.created`/`execution.succeeded`
+- [ ] Фоновые shell, таймаут, «остановка ради вопроса» на реальных сообщениях
+- [ ] `MUAGBA_GATE_EVENT`, `MUAGBA_GATE_ALWAYS`, `MUAGBA_GATE_STOP`
 
 ### WP8. Наблюдаемость
 
-- [ ] `agents.jsonl` из событий
+- [x] `agents.jsonl`: setup, agent_start, turn, gate, permission
 - [ ] `task_status`, `preflight`, `bottlenecks`
 - [ ] `night_report`
 - [ ] Компакция и инварианты
@@ -86,8 +102,8 @@
 
 ### WP10. TUI
 
+- [~] Заглушка `/progress` и `src/tui.ts`
 - [ ] Панель `session.panel`
-- [ ] `/progress`
 - [ ] Строка состояния `prompt.footer.status`
 - [ ] Проверка в интерактивном TUI
 
@@ -97,8 +113,6 @@
 - [ ] `version_check`
 - [ ] CI/e2e
 - [ ] Тег и GitHub Release
-
-**Основной порт: 0 из 11 пакетов начато.**
 
 ## Вне этого репозитория
 
