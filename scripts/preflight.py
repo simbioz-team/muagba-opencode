@@ -70,23 +70,68 @@ def load(p: Path) -> dict:
         return {}
 
 
+def jsonc_load(p: Path) -> dict:
+    """Минимальный JSONC: строки не трогаем, комментарии и висячие запятые — да."""
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out, i, in_string, escape = [], 0, False, False
+    while i < len(raw):
+        ch = raw[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < len(raw) and raw[i + 1] == "/":
+            while i < len(raw) and raw[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < len(raw) and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < len(raw) and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    try:
+        return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+    except ValueError:
+        return {}
+
+
 def settings_files(root: Path) -> list[Path]:
-    return [Path.home() / ".opencode" / "settings.json",
-            root / ".opencode" / "settings.json",
-            root / ".opencode" / "settings.local.json"]
+    return [Path.home() / ".config" / "opencode" / "opencode.jsonc",
+            root / "opencode.jsonc",
+            root / ".opencode" / "opencode.jsonc"]
 
 
-def bash_rules(root: Path) -> dict[str, list[str]]:
-    rules: dict[str, list[str]] = {"allow": [], "ask": [], "deny": []}
+def bash_rules(root: Path) -> list[tuple[str, str]]:
+    """Упорядоченные правила shell: [(pattern, allow|ask|deny)]. Последнее выигрывает."""
+    out: list[tuple[str, str]] = []
     for f in settings_files(root):
-        perms = load(f).get("permissions") or {}
-        for kind in rules:
-            for r in perms.get(kind) or []:
-                if isinstance(r, str) and r.startswith("Bash(") and r.endswith(")"):
-                    rules[kind].append(r[5:-1])
-                elif r == "Bash":
-                    rules[kind].append("*")
-    return rules
+        cfg = jsonc_load(f)
+        for rule in cfg.get("permissions") or []:
+            if not isinstance(rule, dict):
+                continue
+            if rule.get("action") != "shell":
+                continue
+            effect = rule.get("effect")
+            if effect in ("allow", "ask", "deny"):
+                out.append((str(rule.get("resource", "*")), effect))
+    return out
 
 
 def rule_hits(pattern: str, cmd: str) -> bool:
@@ -97,34 +142,29 @@ def rule_hits(pattern: str, cmd: str) -> bool:
     return fnmatch.fnmatchcase(cmd, pattern)
 
 
-def by_rules(command: str, rules: dict[str, list[str]]) -> tuple[str, str]:
-    """(allow|ask|deny|none, почему) по правилам прав."""
+def by_rules(command: str, rules: list[tuple[str, str]]) -> tuple[str, str]:
+    """(allow|ask|deny|none, почему) по правилам прав OpenCode."""
     simple = [" ".join(s) for s in segments(command)] or [command]
-    for kind in ("deny", "ask"):
-        for s in simple:
-            for p in rules[kind]:
-                if rule_hits(p, s):
-                    return kind, f"правило {kind}: Bash({p}) — на «{s.split()[0]} …»"
-    missing = [s for s in simple if not any(rule_hits(p, s) for p in rules["allow"])]
-    if not missing:
-        return "allow", "все части в allow"
-    what = ", ".join(sorted({m.split()[0] + (" " + m.split()[1] if len(m.split()) > 1 else "")
-                              for m in missing}))
-    return "none", f"нет правила allow для: {what}"
+    kinds: list[str] = []
+    for s in simple:
+        effect = None
+        pattern = None
+        for p, k in rules:
+            if rule_hits(p, s):
+                effect, pattern = k, p
+        if effect is None:
+            return "none", f"нет правила shell для «{s.split()[0]} …» — OpenCode спросит"
+        kinds.append(effect)
+        if effect == "deny":
+            return "deny", f"правило deny: shell({pattern}) — на «{s.split()[0]} …»"
+    if "ask" in kinds:
+        return "ask", "часть команды попадает под ask"
+    return "allow", "все части в allow"
 
 
 def hook_commands(root: Path) -> list[tuple[str, str]]:
-    """(имя, команда) хуков PreToolUse на Bash: база плюс проектные."""
-    out = [("guard-bash (база)", f'bash "{HERE / "guard-bash.sh"}"')]
-    for f in settings_files(root)[1:]:
-        for grp in (load(f).get("hooks") or {}).get("PreToolUse") or []:
-            m = grp.get("matcher") or ""
-            if m and m not in ("*", "Bash") and "Bash" not in m.split("|"):
-                continue
-            for h in grp.get("hooks") or []:
-                if h.get("type") == "command" and h.get("command"):
-                    out.append((Path(h["command"].split()[-1].strip('"')).name, h["command"]))
-    return out
+    """(имя, команда) хуков: база. Проектные хуки в OpenCode — это плагин, не конфиг."""
+    return [("guard-bash (база)", f'bash "{HERE / "guard-bash.sh"}"')]
 
 
 def by_hooks(command: str, root: Path) -> list[tuple[str, str, str]]:
@@ -157,7 +197,7 @@ def by_hooks(command: str, root: Path) -> list[tuple[str, str, str]]:
     return out
 
 
-def verdict(command: str, root: Path, rules: dict) -> tuple[str, list[str]]:
+def verdict(command: str, root: Path, rules: list[tuple[str, str]]) -> tuple[str, list[str]]:
     rk, rwhy = by_rules(command, rules)
     hooks = by_hooks(command, root)
     why = [rwhy] + [f"{n}: {k} — {w}" for n, k, w in hooks]

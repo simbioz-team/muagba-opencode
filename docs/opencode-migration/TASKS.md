@@ -95,7 +95,7 @@
 - [x] Напоминание журнала по `session.usage.updated`
 - [x] Компакция: сохранение выжимки и возврат инвариантов
 - [~] `task_status`: совместимые события есть, транскрипты ещё читаются
-- [ ] `preflight`, `bottlenecks`
+- [~] `preflight`: правила shell из `opencode.jsonc` и `guard-bash`; `bottlenecks` ещё нет
 - [ ] `night_report`
 
 ### WP9. Ночной режим
