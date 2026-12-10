@@ -407,6 +407,9 @@ export default Plugin.define({
 
     const sessions = new Map<string, SessionMeta>()
     const gateBlocks = new Map<string, number>()
+    const journalReminder = new Map<string, number>()
+    const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
+    const invariantsPath = join(agentDir(root), "invariants.md")
     const controller = new AbortController()
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
@@ -489,6 +492,28 @@ export default Plugin.define({
               agent_type: data.agent,
               model: data.model,
             })
+            if (data.parentID) {
+              logEvent("SubagentStart", {
+                agent_id: data.sessionID,
+                agent_type: data.agent,
+                session_id: data.parentID,
+                model: data.model,
+              })
+            }
+            try {
+              if (existsSync(invariantsPath)) {
+                const invariants = readFileSync(invariantsPath, "utf8").trim()
+                if (invariants) {
+                  await ctx.session.instructions.entry.put({
+                    sessionID: data.sessionID,
+                    key: "muagba-invariants",
+                    value: invariants,
+                  })
+                }
+              }
+            } catch {
+              // Invariants are best-effort; AGENTS.md still carries the project rules.
+            }
             try {
               if (guardsOff(root)) {
                 await ctx.session.instructions.entry.put({
@@ -543,6 +568,15 @@ export default Plugin.define({
               tokens: info?.tokens,
               cost: info?.cost,
             })
+            if (meta.parentID) {
+              logEvent("SubagentStop", {
+                agent_id: sessionID,
+                agent_type: meta.agent,
+                session_id: meta.parentID,
+                model: info?.model,
+                tokens: info?.tokens,
+              })
+            }
             if (meta.parentID && !IMPLEMENTER_ROLES.has(String(meta.agent))) continue
             await gateSession(sessionID, meta, meta.location || root)
             continue
@@ -564,6 +598,50 @@ export default Plugin.define({
                   // ignore
                 }
               }
+              try {
+                await ctx.session.instructions.entry.remove({
+                  sessionID: data.sessionID,
+                  key: "muagba-journal",
+                })
+                journalReminder.delete(data.sessionID)
+                if (existsSync(invariantsPath)) {
+                  const invariants = readFileSync(invariantsPath, "utf8").trim()
+                  if (invariants) {
+                    await ctx.session.instructions.entry.put({
+                      sessionID: data.sessionID,
+                      key: "muagba-invariants",
+                      value: invariants,
+                    })
+                  }
+                }
+              } catch {
+                // Instructions are best-effort.
+              }
+            }
+            continue
+          }
+
+          if (e.type === "session.usage.updated") {
+            const sessionID = data.sessionID as string
+            const meta = sessions.get(sessionID)
+            if (!meta || meta.projectID !== projectID) continue
+            const used = Number(data.tokens?.input ?? 0) + Number(data.tokens?.cache?.read ?? 0)
+            if (used < journalEvery) continue
+            if (!existsSync(join(root, "docs", "journal"))) continue
+            const last = journalReminder.get(sessionID) ?? 0
+            if (Date.now() - last < 60_000) continue
+            try {
+              await ctx.session.instructions.entry.put({
+                sessionID,
+                key: "muagba-journal",
+                value:
+                  `Контекст вырос до ~${Math.round(used / 1000)}k токенов. ` +
+                  "Обнови `docs/journal/`: что сделано, что осталось, следующий шаг.",
+              })
+              journalReminder.set(sessionID, Date.now())
+              logEvent("journal_reminder", { session_id: sessionID, used })
+            } catch {
+              // Instructions are best-effort.
             }
           }
         }

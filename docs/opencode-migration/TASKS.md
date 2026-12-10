@@ -91,10 +91,12 @@
 
 ### WP8. Наблюдаемость
 
-- [x] `agents.jsonl`: setup, agent_start, turn, gate, permission
-- [ ] `task_status`, `preflight`, `bottlenecks`
+- [x] `agents.jsonl`: setup, agent_start, SubagentStart/Stop, turn, gate, permission
+- [x] Напоминание журнала по `session.usage.updated`
+- [x] Компакция: сохранение выжимки и возврат инвариантов
+- [~] `task_status`: совместимые события есть, транскрипты ещё читаются
+- [ ] `preflight`, `bottlenecks`
 - [ ] `night_report`
-- [ ] Компакция и инварианты
 
 ### WP9. Ночной режим
 
