@@ -94,9 +94,9 @@
 - [x] `agents.jsonl`: setup, agent_start, SubagentStart/Stop, turn, gate, permission
 - [x] Напоминание журнала по `session.usage.updated`
 - [x] Компакция: сохранение выжимки и возврат инвариантов
-- [~] `task_status`: совместимые события есть, транскрипты ещё читаются
-- [~] `preflight`: правила shell из `opencode.jsonc` и `guard-bash`; `bottlenecks` ещё нет
-- [ ] `night_report`
+- [~] `task_status`: совместимые события есть, Narta ещё читает транскрипты
+- [x] `preflight`: правила shell из `opencode.jsonc` и `guard-bash`
+- [ ] `bottlenecks`
 
 ### WP9. Ночной режим
 

@@ -2008,18 +2008,17 @@ grep -q '"event": "slow".*"class": "uv run".*"duration_ms": "90000"' "$J" \
 rm -rf "$AW"
 
 # --- preflight: что упрётся в подтверждение ---------------------------------
-PF=$(mktemp -d); PH=$(mktemp -d); mkdir -p "$PF/.opencode/hooks" "$PF/.opencode/logs"; git -C "$PF" init -q
+PF=$(mktemp -d); PH=$(mktemp -d); mkdir -p "$PF/.opencode/logs"; git -C "$PF" init -q
 printf '.env\n' > "$PF/.opencode/protected-paths.txt"
-cat > "$PF/.opencode/hooks/allow_make.py" <<'PY'
-import json, sys
-c = json.load(sys.stdin)["tool_input"]["command"]
-if c.startswith("make ") or c.startswith("git push"):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-        "permissionDecision": "allow", "permissionDecisionReason": "проект"}}))
-PY
-cat > "$PF/.opencode/settings.json" <<JSON
-{"permissions": {"allow": ["Bash(git status *)"], "ask": ["Bash(git push *)"], "deny": ["Bash(git reset --hard *)"]},
- "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 \"$PF/.opencode/hooks/allow_make.py\""}]}]}}
+cat > "$PF/opencode.jsonc" <<'JSON'
+{
+  "permissions": [
+    { "action": "shell", "resource": "make *", "effect": "allow" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" }
+  ]
+}
 JSON
 cat > "$PF/cmds.txt" <<'TXT'
 # комментарий не команда
@@ -2037,7 +2036,7 @@ pf 'СПРОСИТ' 'git status && rm notes.md'
 pf 'ЗАПРЕТ' 'git reset --hard HEAD'
 pf 'ЗАПРЕТ' 'cp .env.example .env'
 pf 'пройдёт' 'make build'
-# allow хука ask-правило не перебивает — ради этого проверка и нужна.
+# ask-правило сильнее соседнего allow — ради этого проверка и нужна.
 pf 'СПРОСИТ' 'git push origin feat/x'
 [ "$CODE" -eq 1 ] || fail "preflight: при застревающих командах код 1, вышел $CODE" ""
 printf '%s' "$OUT" | grep -q 'упрётся в человека 4' || fail "preflight: неверный итог" "$OUT"
@@ -2068,7 +2067,7 @@ rm -rf "$PQ" "$PQH"
 # сверяем список с событиями wait журнала агентов по классу команды.
 PW=$(mktemp -d); PWH=$(mktemp -d); mkdir -p "$PW/.opencode/logs"
 git -C "$PW" init -q; git -C "$PW" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-printf '{"permissions": {"allow": ["Bash(git status *)"]}}' > "$PW/.opencode/settings.json"
+printf '{"permissions":[{"action":"shell","resource":"git status *","effect":"allow"}]}' > "$PW/opencode.jsonc"
 printf 'git status --short\n' > "$PW/cmds.txt"
 python3 - "$PW/.opencode/logs/agents.jsonl" <<'PY'
 import datetime, json, sys
@@ -2098,12 +2097,18 @@ OUT=$(MUAGBA_PREFLIGHT_DAYS=30 HOME="$PWH" python3 "$SCRIPTS/preflight.py" "$PW/
 printf '%s' "$OUT" | grep -q 'НЕТ В СПИСКЕ make' || fail "preflight: окно MUAGBA_PREFLIGHT_DAYS не действует" "$OUT"
 # Из рабочего дерева журнал берётся в основном checkout'е: туда его пишет log_event.
 git -C "$PW" worktree add -q "$PW/wt" 2>/dev/null
-mkdir -p "$PW/wt/.opencode"; cp "$PW/.opencode/settings.json" "$PW/wt/.opencode/"
+mkdir -p "$PW/wt/.opencode"; cp "$PW/opencode.jsonc" "$PW/wt/opencode.jsonc"
 OUT=$(HOME="$PWH" python3 "$SCRIPTS/preflight.py" "$PW/cmds.txt" --cwd "$PW/wt" 2>&1)
 printf '%s' "$OUT" | grep -q 'git push+gh pr' || fail "preflight: из рабочего дерева журнал не найден" "$OUT"
 # Всё ожидавшее — в списке и проходит: код 0.
 printf 'git status --short\ngit push origin x && gh pr create\n' > "$PW/cmds2.txt"
-printf '{"permissions": {"allow": ["Bash(git status *)", "Bash(git push *)", "Bash(gh pr *)"]}}' > "$PW/.opencode/settings.json"
+cat > "$PW/opencode.jsonc" <<'JSON'
+{"permissions":[
+  {"action":"shell","resource":"git status *","effect":"allow"},
+  {"action":"shell","resource":"git push *","effect":"allow"},
+  {"action":"shell","resource":"gh pr *","effect":"allow"}
+]}
+JSON
 HOME="$PWH" python3 "$SCRIPTS/preflight.py" "$PW/cmds2.txt" --cwd "$PW" >/dev/null 2>&1 \
   || fail "preflight: всё ожидавшее в списке и проходит, а код не 0" "$(HOME="$PWH" python3 "$SCRIPTS/preflight.py" "$PW/cmds2.txt" --cwd "$PW" 2>&1)"
 rm -rf "$PW" "$PWH"
