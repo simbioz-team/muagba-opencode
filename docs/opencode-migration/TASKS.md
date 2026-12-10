@@ -116,7 +116,7 @@
 ### WP11. Релиз
 
 - [x] README и CHANGELOG
-- [ ] `version_check` под OpenCode
+- [~] `version_check` под OpenCode: скрипт переписан, в сессию ещё не встроен
 - [~] CI обновлён; e2e на живом проекте ещё нет
 - [x] Тег `v0.1.0` и GitHub Release
 
