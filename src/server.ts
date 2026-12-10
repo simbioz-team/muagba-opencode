@@ -134,6 +134,21 @@ export default Plugin.define({
 
     await ctx.permission.hook("evaluate", (event: any) => {
       if (guardsOff(root)) return
+
+      // Base deny: .env is a secret, .env.example is the file to fill in.
+      if (event.action === "read") {
+        const isSecret = (event.resources ?? []).some((resource: string) => {
+          const value = String(resource).replace(/\\/g, "/")
+          if (value.endsWith(".env.example")) return false
+          return /(^|\/)\.env(\.|$)/.test(value)
+        })
+        if (isSecret) {
+          event.effect = "deny"
+          event.message =
+            "muagba: .env — секрет. Читай .env.example или попроси человека открыть нужное значение."
+        }
+      }
+
       if (event.effect !== "allow") {
         logEvent("permission", { action: event.action, resources: event.resources, effect: event.effect })
       }
@@ -325,6 +340,7 @@ export default Plugin.define({
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
           const data: any = (e as any).data ?? {}
           if (e.type === "session.created") {
+            if (data.projectID !== projectID) continue
             const meta: SessionMeta = {
               parentID: data.parentID,
               agent: data.agent,
@@ -338,6 +354,25 @@ export default Plugin.define({
               agent_type: data.agent,
               model: data.model,
             })
+            try {
+              if (guardsOff(root)) {
+                await ctx.session.instructions.entry.put({
+                  sessionID: data.sessionID,
+                  key: "muagba-guards-off",
+                  value:
+                    "⚠ Ограничения агентов muagba сняты человеком: protect-paths, guard-bash, " +
+                    "heavy_guard, frame_lock и гейт не действуют. Вернуть — человек: " +
+                    "! ./.opencode/guards on",
+                })
+              } else {
+                await ctx.session.instructions.entry.remove({
+                  sessionID: data.sessionID,
+                  key: "muagba-guards-off",
+                })
+              }
+            } catch {
+              // Session instructions may not be ready yet; the marker still disables hooks.
+            }
             continue
           }
 

@@ -2224,10 +2224,10 @@ OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS/../tem
   || fail "branch_policy: тесты образца красные" "$OUT"
 
 # --- guards_switch: человек снимает и возвращает ограничения агентов -------
-# Снятое обязано вернуться ровно на место, во всех рабочих деревьях; агенту
-# снять нельзя; пока снято — хуки молчат и каждая сессия об этом говорит.
+# Пометка одна на репозиторий, во всех рабочих деревьях; агенту снять нельзя;
+# пока снято — хуки молчат и каждая сессия об этом говорит. Статический
+# opencode.jsonc не переписывается — это названный предел.
 GW=$(mktemp -d); mkdir -p "$GW/p/.opencode"
-printf '{"permissions": {"allow": ["Bash(ls *)"], "deny": ["Read(.env)", "Bash(x *)"]}}\n' > "$GW/p/.opencode/settings.json"
 printf 'secret.txt\n' > "$GW/p/.opencode/protected-paths.txt"
 printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/ran"; exit 1\n' > "$GW/p/.opencode/check.sh"; chmod +x "$GW/p/.opencode/check.sh"
 ( cd "$GW/p" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm x \
@@ -2240,10 +2240,11 @@ gw_gate() { rm -f "$GW/p/.opencode/ran"
   printf '{"hook_event_name":"Stop","cwd":"%s/p"}' "$GW" | MUAGBA_GATE_ALWAYS=1 bash "$SCRIPTS/gate-check.sh" >/dev/null 2>&1
   [ -f "$GW/p/.opencode/ran" ] && echo ran || echo skipped; }
 gw_notice() { printf '{"cwd":"%s/w"}' "$GW" | python3 "$SCRIPTS/guards_switch.py" notice; }
-gw_deny() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["permissions"]["deny"])' "$1"; }
 gw_mark() { [ -f "$GW/p/.git/muagba-guards-off" ] && echo yes || echo no; }
+gw_off() { python3 "$SCRIPTS/guards_switch.py" off --cwd "$1" >/dev/null; }
+gw_on() { python3 "$SCRIPTS/guards_switch.py" on --cwd "$1" >/dev/null; }
 
-for c in "./.opencode/guards off" "bash .opencode/guards off" "python3 ~/.claude/plugins/x/scripts/guards_switch.py off" \
+for c in "./.opencode/guards off" "bash .opencode/guards off" "python3 $SCRIPTS/guards_switch.py off" \
          "touch .git/muagba-guards-off"; do
   [ "$(gw_bash "$c")" = 2 ] || fail "guards: агент снял ограничения" "$c"
 done
@@ -2253,10 +2254,8 @@ done
 [ "$(gw_write)" = 2 ] && [ "$(gw_bash "git push --force origin x")" = 2 ] && [ "$(gw_gate)" = ran ] \
   && [ -z "$(gw_notice)" ] || fail "guards: до выключения ограничения не действуют" ""
 
-python3 "$SCRIPTS/guards_switch.py" off --cwd "$GW/p" >/dev/null
+gw_off "$GW/p"
 [ "$(gw_mark)" = yes ] || fail "guards: off не поставил пометку" ""
-[ "$(gw_deny "$GW/p/.opencode/settings.json")" = "[]" ] && [ "$(gw_deny "$GW/w/.opencode/settings.json")" = "[]" ] \
-  || fail "guards: deny не убран во всех деревьях" "$(gw_deny "$GW/p/.opencode/settings.json") $(gw_deny "$GW/w/.opencode/settings.json")"
 [ "$(gw_write)" = 0 ] || fail "guards: защита путей не замолчала" ""
 [ "$(gw_bash "git push --force origin x")" = 0 ] || fail "guards: guard-bash не замолчал" ""
 [ "$(gw_gate)" = skipped ] || fail "guards: гейт гонял проверку при снятых ограничениях" ""
@@ -2265,20 +2264,14 @@ gw_notice | grep -q 'сняты' || fail "guards: сессия в рабочем
 python3 "$SCRIPTS/guards_switch.py" off --cwd "$GW/w" | grep -q 'уже сняты' \
   || fail "guards: повторный off не узнал пометку из рабочего дерева" ""
 
-# Добавленное, пока ограничения сняты, остаётся после возвращённого.
-printf '{"permissions": {"deny": ["Bash(y *)"]}}\n' > "$GW/p/.opencode/settings.json"
-python3 "$SCRIPTS/guards_switch.py" on --cwd "$GW/w" >/dev/null
+gw_on "$GW/w"
 [ "$(gw_mark)" = no ] || fail "guards: on не снял пометку" ""
-[ "$(gw_deny "$GW/p/.opencode/settings.json")" = "['Read(.env)', 'Bash(x *)', 'Bash(y *)']" ] \
-  || fail "guards: deny возвращён не на место" "$(gw_deny "$GW/p/.opencode/settings.json")"
-[ "$(gw_deny "$GW/w/.opencode/settings.json")" = "['Read(.env)', 'Bash(x *)']" ] \
-  || fail "guards: deny рабочего дерева не возвращён" "$(gw_deny "$GW/w/.opencode/settings.json")"
 [ "$(gw_write)" = 2 ] && [ "$(gw_gate)" = ran ] && [ -z "$(gw_notice)" ] \
   || fail "guards: после on ограничения не вернулись" ""
-# Вне git и без настроек — не падает.
+# Вне git — пометка в .opencode проекта.
 NG=$(mktemp -d)
-python3 "$SCRIPTS/guards_switch.py" off --cwd "$NG" >/dev/null && [ -f "$NG/.opencode/muagba-guards-off" ] \
-  && python3 "$SCRIPTS/guards_switch.py" on --cwd "$NG" >/dev/null && [ ! -f "$NG/.opencode/muagba-guards-off" ] \
+gw_off "$NG" && [ -f "$NG/.opencode/muagba-guards-off" ] \
+  && gw_on "$NG" && [ ! -f "$NG/.opencode/muagba-guards-off" ] \
   || fail "guards: вне git не работает" ""
 rm -rf "$GW" "$NG"
 

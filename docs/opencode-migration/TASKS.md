@@ -7,9 +7,9 @@
 | Этап | Сделано | Осталось |
 |---|---|---|
 | Spike | 8 | 1 частично (TUI) |
-| Основной порт | 24 пункта | 4 частично, 32 не начато |
+| Основной порт | 26 пунктов | 5 частично, 29 не начато |
 
-**Закрыт:** WP2 (`.claude/` → `.opencode/`).
+**Закрыты:** WP2 (`.claude/` → `.opencode/`), WP3 (защита и `guards`) — кроме проектной карты прав.
 
 ## Этап 0. Spike
 
@@ -49,9 +49,9 @@
 - [x] `protect-paths.sh` вызывается из `execute.before`
 - [x] `guard-bash.sh` вызывается из `execute.before`
 - [x] `frame_lock.py guard` вызывается из `execute.after`
-- [ ] `permission.evaluate` для базовых запретов
-- [ ] `guards off/on/status`
-- [ ] Права проекта в `opencode.jsonc`
+- [x] `permission.evaluate`: базовый `deny` для `.env`, кроме `.env.example`
+- [x] `guards off/on/status`: пометка в git common dir, уведомление через instructions
+- [~] Права проекта в `opencode.jsonc`: базовые есть в шаблоне, setup ещё не пишет
 
 ### WP4. Роли и модели — частично
 
