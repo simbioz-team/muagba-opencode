@@ -101,10 +101,10 @@
 ### WP9. Ночной режим
 
 - [x] `opencode-night` на `--standalone`
-- [~] Правила ночи: env `MUAGBA_MODE`, `approved.json`, отказ вместо вопроса
+- [x] Правила ночи: env `MUAGBA_MODE`, `approved.json`, отказ вместо вопроса
 - [x] `morning.md`: отложенные действия
-- [ ] `night_switch off` и session-маркер
-- [ ] `night_report`
+- [x] `night_switch off` и session-маркер `closed/<session>.json`
+- [x] `night_report`: `morning.md` + `night_deferred`
 
 ### WP10. TUI
 

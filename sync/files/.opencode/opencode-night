@@ -9,6 +9,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 APPROVED=""
+SESSION=""
 ARGS=()
 
 while [ "$#" -gt 0 ]; do
@@ -20,9 +21,15 @@ while [ "$#" -gt 0 ]; do
     --yes|--bg)
       shift
       ;;
+    --session)
+      SESSION="${2:-}"
+      [ -n "$SESSION" ] && ARGS+=(--session "$SESSION")
+      shift 2 || shift
+      ;;
     --resume)
       # Claude-флаг; в OpenCode та же сессия — через --session.
-      [ -n "${2:-}" ] && ARGS+=(--session "$2")
+      SESSION="${2:-}"
+      [ -n "$SESSION" ] && ARGS+=(--session "$SESSION")
       shift 2 || shift
       ;;
     *)
@@ -31,6 +38,12 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+# Новая ночь отменяет утреннюю пометку «ночь снята» для этой сессии.
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+if [ -n "$SESSION" ]; then
+  rm -f "$CONFIG/opencode/muagba-night/closed/$SESSION.json"
+fi
 
 export MUAGBA_MODE=night
 export MUAGBA_NIGHT_START="$(date -Iseconds)"

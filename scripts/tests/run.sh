@@ -1529,6 +1529,40 @@ python3 "$SCRIPTS/night_rules.py" "$NM/base.json" "$NM/appr.json" "$NM/merged.js
 rm -rf "$NM"
 fi
 
+# --- ночь OpenCode: switch, report, launcher --------------------------------
+NS=$(mktemp -d); mkdir -p "$NS/p/.opencode/logs" "$NS/bin"
+NSW() { XDG_CONFIG_HOME="$NS/cfg" python3 "$SCRIPTS/night_switch.py" "$@"; }
+OUT=$(NSW on --session S1)
+printf '%s' "$OUT" | grep -q 'opencode-night' || fail "night_switch on: нет строки лаунчера" "$OUT"
+OUT=$(NSW off --session S1)
+[ -f "$NS/cfg/opencode/muagba-night/closed/S1.json" ] || fail "night_switch off: нет пометки" "$OUT"
+NSW status --session S1 | grep -q 'снята' || fail "night_switch status: снятая ночь не видна" "$(NSW status --session S1)"
+NSW off --session S1 | grep -q 'уже снята' || fail "night_switch off: повтор не узнал пометку" ""
+NSW on --session S1 >/dev/null
+[ ! -f "$NS/cfg/opencode/muagba-night/closed/S1.json" ] || fail "night_switch on: пометка не снята" ""
+
+printf '# Утро\n\n- отложено вручную\n' > "$NS/p/.opencode/logs/morning.md"
+printf '{"ts":"2026-01-01T00:00:00","event":"night_deferred","action":"shell","resources":["git push"]}\n' \
+  >> "$NS/p/.opencode/logs/agents.jsonl"
+OUT=$(python3 "$SCRIPTS/night_report.py" "$NS/p")
+printf '%s' "$OUT" | grep -q 'отложено вручную' && printf '%s' "$OUT" | grep -q 'Отложенных действий в журнале: 1' \
+  || fail "night_report: не собрал утро" "$OUT"
+
+cp "$SCRIPTS/../template/.opencode/opencode-night" "$NS/p/.opencode/opencode-night"
+mkdir -p "$NS/cfg/opencode/muagba-night/closed"; touch "$NS/cfg/opencode/muagba-night/closed/S1.json"
+cat > "$NS/bin/opencode" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$MUAGBA_MODE" "$@" > "$FAKE_OUT"
+SH
+chmod +x "$NS/bin/opencode"
+FAKE_OUT="$NS/args" PATH="$NS/bin:$PATH" XDG_CONFIG_HOME="$NS/cfg" \
+  bash "$NS/p/.opencode/opencode-night" --session S1 --approved a >/dev/null
+grep -q '^night$' "$NS/args" || fail "opencode-night: не выставил MUAGBA_MODE" "$(cat "$NS/args")"
+grep -q -- '--standalone' "$NS/args" || fail "opencode-night: нет --standalone" "$(cat "$NS/args")"
+grep -q -- '--session' "$NS/args" || fail "opencode-night: не передал --session" "$(cat "$NS/args")"
+[ ! -f "$NS/cfg/opencode/muagba-night/closed/S1.json" ] || fail "opencode-night: не снял утреннюю пометку" ""
+rm -rf "$NS"
+
 # --- каркас в репозитории базы — не проект -------------------------------
 # template/.opencode/protected-paths.txt — исходник для проектов; к самому
 # каркасу в репозитории базы он не применяется. В проекте каталог с именем

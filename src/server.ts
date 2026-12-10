@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
@@ -143,7 +144,7 @@ export default Plugin.define({
     await ctx.permission.hook("evaluate", (event: any) => {
       if (guardsOff(root)) return
 
-      if (nightMode() && event.effect === "ask") {
+      if (nightMode(event.sessionID) && event.effect === "ask") {
         const resources = (event.resources ?? []).map(String)
         if (nightAllowed(resources)) {
           event.effect = "allow"
@@ -425,7 +426,12 @@ export default Plugin.define({
     const journalReminder = new Map<string, number>()
     const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
     const invariantsPath = join(agentDir(root), "invariants.md")
-    const nightMode = () => process.env.MUAGBA_MODE === "night"
+    const nightMode = (sessionID?: string) => {
+      if (process.env.MUAGBA_MODE !== "night") return false
+      if (!sessionID) return true
+      const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+      return !existsSync(join(base, "opencode", "muagba-night", "closed", `${sessionID}.json`))
+    }
     const nightApproved = (): string[] => {
       const out: string[] = []
       const files = [
@@ -592,7 +598,7 @@ export default Plugin.define({
               // Session instructions may not be ready yet; the marker still disables hooks.
             }
             try {
-              if (nightMode()) {
+              if (nightMode(data.sessionID)) {
                 await ctx.session.instructions.entry.put({
                   sessionID: data.sessionID,
                   key: "muagba-night",

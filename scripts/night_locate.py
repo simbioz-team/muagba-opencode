@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Где лаунчер ночи этого проекта — без привязки к каталогу (ADR-0016).
 
-Ищет `.opencode/claude-night` рядом с `.opencode/night/settings.json` в
+Ищет `.opencode/opencode-night` рядом с `.opencode/night/settings.json` в
 каталоге сессии, в основном checkout и в его рабочих деревьях: у narta
 ночные файлы лежали в дереве координатора, а сессия — в основном checkout.
 Из нескольких предпочитает тот, где уже есть утверждённое на сегодня, затем
@@ -32,7 +32,7 @@ def main() -> int:
     today = datetime.date.today().isoformat()
     found = []
     for root in dict.fromkeys(roots):
-        launcher = root / ".opencode" / "claude-night"
+        launcher = root / ".opencode" / "opencode-night"
         if launcher.is_file() and (root / ".opencode" / "night" / "settings.json").is_file():
             appr = root / ".opencode" / "night" / "approved.json"
             try:
