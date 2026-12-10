@@ -486,7 +486,8 @@ def pr_entry_plugins(c: Ctx) -> V:
             names.add(item.split("@")[0])
         elif isinstance(item, dict):
             names.add(str(item.get("package", "")).split("@")[0])
-    if not any(n in ("muagba-opencode", "muagba-base") for n in names):
+    if not any(n in ("muagba-opencode", "muagba-base")
+               or "muagba-opencode" in n or "muagba-base" in n for n in names):
         return bad("плагин muagba-opencode не объявлен", "opencode.jsonc → plugins")
     return ok()
 
@@ -545,15 +546,14 @@ def find_docsys_script(name: str) -> Path | None:
     candidates = []
     if env:
         candidates.append(Path(env) / name)
-    # Кэш плагинов: <cache>/<маркетплейс>/<плагин>/<версия>/scripts/
-    for parent in HERE.resolve().parents:
-        if parent.name == "cache":
-            candidates += sorted(parent.glob(f"*/docsys/*/scripts/{name}"), reverse=True)
-            break
-    candidates += sorted(Path.home().glob(f".opencode/plugins/cache/*/docsys/*/scripts/{name}"),
-                         reverse=True)
+    home = os.environ.get("DOCSYS_HOME")
+    if home:
+        candidates.append(Path(home) / "scripts" / name)
+    # OpenCode: плагин docsys-opencode может лежать рядом с проектом.
+    candidates.append(Path.home() / ".config" / "opencode" / "plugins" / "docsys-opencode" / "scripts" / name)
     # Рядом, если базу и docsys держат в соседних каталогах
-    candidates.append(HERE.parents[2] / "docsys" / "plugins" / "docsys" / "scripts" / name)
+    candidates.append(HERE.parents[1] / "docsys-opencode" / "scripts" / name)
+    candidates.append(HERE.parents[1] / "docsys" / "plugins" / "docsys" / "scripts" / name)
     for p in candidates:
         if p.exists():
             return p

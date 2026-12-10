@@ -7,7 +7,7 @@
 | Этап | Сделано | Осталось |
 |---|---|---|
 | Spike | 8 | 1 частично (TUI) |
-| Основной порт | 51 пункт | 8 частично, 4 не начато |
+| Основной порт | 52 пункта | 10 частично, 1 не начато |
 
 **Закрыты:** WP2 (`.claude/` → `.opencode/`), WP3 (защита и `guards`) — кроме проектной карты прав.
 
@@ -70,15 +70,15 @@
 - [x] Команды `muagba-base/<скил>` регистрируются через `command.transform`
 - [x] `MUAGBA_PLUGIN_ROOT` и `MUAGBA_PROJECT_DIR` прокидываются в shell
 - [x] Заменить `${CLAUDE_PLUGIN_ROOT}` на `${MUAGBA_PLUGIN_ROOT}` в текстах скилов
-- [ ] Проверить команды с `/` в имени в интерактивном TUI
+- [~] Команда `/muagba-base/setup-project` отработала через `opencode run`; TUI-палитру вручную не открывали
 
 ### WP6. Каркас и setup
 
 - [x] `opencode.jsonc`-шаблон: базовые права, compaction, worktree
 - [x] `AGENTS.md` + вложенные `AGENTS.md` вместо `paths:`
 - [x] `setup_state.py`, `copy_template.py`, вопросы банка: OpenCode-конфиг, compaction, роли, вложенные `AGENTS.md`
-- [ ] Проверка docsys как внешней зависимости
-- [ ] Э0–Э11 на тестовом проекте (нужен docsys-opencode)
+- [x] Проверка docsys как внешней зависимости: `.opencode/doc-config.json`, `DOCSYS_HOME`/`DOCSYS_SCRIPTS`
+- [~] Э0–Э11: Э0 закрыт на `muagba-e2e`, Э1 упирается в `docsys-opencode`
 
 ### WP7. Гейт
 
