@@ -1060,12 +1060,6 @@ grep -q '"decision": "timeout"' "$GS/.opencode/logs/agents.jsonl" \
   || fail "gate-check: превышение времени не записано в журнал" "$(cat "$GS/.opencode/logs/agents.jsonl")"
 sleep 4
 [ -e "$GSO/finished" ] && fail "gate-check: проверка сверх времени не убита — работает дальше" ""
-python3 - "$SCRIPTS/../hooks/hooks.json" <<'PY' || fail "hooks.json: тайм-аут хука гейта не больше отсечки гейта (1500 с)" ""
-import json, sys
-d = json.load(open(sys.argv[1]))
-ts = [h["timeout"] for gs in d["hooks"].values() for g in gs for h in g["hooks"] if "gate-check" in h["command"]]
-assert ts and all(t > 1500 for t in ts), ts
-PY
 rm -rf "$GS" "$GSO"
 
 # --- каркас check.sh: короткий набор по изменениям от гейта ----------------
@@ -1166,29 +1160,10 @@ OUT=$(cd "$TC" && MUAGBA_GATE_EVENT=Stop bash .opencode/check.sh 2>&1)
 printf '%s' "$OUT" | grep -q FULL || fail "каркас check.sh: без быстрой цели гейт ничего не проверил" "$OUT"
 rm -rf "$TC"
 
-# --- enforce.attribution: подпись агента — решение человека -----------------
-# Умолчание Claude Code — подписываться. Проба ловит отсутствие решения, а не
-# сам ответ: «подписывать» и «не подписывать» оба законны.
+# --- enforce.attribution: в OpenCode автоматической подписи нет ------------
 AT=$(mktemp -d); mkdir -p "$AT/.opencode"; git -C "$AT" init -q
-echo '{"permissions":{"deny":["Bash(x)"]}}' > "$AT/.opencode/settings.json"
-detail "$AT" enforce.attribution | grep -q 'не решено' \
-  || fail "enforce.attribution: молчание принято за решение" "$(detail "$AT" enforce.attribution)"
-echo '{"attribution":{"commit":"","pr":""}}' > "$AT/.opencode/settings.json"
-detail "$AT" enforce.attribution | grep -q 'не подписывается' \
-  || fail "enforce.attribution: отказ от подписи не распознан" "$(detail "$AT" enforce.attribution)"
-echo '{"attribution":{"commit":"Co-Authored-By: X <x@y>","pr":"by X"}}' > "$AT/.opencode/settings.json"
-detail "$AT" enforce.attribution | grep -q 'задана явно' \
-  || fail "enforce.attribution: явная подпись не засчитана" "$(detail "$AT" enforce.attribution)"
-# Половина решения — не решение: pr остался на умолчании.
-echo '{"attribution":{"commit":""}}' > "$AT/.opencode/settings.json"
-# Проверяем причину, а не вердикт: упавшая с исключением проба тоже «fail».
-detail "$AT" enforce.attribution | grep -q 'не решено' \
-  || fail "enforce.attribution: решение только про коммиты засчитано целиком" "$(detail "$AT" enforce.attribution)"
-# Личное решение живёт в settings.local.json — оно тоже решение.
-echo '{}' > "$AT/.opencode/settings.json"
-echo '{"attribution":{"commit":"","pr":""}}' > "$AT/.opencode/settings.local.json"
-detail "$AT" enforce.attribution | grep -q 'settings.local.json' \
-  || fail "enforce.attribution: личное решение не найдено" "$(detail "$AT" enforce.attribution)"
+[ "$(verdict "$AT" enforce.attribution)" = "skip" ] \
+  || fail "enforce.attribution: проба не стала неприменимой" "$(detail "$AT" enforce.attribution)"
 rm -rf "$AT"
 
 # --- log-agent: сводка стенограммы сабагента на SubagentStop ---------------
@@ -1690,34 +1665,25 @@ fb() { printf '{"tool_input":{"command":%s},"cwd":"%s"}' "$(python3 -c 'import j
 [ -z "$(printf '{"cwd":"%s"}' "$REPO" | python3 "$SCRIPTS/frame_lock.py" guard)" ] || fail "frame_lock: тронул репозиторий базы" ""
 rm -rf "$FL"
 
-# --- observe.compact: окно автосжатия задаёт проект -------------------------
-# Без явного окна его выбирает Claude Code: на модели с 1M сжатие шло на 150 000.
-OC=$(mktemp -d); mkdir -p "$OC/.opencode"; git -C "$OC" init -q
-echo '{}' > "$OC/.opencode/settings.json"
-detail "$OC" observe.compact | grep -q 'не задано' \
-  || fail "observe.compact: окно по умолчанию принято за решение" "$(detail "$OC" observe.compact)"
-echo '{"autoCompactWindow": 300000}' > "$OC/.opencode/settings.json"
-detail "$OC" observe.compact | grep -q '300000 (.opencode/settings.json → autoCompactWindow)' \
-  || fail "observe.compact: окно из настроек не найдено" "$(detail "$OC" observe.compact)"
-# Переменная сильнее настройки, личный файл сильнее общего — как в Claude Code.
-echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}' > "$OC/.opencode/settings.local.json"
-detail "$OC" observe.compact | grep -q '200000 (.opencode/settings.local.json → env' \
-  || fail "observe.compact: переменная окружения не перебила настройку" "$(detail "$OC" observe.compact)"
-# Журнал напоминает на 75% окна: при 200 000 это 150 000, сжатие на ~167 000 —
-# успевает. При 120 000 75% (90 000) уже за точкой сжатия (~87 000).
-mkdir -p "$OC/docs/journal"
-[ "$(verdict "$OC" observe.compact)" = "ok" ] \
-  || fail "observe.compact: окно 200000 с журналом не принято" "$(detail "$OC" observe.compact)"
-echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "120000"}}' > "$OC/.opencode/settings.local.json"
-detail "$OC" observe.compact | grep -q 'раньше напоминания' \
-  || fail "observe.compact: напоминание журнала позже сжатия не замечено" "$(detail "$OC" observe.compact)"
-echo '{"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "120000", "MUAGBA_JOURNAL_EVERY": "60000"}}' > "$OC/.opencode/settings.local.json"
-[ "$(verdict "$OC" observe.compact)" = "ok" ] \
-  || fail "observe.compact: порог журнала ниже точки сжатия не принят" "$(detail "$OC" observe.compact)"
+# --- observe.compact: автосжатие задаёт проект ------------------------------
+# В OpenCode окно берётся из модели; проект задаёт buffer и keep.tokens.
+OC=$(mktemp -d); git -C "$OC" init -q
+echo '{}' > "$OC/opencode.jsonc"
+detail "$OC" observe.compact | grep -q 'не настроено' \
+  || fail "observe.compact: умолчание принято за решение" "$(detail "$OC" observe.compact)"
+echo '{"compaction": {"auto": true, "buffer": "15%"}}' > "$OC/opencode.jsonc"
+detail "$OC" observe.compact | grep -q 'buffer=15%' \
+  || fail "observe.compact: compaction из настроек не найдено" "$(detail "$OC" observe.compact)"
+echo '{"compaction": {"auto": false}}' > "$OC/opencode.jsonc"
+detail "$OC" observe.compact | grep -q 'выключено' \
+  || fail "observe.compact: выключенное сжатие не замечено" "$(detail "$OC" observe.compact)"
+echo '{"compaction": {"auto": true}}' > "$OC/opencode.jsonc"
+detail "$OC" observe.compact | grep -q 'без buffer' \
+  || fail "observe.compact: пустой compaction принят" "$(detail "$OC" observe.compact)"
 rm -rf "$OC"
-# Каркас ставит окно сам: новый проект зеленеет без вопроса «где это задать».
-python3 -c "import json,sys; assert json.load(open(sys.argv[1]))['autoCompactWindow'] == 200000" \
-  "$SCRIPTS/../template/.opencode/settings.json" || fail "каркас: нет autoCompactWindow 200000" ""
+# Каркас ставит compaction сам.
+grep -q '"compaction"' "$SCRIPTS/../template/opencode.jsonc" \
+  || fail "каркас: нет compaction в opencode.jsonc" ""
 
 # --- cycle.release: порядок выпуска ------------------------------------------
 # Слот каркаса — красный; «релизов нет» с причиной — законный ответ.

@@ -210,6 +210,48 @@ def table_rows(text: str | None) -> list[list[str]]:
 # --------------------------------------------------------------------------
 # Контекст проекта
 # --------------------------------------------------------------------------
+def jsonc_load(raw: str):
+    """Минимальный JSONC: комментарии и висячие запятые, строки не трогаем."""
+    out = []
+    i = 0
+    in_string = False
+    escape = False
+    while i < len(raw):
+        ch = raw[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < len(raw) and raw[i + 1] == "/":
+            while i < len(raw) and raw[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < len(raw) and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < len(raw) and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        return None
+
+
 class Ctx:
     def __init__(self, root: Path):
         self.root = root
@@ -260,7 +302,15 @@ class Ctx:
         return "\n".join(self.read(n) or "" for n in ("AGENTS.md", "CLAUDE.md"))
 
     def settings(self) -> dict:
-        return self.json(".opencode/settings.json") or {}
+        for rel in (".opencode/opencode.jsonc", ".opencode/opencode.json",
+                    "opencode.jsonc", "opencode.json"):
+            raw = self.read(rel)
+            if raw is None:
+                continue
+            data = jsonc_load(raw)
+            if isinstance(data, dict):
+                return data
+        return {}
 
     def doc_config(self) -> dict:
         return self.json(".opencode/doc-config.json") or {}
@@ -429,12 +479,15 @@ def pr_entry_size(c: Ctx) -> V:
 
 
 def pr_entry_plugins(c: Ctx) -> V:
-    enabled = c.settings().get("enabledPlugins") or {}
-    have = {k.split("@")[0] for k, v in enabled.items() if v}
-    missing = [p for p in ("muagba-base", "docsys") if p not in have]
-    if missing:
-        return bad("не объявлены плагины конвейера: " + ", ".join(missing),
-                   ".opencode/settings.json → enabledPlugins")
+    plugins = c.settings().get("plugins") or []
+    names = set()
+    for item in plugins:
+        if isinstance(item, str):
+            names.add(item.split("@")[0])
+        elif isinstance(item, dict):
+            names.add(str(item.get("package", "")).split("@")[0])
+    if not any(n in ("muagba-opencode", "muagba-base") for n in names):
+        return bad("плагин muagba-opencode не объявлен", "opencode.jsonc → plugins")
     return ok()
 
 
@@ -1104,33 +1157,16 @@ def pr_check_ladder(c: Ctx) -> V:
 
 # Э7 ------------------------------------------------------------------------
 def pr_enforce_permissions(c: Ctx) -> V:
-    deny = ((c.settings().get("permissions") or {}).get("deny")) or []
+    perms = c.settings().get("permissions") or []
+    deny = [r for r in perms if isinstance(r, dict) and r.get("effect") == "deny"]
     if deny:
         return ok(f"{len(deny)} запретов")
-    return bad("список deny пуст", ".opencode/settings.json → permissions.deny")
+    return bad("список deny пуст", "opencode.jsonc → permissions: [{action, resource, effect: deny}]")
 
 
 def pr_enforce_attribution(c: Ctx) -> V:
-    """Подписывается ли агент соавтором — решено явно, а не по умолчанию.
-
-    Claude Code по умолчанию ставит `Co-Authored-By` в коммит и строку в PR.
-    Многие этого не хотят, и узнают о подписи, когда она уже в истории.
-    Ответ «да, подписывать» законен — проба ловит только отсутствие решения.
-    Решение бывает проектным (`settings.json`) и личным (`settings.local.json`).
-    """
-    for rel in (".opencode/settings.json", ".opencode/settings.local.json"):
-        cfg = c.json(rel) or {}
-        attr = cfg.get("attribution")
-        if isinstance(attr, dict) and isinstance(attr.get("commit"), str) \
-                and isinstance(attr.get("pr"), str):
-            off = attr["commit"] == "" and attr["pr"] == ""
-            return ok(f"{rel}: " + ("агент соавтором не подписывается" if off
-                                    else "подпись агента задана явно"))
-        if isinstance(cfg.get("includeCoAuthoredBy"), bool):
-            return ok(f"{rel}: includeCoAuthoredBy (устаревший ключ; новый — attribution)")
-    return bad("не решено, подписывается ли агент соавтором",
-               ".opencode/settings.json → attribution: {\"commit\": \"\", \"pr\": \"\"} — "
-               "спросить человека; личное решение — в settings.local.json")
+    """В OpenCode нет автоматической подписи коммитов — решать нечего."""
+    return skip("не применимо: OpenCode не подписывает коммиты")
 
 
 def protected_patterns_of(c: Ctx) -> list[str]:
@@ -1213,6 +1249,8 @@ def pr_enforce_gate_works(c: Ctx) -> V:
 
 # Э8 ------------------------------------------------------------------------
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
+READ_ONLY_ROLES = {"architect", "researcher", "researcher-light",
+                   "reviewer", "reviewer-deep", "acceptance"}
 
 
 def agent_file(c: Ctx, name: str) -> Path | None:
@@ -1285,19 +1323,28 @@ def pr_roles_split(c: Ctx) -> V:
     p = agent_file(c, who)
     if p is None:
         return bad(f"роли «{who}» нет", "docs/workflow.md → «Кто делает»")
+    # Базовые проверяющие роли приходят с плагином: их права задаёт плагин.
+    if p.resolve() == (HERE.parent / "agents" / f"{who}.md").resolve() and who in READ_ONLY_ROLES:
+        return ok(f"{who}: только чтение (права плагина)")
     head = p.read_text(encoding="utf-8", errors="replace")
     fm = head.split("---")[1] if head.startswith("---") and head.count("---") >= 2 else ""
+    # OpenCode: permissions: [{ action: edit, resource: "*", effect: deny }]
+    if re.search(r"action:\s*[\"']?edit[\"']?[\s\S]{0,120}?effect:\s*[\"']?deny", fm):
+        return ok(f"{who}: только чтение (permissions)")
     m = re.search(r"^tools:\s*(.+)$", fm, re.M)
-    if not m:
-        return bad(f"у проверяющего «{who}» не ограничен набор инструментов",
-                   "frontmatter роли: tools: Read, Grep, Glob, Bash")
-    tools = {t.strip() for t in m.group(1).split(",")}
-    leaked = sorted(tools & set(EDIT_TOOLS))
-    if leaked:
-        return bad(f"проверяющий «{who}» умеет править: " + ", ".join(leaked),
-                   "он начнёт чинить найденное вместо того, чтобы доложить, "
-                   "и находка не дойдёт до человека")
-    return ok(f"{who}: только чтение")
+    if m:
+        tools = {t.strip() for t in m.group(1).split(",")}
+        leaked = sorted(tools & set(EDIT_TOOLS))
+        if leaked:
+            return bad(f"проверяющий «{who}» умеет править: " + ", ".join(leaked),
+                       "он начнёт чинить найденное вместо того, чтобы доложить, "
+                       "и находка не дойдёт до человека")
+        return ok(f"{who}: только чтение (tools)")
+    denied = re.search(r"^disallowedTools:\s*(.+)$", fm, re.M)
+    if denied and any(t in denied.group(1) for t in ("Edit", "Write")):
+        return ok(f"{who}: правка запрещена (disallowedTools)")
+    return bad(f"у проверяющего «{who}» не ограничен набор инструментов",
+               "frontmatter роли: permissions с effect: deny для edit")
 
 
 def pr_roles_isolation(c: Ctx) -> V:
@@ -1674,59 +1721,26 @@ def pr_observe_journal(c: Ctx) -> V:
     return ok()
 
 
-def compact_window(c: Ctx) -> tuple[int | None, str]:
-    """Окно автосжатия, заданное проектом, и откуда оно взято.
-
-    Порядок — как у Claude Code: переменная `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
-    сильнее настройки `autoCompactWindow`, личный файл сильнее общего.
-    """
-    files = (".opencode/settings.local.json", ".opencode/settings.json")
-    cfgs = [(rel, c.json(rel) or {}) for rel in files]
-    for rel, cfg in cfgs:
-        v = (cfg.get("env") or {}).get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-        if str(v or "").strip().isdigit():
-            return int(v), f"{rel} → env.CLAUDE_CODE_AUTO_COMPACT_WINDOW"
-    for rel, cfg in cfgs:
-        v = cfg.get("autoCompactWindow")
-        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
-            return v, f"{rel} → autoCompactWindow"
-    return None, ""
-
-
-# Запас Claude Code на выжимку: сжатие приходит на окне минус он (/context,
-# «Autocompact buffer»).
-COMPACT_RESERVE = 33_000
-
-
 def pr_observe_compact(c: Ctx) -> V:
-    """Окно автосжатия задано проектом, и журнал успевает до сжатия.
+    """Автосжатие настроено проектом, а не оставлено на умолчание модели.
 
-    Без явного окна Claude Code берёт значение по умолчанию модели или
-    эксперимента: на одной машине сжатие пришло на 150 000 токенов, хотя
-    окно модели — миллион. Когда сожмётся ночная сессия, решает не проект.
-    Журнал должен успеть до сжатия. Сжатие приходит на окне минус запас на
-    выжимку (~33 000), а `journal_watch` напоминает на 75% окна или раньше —
-    по росту на `MUAGBA_JOURNAL_EVERY`. При окне 200 000 это 150 000 против
-    ~167 000: успевает. При окне до ~132 000 75% уже за точкой сжатия, и
-    тогда нужен порог роста ниже неё.
+    В OpenCode окно берётся из модели, а проект решает, сколько оставить
+    свободным до сжатия (`compaction.buffer`) и сколько держать после
+    (`compaction.keep.tokens`). Без этой настройки ночная сессия сжимается
+    там, где решил провайдер, и журнал может не успеть.
     """
-    window, src = compact_window(c)
-    if window is None:
-        return bad("окно автосжатия не задано — его выбирает Claude Code по модели",
-                   ".opencode/settings.json → \"autoCompactWindow\": 200000 (В10.5)")
-    every = 150000
-    for rel in (".opencode/settings.local.json", ".opencode/settings.json"):
-        v = ((c.json(rel) or {}).get("env") or {}).get("MUAGBA_JOURNAL_EVERY")
-        if str(v or "").strip().isdigit():
-            every = int(v)
-            break
-    compact_at = window - COMPACT_RESERVE
-    remind_at = min(every, window * 75 // 100)
-    if c.p("docs/journal").is_dir() and remind_at >= compact_at:
-        return bad(f"сжатие придёт раньше напоминания журнала: окно {window} "
-                   f"сжимает на ~{compact_at}, напоминание на {remind_at} ({src})",
-                   f"увеличить окно или env.MUAGBA_JOURNAL_EVERY < {compact_at}")
-    return ok(f"{window} ({src})")
+    comp = c.settings().get("compaction")
+    if not isinstance(comp, dict):
+        return bad("автосжатие не настроено",
+                   'opencode.jsonc → "compaction": {"auto": true, "buffer": "15%"}')
+    if comp.get("auto") is False:
+        return bad("автосжатие выключено", "opencode.jsonc → compaction.auto: true")
+    keep = (comp.get("keep") or {}).get("tokens")
+    buffer = comp.get("buffer")
+    if not keep and not buffer:
+        return bad("compaction без buffer и keep.tokens",
+                   'opencode.jsonc → "compaction": {"auto": true, "buffer": "15%"}')
+    return ok(f"compaction: buffer={buffer or '-'}, keep={keep or '-'}")
 
 
 def pr_observe_rule(c: Ctx) -> V:
@@ -1849,7 +1863,7 @@ PROBES = [
     Probe("dod.exists", "Э3", "«готово» определено и исполнимо",
           fills=("docs/definition-of-done.md", "пункт «проектные пункты»"), run=pr_dod_exists),
     Probe("const.enforced", "Э3", "обещания «машинно» подтверждены", kind=HUMAN,
-          watch=["docs/constitution.md", ".opencode/settings.json"],
+          watch=["docs/constitution.md", "opencode.jsonc"],
           fills=("подтверждение const.enforced", None), confirm_at="Э7"),
     Probe("const.audit", "Э3", "принципы обоснованы, ограничения измеримы", kind=HUMAN,
           watch=["docs/constitution.md", "docs/definition-of-done.md"]),
@@ -1906,13 +1920,13 @@ PROBES = [
           watch=[".opencode/check.sh"]),
 
     Probe("enforce.permissions", "Э7", "опасное закрыто правами",
-          fills=(".opencode/settings.json", "deny"), run=pr_enforce_permissions),
+          fills=("opencode.jsonc", "permissions.deny"), run=pr_enforce_permissions),
     Probe("enforce.protected", "Э7", "защищённые пути объявлены",
           fills=(".opencode/protected-paths.txt", None), run=pr_enforce_protected),
     Probe("enforce.invariants", "Э7", "критичное переживёт компакцию",
           fills=(".opencode/invariants.md", None), run=pr_enforce_invariants),
     Probe("enforce.attribution", "Э7", "соавторство агента решено явно",
-          fills=(".opencode/settings.json", "attribution"), run=pr_enforce_attribution),
+          run=pr_enforce_attribution),
     Probe("enforce.paths-work", "Э7", "запрет на правку срабатывает", run=pr_enforce_paths_work),
     Probe("enforce.bash-works", "Э7", "запрет на команду срабатывает", run=pr_enforce_bash_works),
     Probe("enforce.gate-works", "Э7", "красная проверка держит ход", run=pr_enforce_gate_works),
@@ -1954,7 +1968,7 @@ PROBES = [
     Probe("observe.journal", "Э10", "журнал сессии переживёт сжатие",
           fills=("docs/journal/", None), run=pr_observe_journal),
     Probe("observe.compact", "Э10", "окно автосжатия задано проектом",
-          fills=(".opencode/settings.json", "autoCompactWindow"), run=pr_observe_compact),
+          fills=("opencode.jsonc", "compaction"), run=pr_observe_compact),
     Probe("observe.rule", "Э10", "обратная связь формализована", run=pr_observe_rule),
     Probe("observe.lessons", "Э10", "есть куда складывать выученное", run=pr_observe_lessons),
     Probe("observe.plugins", "Э10", "набор плагинов пересмотрен", kind=HUMAN,
@@ -2271,7 +2285,8 @@ def render_json(ctx: Ctx, state: State, verdicts: dict, opts: Options) -> str:
 def repo_root() -> Path | None:
     """Корень репозитория базы, если скрипт запущен из него, а не из плагина."""
     for parent in HERE.parents:
-        if (parent / "docs" / "gates.md").exists() and (parent / "plugins").is_dir():
+        if (parent / "docs" / "gates.md").exists() and (parent / "scripts").is_dir() \
+                and (parent / "package.json").exists():
             return parent
     return None
 

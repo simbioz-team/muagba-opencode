@@ -76,9 +76,9 @@
 
 - [x] `opencode.jsonc`-шаблон: базовые права, compaction, worktree
 - [x] `AGENTS.md` + вложенные `AGENTS.md` вместо `paths:`
-- [~] `setup_state.py`, `copy_template.py`, вопросы банка: `copy_template` и вопросы по путям обновлены, пробы этапов ещё клодовские
+- [x] `setup_state.py`, `copy_template.py`, вопросы банка: OpenCode-конфиг, compaction, роли, вложенные `AGENTS.md`
 - [ ] Проверка docsys как внешней зависимости
-- [ ] Э0–Э11 на тестовом проекте
+- [ ] Э0–Э11 на тестовом проекте (нужен docsys-opencode)
 
 ### WP7. Гейт
 

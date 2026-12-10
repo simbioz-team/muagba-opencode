@@ -62,7 +62,7 @@ owner_dir() {
   local d
   d=$(dirname -- "$1" 2>/dev/null) || return 1
   while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
-    if [ "$(basename -- "$d")" = template ] && [ -f "$(dirname -- "$d")/package.json" ] && [ -d "$(dirname -- "$d")/scripts" ]; then
+    if [ "$(basename -- "$d")" = template ] && { [ -f "$(dirname -- "$d")/package.json" ] || [ -d "$(dirname -- "$d")/plugins/muagba-base" ]; }; then
       d=$(dirname -- "$d")
       continue
     fi
