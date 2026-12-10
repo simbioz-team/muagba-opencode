@@ -7,7 +7,7 @@
 | Этап | Сделано | Осталось |
 |---|---|---|
 | Spike | 8 | 1 частично (TUI) |
-| Основной порт | 26 пунктов | 5 частично, 29 не начато |
+| Основной порт | 42 пункта | 7 частично, 14 не начато |
 
 **Закрыты:** WP2 (`.claude/` → `.opencode/`), WP3 (защита и `guards`) — кроме проектной карты прав.
 
@@ -30,9 +30,9 @@
 - [x] Убраны `marketplace.json`, `plugin.json`, `hooks/hooks.json`, `tasks.tsx`, клодовские tests/types
 - [x] `package.json` с `exports` `./server` и `./tui`
 - [x] `src/server.ts`, `src/adapter.ts`, `src/gate.ts`, `src/config.ts`
-- [x] `src/tui.ts` — заглушка `/progress`
-- [~] CI и `run.sh`: путь-тест добавлен; ночной/панельный/`settings.json`-блоки ещё клодовские
-- [~] `README`/`AGENTS.md` до конца переписаны под OpenCode
+- [x] `src/tui.tsx` — панель и `/progress`
+- [x] CI и `run.sh`: все проверки OpenCode зелёные
+- [x] `README`/`AGENTS.md` переписаны под OpenCode
 
 ### WP2. `.claude/` → `.opencode/` — частично
 
@@ -115,9 +115,9 @@
 
 ### WP11. Релиз
 
-- [ ] README и миграционные заметки
-- [ ] `version_check`
-- [ ] CI/e2e
+- [x] README и CHANGELOG
+- [ ] `version_check` под OpenCode
+- [~] CI обновлён; e2e на живом проекте ещё нет
 - [ ] Тег и GitHub Release
 
 ## Вне этого репозитория

@@ -17,6 +17,38 @@
 (`ADR-0009`), конвейер фич как чужой (`ADR-0010`), проба проверяет свойство
 проекта, а не наш файл (`ADR-0011`).
 
+## [0.1.0] — 2026-12-10
+
+Первый выпуск OpenCode-версии. Отдельный репозиторий, клодовская версия
+остаётся в `simbioz-team/muagba-pro`.
+
+### Добавлено
+
+- Плагин `muagba-opencode`: роли, скилы, команды, защита, гейт, журнал.
+- Роли без захардкоженных моделей: `agents.<роль>.model` в `opencode.jsonc`,
+  `muagba_models` / `muagba_roles` / `muagba_check_role`.
+- `muagba_dispatch`: дочерняя сессия в отдельном git worktree.
+- Гейт на `session.execution.succeeded` + `session.prompt`; бюджет 8 блокировок.
+- Журнал на событиях, `SubagentStart/Stop`, напоминание журнала, выжимки
+  сжатия и возврат инвариантов.
+- Ночной лаунчер `opencode-night` на `--standalone`, отказ вместо вопроса и
+  `.opencode/logs/morning.md`.
+- `guards off/on/status` через маркер в git common dir.
+- TUI: панель `/progress` и строка состояния.
+- Шаблон: `opencode.jsonc`, вложенные `AGENTS.md`, права, compaction, worktree.
+
+### Изменено
+
+- Все проектные данные переехали из `.claude/` в `.opencode/`.
+- `CLAUDE.md` больше не нужен: свод — `AGENTS.md`.
+- Правила с `paths:` заменены вложенными `AGENTS.md`.
+
+### Пределы
+
+- `docsys` переносится отдельно; Э2–Э4 требуют его OpenCode-версию.
+- `night-switch off` и `night_report` ещё в работе.
+- `preflight` и `bottlenecks` частично читают клодовские стенограммы.
+
 ## [0.26.3] — 2026-12-09
 
 ### Изменено

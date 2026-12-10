@@ -15,19 +15,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Установка Claude Code
-        run: npm install -g @anthropic-ai/claude-code
-
-      # Сломанный манифест иначе обнаружится только у того, кто ставит плагин.
-      - name: Манифесты плагина и маркетплейса
-        run: |
-          claude plugin validate .
-          for p in plugins/*/; do
-            if [ -f "$p/.claude-plugin/plugin.json" ]; then claude plugin validate "$p"; fi
-          done
-
-      # find, а не глоб: bash-globstar не заходит в скрытые каталоги, а главные
-      # скрипты шаблона лежат под template/.claude/ — их бы молча пропустило.
       - name: Синтаксис bash
         run: |
           find . -path ./.git -prune -o -name '*.sh' -print0 \
@@ -40,17 +27,19 @@ jobs:
             | xargs -0 -r python3 -m py_compile
           echo "python: ок"
 
-      # Файлы случаев лежали в репозитории, но их никто не запускал — то есть
-      # регрессию в хуке ловить было нечем.
-      - name: Проверки хуков
-        run: bash plugins/muagba-base/scripts/tests/run.sh
+      - name: Проверки хуков и плагина
+        run: bash scripts/tests/run.sh
 
-      # Реестр проб в коде и таблицы в docs/gates.md расходятся молча:
-      # проба исчезает, документ уверяет, что она есть.
       - name: Пробы против спецификации
         run: |
-          python3 plugins/muagba-base/scripts/setup_state.py --check-spec
-          python3 plugins/muagba-base/scripts/setup_state.py --check-questions
+          python3 scripts/setup_state.py --check-spec
+          python3 scripts/setup_state.py --check-questions
+
+      - name: sync/ собран из template/
+        run: python3 scripts/template_sync.py --check
+
+      - name: Пути проекта в .opencode
+        run: bash scripts/tests/paths.sh
 
       - name: Валидность JSON
         run: |
