@@ -127,9 +127,8 @@ if [ -d "$TEMPLATE" ]; then
 fi
 
 # --- copy_template: каркас в непустой проект не затирает ---------------------
-# Э0 когда-то копировал обычным cp -a, поверх, и стирал написанный человеком
-# CLAUDE.md молча, без вопроса и без копии — в свежем git init восстановить
-# его было неоткуда.
+# Каркас OpenCode не содержит CLAUDE.md: свод — AGENTS.md. Существующий
+# CLAUDE.md проекта не трогается, как и его .gitignore и журнал агентов.
 if [ -d "$TEMPLATE" ]; then
   DEST=$(mktemp -d)
   mkdir -p "$DEST/.opencode/logs"
@@ -141,8 +140,6 @@ if [ -d "$TEMPLATE" ]; then
   [ "$CODE" -eq 0 ] || fail "copy_template --dry-run: код $CODE" "$OUT"
   [ "$(find "$DEST" -type f | wc -l)" -eq 3 ] \
     || fail "copy_template --dry-run скопировал файлы" "$OUT"
-  printf '%s' "$OUT" | grep -q '^  CLAUDE.md$' \
-    || fail "copy_template: совпадение по CLAUDE.md не названо" "$OUT"
 
   OUT=$(cd "$DEST" && python3 "$SCRIPTS/copy_template.py" 2>&1)
   grep -q 'Мой свод правил' "$DEST/CLAUDE.md" \
@@ -151,26 +148,24 @@ if [ -d "$TEMPLATE" ]; then
     || fail "copy_template затёр .gitignore проекта" "$OUT"
   [ -s "$DEST/.opencode/logs/agents.jsonl" ] \
     || fail "copy_template затёр журнал агентов" "$OUT"
-  [ -f "$DEST/.opencode/settings.json" ] \
+  [ -f "$DEST/opencode.jsonc" ] \
+    || fail "copy_template не положил opencode.jsonc" "$OUT"
+  [ -f "$DEST/AGENTS.md" ] && [ -f "$DEST/.opencode/check.sh" ] \
     || fail "copy_template не слил каталог .opencode/" "$OUT"
 
-  # Разбор совпадения освобождает имя: каркасный файл обязан встать вторым
-  # проходом, сам он туда не попадёт.
-  mv "$DEST/CLAUDE.md" "$DEST/AGENTS.md"
+  # Повторный проход не перезаписывает свой AGENTS.md.
+  printf '# Мой AGENTS\n' > "$DEST/AGENTS.md"
   OUT=$(cd "$DEST" && python3 "$SCRIPTS/copy_template.py" 2>&1)
-  grep -q '@AGENTS.md' "$DEST/CLAUDE.md" 2>/dev/null \
-    || fail "copy_template: второй проход не занял освободившееся имя" "$OUT"
+  grep -q 'Мой AGENTS' "$DEST/AGENTS.md" \
+    || fail "copy_template перезаписал AGENTS.md проекта" "$OUT"
 
-  # AGENTS.md — ссылка на CLAUDE.md (nastavnik): совпадение обязано быть
-  # названо ссылкой, иначе перенос CLAUDE.md → AGENTS.md её ломает.
+  # AGENTS.md — ссылка на CLAUDE.md: совпадение обязано быть названо ссылкой.
   LINKED=$(mktemp -d)
   printf '# Мой свод правил\n' > "$LINKED/CLAUDE.md"
   ln -s CLAUDE.md "$LINKED/AGENTS.md"
   OUT=$(cd "$LINKED" && python3 "$SCRIPTS/copy_template.py" --dry-run 2>&1)
   printf '%s' "$OUT" | grep -q '^  AGENTS.md  (ссылка → CLAUDE.md)$' \
     || fail "copy_template: AGENTS.md-ссылка не названа ссылкой" "$OUT"
-  printf '%s' "$OUT" | grep -q '^  CLAUDE.md$' \
-    || fail "copy_template: обычный файл помечен ссылкой" "$OUT"
   rm -rf "$LINKED"
   rm -rf "$DEST"
 fi

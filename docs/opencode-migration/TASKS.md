@@ -74,9 +74,9 @@
 
 ### WP6. Каркас и setup
 
-- [~] `opencode.jsonc`-шаблон: базовые права, compaction, worktree есть
-- [ ] `AGENTS.md` + вложенные `AGENTS.md` вместо `paths:`
-- [ ] `setup_state.py`, `copy_template.py`, вопросы банка
+- [x] `opencode.jsonc`-шаблон: базовые права, compaction, worktree
+- [x] `AGENTS.md` + вложенные `AGENTS.md` вместо `paths:`
+- [~] `setup_state.py`, `copy_template.py`, вопросы банка: `copy_template` и вопросы по путям обновлены, пробы этапов ещё клодовские
 - [ ] Проверка docsys как внешней зависимости
 - [ ] Э0–Э11 на тестовом проекте
 
