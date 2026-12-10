@@ -1,6 +1,6 @@
 {
   "name": "muagba-opencode",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "MUAGBA base for OpenCode: guardrails, roles, setup and observability",
   "type": "module",
   "license": "MIT",
