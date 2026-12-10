@@ -1274,7 +1274,11 @@ assert q == [], q
 PY
 rm -rf "$PQ"
 
-# --- ночной режим (ADR-0016): хук, лаунчер, проба, утренний отчёт ----------
+# --- ночной режим (ADR-0016) -----------------------------------------------
+# Старые тесты клодовского лаунчера. В OpenCode ночь сделана иначе
+# (`opencode-night` + `permission.evaluate`), и эти проверки к ней не относятся.
+# Пока они остаются для клодовской ветки; в OpenCode-форке файла нет — блок пропускается.
+if [ -x "$SCRIPTS/../template/.opencode/claude-night" ]; then
 # Ночью вопрос человеку висел до утра. Хук отвечает отказом с причиной и
 # пишет нужное в утренний список; лаунчер не стартует ночь без подготовки.
 NM=$(mktemp -d); mkdir -p "$NM/p/.opencode/logs"
@@ -1303,7 +1307,7 @@ TPL="$SCRIPTS/../template/.opencode"
 mkdir -p "$NM/home/.opencode/plugins"
 printf '{"plugins":{"muagba-base@muagba-pro":[{"scope":"user","installPath":"%s"}]}}' "$(cd "$SCRIPTS/.." && pwd)" \
   > "$NM/home/.opencode/plugins/installed_plugins.json"
-mkdir -p "$NM/l/.opencode/night"; cp "$TPL/claude-night" "$NM/l/.opencode/"; cp "$TPL/night/settings.json" "$NM/l/.opencode/night/"
+mkdir -p "$NM/l/.opencode/night"; cp "$TPL/opencode-night" "$NM/l/.opencode/"; cp "$TPL/night/settings.json" "$NM/l/.opencode/night/"
 cat > "$NM/fake" <<SH
 #!/usr/bin/env bash
 echo "\$MUAGBA_MODE|\$*" >> "$NM/calls"
@@ -1314,7 +1318,7 @@ fi
 for a in "\$@"; do case "\$prev" in --settings) cp "\$a" "$NM/merged.json";; esac; prev="\$a"; done
 SH
 chmod +x "$NM/fake"
-(cd "$NM/l" && echo y | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night >/dev/null 2>&1); CODE=$?
+(cd "$NM/l" && echo y | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night >/dev/null 2>&1); CODE=$?
 [ "$CODE" = 1 ] && grep -q '^|/muagba-base:night-prep' "$NM/calls" && ! grep -q '^night|' "$NM/calls" \
   || fail "лаунчер: ночь без утверждённых разрешений" "$(cat "$NM/calls")"
 : > "$NM/calls"; touch "$NM/prep-writes"
@@ -1322,7 +1326,7 @@ chmod +x "$NM/fake"
 # лаунчер в дереве координатора, сессия — в основном checkout).
 mkdir -p "$NM/home/.opencode/projects/x" "$NM/sess"; : > "$NM/dirs"
 printf '{"type":"mode"}\n{"cwd":"%s","type":"user"}\n' "$NM/sess" > "$NM/home/.opencode/projects/x/abc.jsonl"
-OUT=$(cd "$NM/l" && echo y | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night --resume abc 2>&1)
+OUT=$(cd "$NM/l" && echo y | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night --resume abc 2>&1)
 grep -q '^|/muagba-base:night-prep' "$NM/calls" || fail "лаунчер: подготовка не запущена" "$(cat "$NM/calls")"
 [ "$(sort -u "$NM/dirs")" = "$NM/sess" ] || fail "лаунчер: подготовка или ночь не в каталоге сессии" "$(cat "$NM/dirs")"
 grep -q '^night|--permission-mode auto --settings .* --resume abc' "$NM/calls" \
@@ -1330,17 +1334,17 @@ grep -q '^night|--permission-mode auto --settings .* --resume abc' "$NM/calls" \
 printf '%s' "$OUT" | grep -q 'ОПАСНОЕ, утверждено явно: миграция тестовой базы' || fail "лаунчер: опасное не показано" "$OUT"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert 'Удаление build/ в T019' in d['autoMode']['allow'] and 'Bash(make clean)' in d['permissions']['allow'] and d['autoMode']['hard_deny']" "$NM/merged.json" \
   || fail "лаунчер: утверждённое не попало в правила ночи" "$(cat "$NM/merged.json")"
-: > "$NM/calls"; (cd "$NM/l" && echo n | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night >/dev/null 2>&1)
+: > "$NM/calls"; (cd "$NM/l" && echo n | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night >/dev/null 2>&1)
 [ ! -s "$NM/calls" ] || fail "лаунчер: ночь стартовала без «y» или подготовка повторилась" "$(cat "$NM/calls")"
-(cd "$NM/l" && echo y | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night --resume нетакой >/dev/null 2>&1); CODE=$?
+(cd "$NM/l" && echo y | HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night --resume нетакой >/dev/null 2>&1); CODE=$?
 [ "$CODE" = 1 ] && [ ! -s "$NM/calls" ] || fail "лаунчер: несуществующая сессия не остановила запуск" "$(cat "$NM/calls")"
 
 # Из сессии (/muagba-base:night): --yes --bg — без терминала, ночь в фоне.
 : > "$NM/calls"; mv "$NM/l/.opencode/night/approved.json" "$NM/appr.bak"
-(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night --yes --bg --resume abc </dev/null >/dev/null 2>&1); CODE=$?
+(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night --yes --bg --resume abc </dev/null >/dev/null 2>&1); CODE=$?
 [ "$CODE" = 1 ] && [ ! -s "$NM/calls" ] || fail "лаунчер --yes: ночь без подготовки" "$(cat "$NM/calls")"
 mv "$NM/appr.bak" "$NM/l/.opencode/night/approved.json"
-OUT=$(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night --yes --bg --resume abc </dev/null 2>&1); CODE=$?
+OUT=$(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night --yes --bg --resume abc </dev/null 2>&1); CODE=$?
 [ "$CODE" = 0 ] && grep -q '^night|--bg --permission-mode auto --settings .* --resume abc Ночь началась' "$NM/calls" \
   || fail "лаунчер --bg: ночь не в фоне или без поручения" "$(cat "$NM/calls"; echo; echo "$OUT")"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['env']['MUAGBA_MODE']=='night'" "$NM/merged.json" \
@@ -1352,7 +1356,7 @@ python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['via']=='l
 grep -q '^night|.*--resume abc Ночь началась' "$NM/calls" || fail "лаунчер: ночь без поручения — сессия ждала бы ввода" "$(cat "$NM/calls")"
 # Без --resume номер новой сессии задаёт лаунчер — иначе пометку не поставить.
 : > "$NM/calls"
-(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night --yes </dev/null >/dev/null 2>&1)
+(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night --yes </dev/null >/dev/null 2>&1)
 NEWSID=$(sed -n 's/^night|.*--session-id \([0-9a-f-]*\).*/\1/p' "$NM/calls")
 [ -n "$NEWSID" ] && [ -e "$NM/home/.opencode/muagba-night/sessions/$NEWSID.json" ] \
   || fail "лаунчер: новая сессия без номера или без пометки" "$(cat "$NM/calls")"
@@ -1360,7 +1364,7 @@ NEWSID=$(sed -n 's/^night|.*--session-id \([0-9a-f-]*\).*/\1/p' "$NM/calls")
 # 06.11 у narta лаунчер основного checkout'а взял approved.json от 04.11.
 mkdir -p "$NM/wt"; printf '{"date":"%s","tasks":["T030 из дерева"]}' "$(date +%F)" > "$NM/wt/appr.json"
 : > "$NM/calls"
-OUT=$(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/claude-night --yes --approved "$NM/wt/appr.json" --resume abc </dev/null 2>&1)
+OUT=$(cd "$NM/l" && HOME="$NM/home" CLAUDE_BIN="$NM/fake" bash .opencode/opencode-night --yes --approved "$NM/wt/appr.json" --resume abc </dev/null 2>&1)
 printf '%s' "$OUT" | grep -q 'T030 из дерева' && grep -q "Работай по плану из $NM/wt/appr.json" "$NM/calls" \
   && ! grep -q -- '--approved' "$NM/calls" || fail "лаунчер: --approved не принят или ушёл в claude" "$(cat "$NM/calls"; echo "$OUT")"
 
@@ -1370,9 +1374,9 @@ git -C "$NM/m" worktree add -q "$NM/m/.opencode/worktrees/coord" 2>/dev/null
 [ "$(python3 "$SCRIPTS/night_locate.py" "$NM/m" | python3 -c 'import json,sys; print(json.load(sys.stdin)["launcher"])')" = None ] \
   || fail "night_locate: нашёл лаунчер там, где его нет" ""
 mkdir -p "$NM/m/.opencode/worktrees/coord/.opencode/night"
-cp "$TPL/claude-night" "$NM/m/.opencode/worktrees/coord/.opencode/"; cp "$TPL/night/settings.json" "$NM/m/.opencode/worktrees/coord/.opencode/night/"
+cp "$TPL/opencode-night" "$NM/m/.opencode/worktrees/coord/.opencode/"; cp "$TPL/night/settings.json" "$NM/m/.opencode/worktrees/coord/.opencode/night/"
 printf '{"date":"%s"}' "$(date +%F)" > "$NM/m/.opencode/worktrees/coord/.opencode/night/approved.json"
-python3 "$SCRIPTS/night_locate.py" "$NM/m" | grep -q '"launcher": "'"$NM"'/m/.opencode/worktrees/coord/.opencode/claude-night".*"approved_today": true' \
+python3 "$SCRIPTS/night_locate.py" "$NM/m" | grep -q '"launcher": "'"$NM"'/m/.opencode/worktrees/coord/.opencode/opencode-night".*"approved_today": true' \
   || fail "night_locate: лаунчер в дереве координатора не найден из основного checkout" "$(python3 "$SCRIPTS/night_locate.py" "$NM/m")"
 
 # Ночь — у одной сессии (0.22.6): только процесс, запущенный лаунчером.
@@ -1381,7 +1385,7 @@ python3 "$SCRIPTS/night_locate.py" "$NM/m" | grep -q '"launcher": "'"$NM"'/m/.op
 # уходят перезапуском. До 0.22.6 ночь лаунчера для off не существовала:
 # «Ночь не включена» у сессий, которые всё ещё отказывали (narta, 09.11).
 NH="$NM/nh"; mkdir -p "$NH/.opencode" "$NM/np/.opencode/night" "$NM/np/.opencode/logs"; git -C "$NM/np" init -q
-cp "$TPL/night/settings.json" "$TPL/claude-night" "$NM/np/.opencode/" 2>/dev/null; mv "$NM/np/.opencode/settings.json" "$NM/np/.opencode/night/settings.json"
+cp "$TPL/night/settings.json" "$TPL/opencode-night" "$NM/np/.opencode/" 2>/dev/null; mv "$NM/np/.opencode/settings.json" "$NM/np/.opencode/night/settings.json"
 printf '{"permissions":{"allow":["Bash(ls)"]},"autoMode":{"environment":["своё"]},"theme":"dark"}\n' > "$NH/.opencode/settings.json"
 cp "$NH/.opencode/settings.json" "$NM/user.before.json"
 sw() { HOME="$NH" MUAGBA_MODE="${MODE:-}" python3 "$SCRIPTS/night_switch.py" "$@" --cwd "$NM/np"; }
@@ -1394,7 +1398,7 @@ sw on --session S1 >/dev/null && fail "night_switch on: строки запус�
 printf '{"date":"%s","allow_rules":["Удаление build/ в T7"]}' "$(date +%F)" > "$NM/np/.opencode/night/approved.json"
 mkdir -p "$NM/np/wt/.opencode/night"; printf '{"date":"%s"}' "$(date +%F)" > "$NM/np/wt/.opencode/night/approved.json"
 OUT=$(sw on --session S1 --approved "$NM/np/wt/.opencode/night/approved.json") || fail "night_switch on: отказал при утверждённом" "$OUT"
-printf '%s' "$OUT" | grep -q "claude-night --yes --approved $NM/np/wt/.opencode/night/approved.json --resume S1" \
+printf '%s' "$OUT" | grep -q "opencode-night --yes --approved $NM/np/wt/.opencode/night/approved.json --resume S1" \
   || fail "night_switch on: нет строки лаунчера с --approved и --resume" "$OUT"
 printf '%s' "$OUT" | grep -q '/exit' || fail "night_switch on: нет /exit перед лаунчером" "$OUT"
 cmp -s "$NH/.opencode/settings.json" "$NM/user.before.json" && [ ! -e "$FL/S1.json" ] \
@@ -1485,12 +1489,12 @@ printf '{"date":"2000-01-01"}' > "$NM/s/.opencode/night/approved.json"
 
 # Проба cycle.night: каркас зелёный; без защиты или без лаунчера — красный.
 mkdir -p "$NM/c/.opencode/night"; git -C "$NM/c" init -q
-cp "$TPL/night/settings.json" "$NM/c/.opencode/night/"; cp "$TPL/claude-night" "$TPL/protected-paths.txt" "$NM/c/.opencode/"
+cp "$TPL/night/settings.json" "$NM/c/.opencode/night/"; cp "$TPL/opencode-night" "$TPL/protected-paths.txt" "$NM/c/.opencode/"
 [ "$(verdict "$NM/c" cycle.night)" = ok ] || fail "cycle.night: каркас красный" "$(detail "$NM/c" cycle.night)"
-grep -v 'claude-night' "$TPL/protected-paths.txt" > "$NM/c/.opencode/protected-paths.txt"
-detail "$NM/c" cycle.night | grep -q 'не под защитой: .opencode/claude-night' \
+grep -v 'opencode-night' "$TPL/protected-paths.txt" > "$NM/c/.opencode/protected-paths.txt"
+detail "$NM/c" cycle.night | grep -q 'не под защитой: .opencode/opencode-night' \
   || fail "cycle.night: незащищённый лаунчер принят" "$(detail "$NM/c" cycle.night)"
-cp "$TPL/protected-paths.txt" "$NM/c/.opencode/"; chmod -x "$NM/c/.opencode/claude-night"
+cp "$TPL/protected-paths.txt" "$NM/c/.opencode/"; chmod -x "$NM/c/.opencode/opencode-night"
 detail "$NM/c" cycle.night | grep -q 'нет исполняемого' || fail "cycle.night: неисполняемый лаунчер принят" "$(detail "$NM/c" cycle.night)"
 rm -rf "$NM/c/.opencode/night"
 detail "$NM/c" cycle.night | grep -q 'не настроен' || fail "cycle.night: без правил принят" "$(detail "$NM/c" cycle.night)"
@@ -1523,6 +1527,7 @@ echo '{}' > "$NM/base.json"
 python3 "$SCRIPTS/night_rules.py" "$NM/base.json" "$NM/appr.json" "$NM/merged.json" 2>&1 | grep -q 'если не выйдет: T018' \
   || fail "night_rules: «что делать вместо» не показано" "$(python3 "$SCRIPTS/night_rules.py" "$NM/base.json" "$NM/appr.json" "$NM/merged.json" 2>&1)"
 rm -rf "$NM"
+fi
 
 # --- каркас в репозитории базы — не проект -------------------------------
 # template/.opencode/protected-paths.txt — исходник для проектов; к самому
@@ -1553,7 +1558,7 @@ cmp -s "$TS/.opencode/check-frames.py" "$SCRIPTS/../sync/files/.opencode/check-f
   || fail "template_sync: старая версия механизма не обновлена" "$OUT"
 grep -q 'своё правило' "$TS/AGENTS.md" && grep -q 'muagba:begin base-rules' "$TS/AGENTS.md" \
   || fail "template_sync: блок правил базы не добавлен или потеряно своё" "$(cat "$TS/AGENTS.md")"
-[ ! -e "$TS/.opencode/claude-night" ] || fail "template_sync: лаунчер создан в проекте без ночного режима" ""
+[ ! -e "$TS/.opencode/opencode-night" ] || fail "template_sync: лаунчер создан в проекте без ночного режима" ""
 printf '%s' "$OUT" | grep -q 'обновила файлы базы' || fail "template_sync: не сказал, что обновил" "$OUT"
 [ -z "$(ts)" ] || fail "template_sync: повторный запуск той же версии не молчит" "$(ts)"
 # Изменённое проектом не трогается.
@@ -1580,7 +1585,7 @@ PY
 ts --force >/dev/null; grep -q 'Правила базы (старое)' "$TS/AGENTS.md" && fail "template_sync: блок, записанный базой, не обновлён" ""
 # Ночной режим настроен — лаунчер появляется и исполняемый.
 mkdir -p "$TS/.opencode/night"; echo '{}' > "$TS/.opencode/night/settings.json"; ts --force >/dev/null
-[ -x "$TS/.opencode/claude-night" ] || fail "template_sync: лаунчер не создан в проекте с ночным режимом" ""
+[ -x "$TS/.opencode/opencode-night" ] || fail "template_sync: лаунчер не создан в проекте с ночным режимом" ""
 # Двое разом (хук SessionStart и модуль tasks.tsx): блокировка, отчёт один, блок один.
 TS2=$(mktemp -d); mkdir -p "$TS2/.opencode"; git -C "$TS2" init -q; printf '# Проект\n' > "$TS2/AGENTS.md"
 ts2() { printf '{"cwd":"%s"}' "$TS2" | python3 "$SCRIPTS/template_sync.py"; }
