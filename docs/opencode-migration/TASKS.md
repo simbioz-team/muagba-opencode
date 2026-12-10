@@ -108,9 +108,9 @@
 
 ### WP10. TUI
 
-- [~] Заглушка `/progress` и `src/tui.ts`
-- [ ] Панель `session.panel`
-- [ ] Строка состояния `prompt.footer.status`
+- [x] `/progress` и `src/tui.tsx`
+- [~] Панель `session.panel`: счёт, исполнители, «свернуть»
+- [~] Строка состояния `prompt.footer.status`
 - [ ] Проверка в интерактивном TUI
 
 ### WP11. Релиз

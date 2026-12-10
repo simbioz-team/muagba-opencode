@@ -2502,17 +2502,13 @@ OUT=$(printf '{"session_id":"s9","cwd":"%s"}' "$TN" | python3 "$SCRIPTS/task_sta
 [ "$OUT" = '{"server": "", "keys": []}' ] || fail "task_status --narta-keys: без стенограммы — пусто" "$OUT"
 rm -rf "$TN"
 
-# --- мод панели задач (hooks/tasks.tsx): его прогоняет сам Claude Code ---------
-# Зависимость базы — bash, git, python3; claude есть не везде. Нет — пропуск,
-# а не зелёный: так и пишем.
-if command -v claude >/dev/null 2>&1; then
-  claude plugin validate "$(dirname "$SCRIPTS")" >/dev/null 2>&1 \
-    || fail "мод панели задач: claude plugin validate" "$(claude plugin validate "$(dirname "$SCRIPTS")" 2>&1 | grep -A2 '✘' | head -5)"
-  claude plugin test "$(dirname "$SCRIPTS")" >/dev/null 2>&1 \
-    || fail "мод панели задач: claude plugin test" "$(claude plugin test "$(dirname "$SCRIPTS")" 2>&1 | grep -A3 '(fail)' | head -8)"
-else
-  echo "пропуск: мод панели задач не проверен — нет claude"
-fi
+# --- панель задач: TUI-часть OpenCode ---------------------------------------
+# Runtime проверяется в интерактивном TUI; здесь — что файл и экспорт на месте.
+[ -f "$SCRIPTS/../src/tui.tsx" ] || fail "панель задач: нет src/tui.tsx" ""
+grep -q 'session.panel' "$SCRIPTS/../src/tui.tsx" \
+  || fail "панель задач: нет слота session.panel" ""
+grep -q '"./tui"' "$SCRIPTS/../package.json" \
+  || fail "панель задач: package.json не экспортирует ./tui" ""
 
 # --- entry.size: блоки базы не в счёт, свой текст — в счёт -------------------
 ES=$(mktemp -d); git -C "$ES" init -q
