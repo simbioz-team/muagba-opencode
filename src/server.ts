@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -395,6 +396,8 @@ export default Plugin.define({
             agent: { type: "string" },
             prompt: { type: "string" },
             worktree: { type: "boolean" },
+            branch: { type: "string" },
+            wait: { type: "boolean" },
           },
           required: ["agent", "prompt"],
           additionalProperties: false,
@@ -403,10 +406,24 @@ export default Plugin.define({
           const useWorktree = input.worktree !== false
           let directory: string | undefined
           let worktreeName: string | undefined
+          let branch: string | undefined = input.branch
           if (useWorktree) {
             worktreeName = `muagba-${input.agent}-${Date.now()}`
             const wt = await ctx.worktree.create({ projectID, name: worktreeName })
             directory = wt.directory
+            // OpenCode создаёт worktree в detached HEAD. Без именованной ветки
+            // коммит исполнителя некуда вливать.
+            if (branch) {
+              try {
+                execFileSync("git", ["-C", directory, "switch", "-c", branch], { stdio: "ignore" })
+              } catch {
+                try {
+                  execFileSync("git", ["-C", directory, "switch", branch], { stdio: "ignore" })
+                } catch {
+                  branch = undefined
+                }
+              }
+            }
           }
           const child = await ctx.session.create({
             parentID: context.sessionID,
@@ -417,11 +434,20 @@ export default Plugin.define({
             await ctx.session.move({ sessionID: child.id, directory })
           }
           await ctx.session.prompt({ sessionID: child.id, text: input.prompt })
+          if (input.wait) {
+            try {
+              await (ctx.session as any).wait({ sessionID: child.id })
+            } catch {
+              // wait is experimental; the parent still receives the report.
+            }
+          }
           return {
             content: JSON.stringify({
               sessionID: child.id,
               agent: input.agent,
               worktree: directory ?? null,
+              branch: branch ?? null,
+              waited: Boolean(input.wait),
             }),
           }
         },
