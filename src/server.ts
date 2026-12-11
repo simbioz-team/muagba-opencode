@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied } from "./night"
+import { evaluateBranchPolicy } from "./policy"
 import {
   greenKeys,
   looksLikeQuestion,
@@ -167,42 +168,19 @@ export default Plugin.define({
       // Проектная политика веток — образец `.opencode/hooks/branch_policy.py`.
       // Файла нет — нет и правила: схему веток проект выбирает сам.
       if (event.action === "shell" && String(event.effect) !== "deny") {
-        const policy = join(agentDir(root), "hooks", "branch_policy.py")
-        if (existsSync(policy)) {
-          const rank: Record<string, number> = { allow: 0, ask: 1, deny: 2 }
-          let best: { decision: string; reason: string } | null = null
-          for (const resource of (event.resources ?? []).map(String)) {
-            const result = await runScript(policy, {
-              cwd: root,
-              input: JSON.stringify({
-                hook_event_name: "PreToolUse",
-                tool_name: "Bash",
-                tool_input: { command: resource },
-                cwd: root,
-              }),
-              env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
-              timeoutMs: 15_000,
-            })
-            if (result.code !== 0) continue
-            try {
-              const out = JSON.parse(result.stdout || "{}")
-              const decision = String(out?.hookSpecificOutput?.permissionDecision ?? "")
-              const reason = String(out?.hookSpecificOutput?.permissionDecisionReason ?? "")
-              if (!(decision in rank)) continue
-              if (!best || rank[decision] > rank[best.decision]) best = { decision, reason }
-            } catch {
-              // Битый вывод образца не должен ломать ход.
-            }
-          }
-          if (best) {
-            event.effect = best.decision
-            if (best.reason) event.message = `muagba branch_policy: ${best.reason}`
-            logEvent("branch_policy", {
-              action: event.action,
-              resources: event.resources,
-              effect: best.decision,
-            })
-          }
+        const policy = await evaluateBranchPolicy(
+          join(agentDir(root), "hooks", "branch_policy.py"),
+          (event.resources ?? []).map(String),
+          { cwd: root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot } },
+        )
+        if (policy) {
+          event.effect = policy.decision
+          if (policy.reason) event.message = `muagba branch_policy: ${policy.reason}`
+          logEvent("branch_policy", {
+            action: event.action,
+            resources: event.resources,
+            effect: policy.decision,
+          })
         }
       }
 

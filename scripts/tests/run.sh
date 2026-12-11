@@ -2723,6 +2723,7 @@ rm -rf "$HG"
 # от switch/launcher: правило base.json и проекта должно срабатывать на
 # shell-команду, а read — не трогать.
 OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
+OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
 
 # --- shell_split: класс команды без текста (журнал ожиданий) ----------------
 # Плагин зовёт этот CLI на permission.asked, чтобы preflight считал простой

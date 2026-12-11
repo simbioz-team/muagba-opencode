@@ -28,7 +28,8 @@
   `.opencode/night/settings.json` применяются к shell-действиям, ночью deny
   сильнее ask.
 - Проектная политика веток: плагин зовёт `.opencode/hooks/branch_policy.py`,
-  если проект его положил. Образец по-прежнему выключен.
+  если проект его положил. Образец по-прежнему выключен; вызов вынесен в
+  `src/policy.ts` и проверяется на образце.
 - `plugin-root` и `night-switch` в каркасе; `land` находит OpenCode-плагин,
   `preflight` читает права OpenCode.
 - `permission.asked` пишет ожидание в журнал как `log-wait.sh`: `tool`,
