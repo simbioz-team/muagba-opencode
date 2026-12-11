@@ -57,3 +57,20 @@ jobs:
               print("\n".join(bad)); sys.exit(1)
           print("JSON: ок")
           PY
+
+  # main — выпущенное состояние: HEAD обязан стоять ровно на теге v<version>
+  # из package.json. Проекты ставят базу по `#main`, поэтому коммит без тега
+  # доезжает до них как невыпущенный код. Отдельный job, а не шаг check:
+  # HEAD pull_request тега не несёт, и проверка там ложная.
+  release-guard:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      # Полная история вместе с тегами: в неглубоком клоне «тега нет» был бы
+      # ложным красным.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: main стоит на теге версии
+        run: python3 scripts/release_check.py

@@ -2918,6 +2918,57 @@ OUT=$(printf 'git push origin main && gh pr create --title x' | python3 "$SCRIPT
 OUT=$(printf 'rm SECRETTEXT' | python3 "$SCRIPTS/shell_split.py")
 [ "$OUT" = "rm" ] || fail "shell_split: аргумент попал в класс" "$OUT"
 
+# --- release_check: main — выпущенное состояние ------------------------------
+# Плагин ставят по `#main`, поэтому main обязан стоять ровно на теге версии:
+# иначе проект получает невыпущенный код. Проверяем и зелёный случай, и
+# каждую причину отказа текстом — код 1 без причины сторожем не считается.
+RC=$(mktemp -d)
+git -C "$RC" init -q
+git -C "$RC" config user.email t@t
+git -C "$RC" config user.name t
+printf '{"name":"x","version":"0.1.0"}\n' > "$RC/package.json"
+git -C "$RC" add package.json
+git -C "$RC" commit -qm init
+git -C "$RC" tag v0.1.0
+rel() { OUT=$(python3 "$SCRIPTS/release_check.py" --root "$RC" 2>&1); CODE=$?; }
+
+rel
+[ "$CODE" -eq 0 ] || fail "release_check: HEAD на теге должен быть зелёным" "$OUT"
+
+# Аннотированный тег — объект тега, а не коммит: снимается через ^{commit}.
+git -C "$RC" tag -d v0.1.0 >/dev/null
+git -C "$RC" tag -a v0.1.0 -m 0.1.0
+rel
+[ "$CODE" -eq 0 ] || fail "release_check: аннотированный тег не признан тегом" "$OUT"
+
+# Коммит после тега — ровно тот случай, ради которого сторож и заведён.
+printf 'x\n' > "$RC/later.txt"
+git -C "$RC" add later.txt
+git -C "$RC" commit -qm later
+rel
+[ "$CODE" -eq 1 ] && printf '%s' "$OUT" | grep -q 'не на теге v0.1.0' \
+  || fail "release_check: коммит после тега не назван" "$OUT"
+
+# Версия без тега: выпуск не закончен.
+printf '{"name":"x","version":"0.2.0"}\n' > "$RC/package.json"
+git -C "$RC" commit -qam bump
+rel
+[ "$CODE" -eq 1 ] && printf '%s' "$OUT" | grep -q 'тега v0.2.0 нет' \
+  || fail "release_check: версия без тега не названа" "$OUT"
+
+# Тег другой версии — не тот выпуск.
+git -C "$RC" tag v9.9.9
+rel
+[ "$CODE" -eq 1 ] && printf '%s' "$OUT" | grep -q 'тега v0.2.0 нет' \
+  || fail "release_check: тег чужой версии принят за выпуск" "$OUT"
+
+# package.json без version — красный с причиной, а не с трассировкой.
+printf '{"name":"x"}\n' > "$RC/package.json"
+rel
+[ "$CODE" -eq 1 ] && printf '%s' "$OUT" | grep -q 'нет строки version' \
+  || fail "release_check: package.json без version не назван" "$OUT"
+rm -rf "$RC"
+
 # --- setup_state: согласованность базы с самой собой ------------------------
 python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \
   || fail "setup_state --check-spec" "реестр проб разошёлся с docs/gates.md"
