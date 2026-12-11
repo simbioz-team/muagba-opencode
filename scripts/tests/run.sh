@@ -5,6 +5,9 @@ set -uo pipefail
 # Тесты — песочница: не наследуем корень живой сессии из OpenCode-плагина,
 # иначе журналы пишутся в настоящий проект, а в песочнице их нет.
 unset MUAGBA_PROJECT_DIR
+# Корень плагина из живой сессии: plugin-root отвечает им первым, и проба
+# «пустой проект ничего не нашёл» видела бы сессию, а не песочницу.
+unset MUAGBA_PLUGIN_ROOT
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(dirname "$HERE")"
 FAILED=0
@@ -2976,6 +2979,47 @@ python3 "$SCRIPTS/setup_state.py" --check-questions >/dev/null 2>&1 \
   || fail "setup_state --check-questions" "есть машинная проба без вопроса в банке"
 
 [ -z "$(ls -A "$SANDBOX")" ] || fail "прогон насорил в песочницу проекта сессии" "$(ls -A "$SANDBOX")"
+# --- check-run: продолжение проверки с упавшего шага ------------------------
+CR=$(mktemp -d)
+cp "$(dirname "$SCRIPTS")/template/.opencode/check-run.sh" "$CR/check-run.sh"
+msg=$(
+  cd "$CR" || exit 1
+  git init -q .
+  git config user.email t@t
+  git config user.name t
+  cat > check.sh <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+. ./check-run.sh
+run true
+run sh -c 'if [ -f once ]; then rm once; exit 1; fi'
+run true
+SH
+  chmod +x check.sh
+  git add -A && git commit -qm init
+
+  touch once
+  ./check.sh >/dev/null 2>&1
+  [ $? -eq 1 ] || { echo "падение шага не вернуло 1"; exit 1; }
+  [ "$(sed -n 's/^status=//p' "$(git rev-parse --absolute-git-dir)/muagba-check-state")" = failed ] \
+    || { echo "состояние не failed"; exit 1; }
+
+  out=$(MUAGBA_CHECK_RESUME=1 ./check.sh 2>&1)
+  [ $? -eq 0 ] || { echo "продолжение не позеленело: $out"; exit 1; }
+  printf '%s' "$out" | grep -q 'пропущено' || { echo "зелёный шаг не пропущен"; exit 1; }
+
+  out=$(MUAGBA_CHECK_RESUME=1 ./check.sh 2>&1)
+  printf '%s' "$out" | grep -q 'пропущено' && { echo "пропуск после зелёного прогона"; exit 1; }
+
+  touch once
+  ./check.sh >/dev/null 2>&1
+  echo '# меняет дерево' >> check.sh
+  out=$(MUAGBA_CHECK_RESUME=1 ./check.sh 2>&1)
+  printf '%s' "$out" | grep -q 'пропущено' && { echo "пропуск при изменённом дереве"; exit 1; }
+  exit 0
+) || fail "check-run: продолжение с упавшего шага" "$msg"
+rm -rf "$CR"
+
 rm -rf "$SANDBOX"
 [ "$FAILED" -eq 0 ] && echo "хуки и пробы: ок"
 exit "$FAILED"
