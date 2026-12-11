@@ -1277,6 +1277,42 @@ assert q == [], q
 PY
 rm -rf "$PQ"
 
+# --- pipeline_queues: сессии OpenCode из SQLite -----------------------------
+# У OpenCode нет стенограмм в файлах: работа ролей и ожидание родителя
+# считаются по session_v2/session_message/session_part.
+OC=$(mktemp -d); mkdir -p "$OC/project"
+python3 - "$OC/db" "$OC/project" <<'PY'
+import json, sqlite3, sys
+db, root = sys.argv[1], sys.argv[2]
+c = sqlite3.connect(db)
+c.executescript("""
+create table project(id text, worktree text);
+create table session_v2(id text, project_id text, parent_id text, title text);
+create table session_message(id text, session_id text, type text, time_created integer, data text);
+create table session_part(message_id text, session_id text, type text, data text);
+""")
+t0 = 1_700_000_000_000
+c.execute("insert into project values ('p', ?)", (root,))
+c.execute("insert into session_v2 values ('main','p',null,'coordinator')")
+c.execute("insert into session_v2 values ('c1','p','main','muagba: reviewer')")
+def msg(mid, sid, typ, t, data):
+    c.execute("insert into session_message values (?,?,?,?,?)", (mid, sid, typ, t, json.dumps(data)))
+msg('m1', 'c1', 'assistant', t0, {'agent': 'reviewer'})
+msg('m2', 'c1', 'assistant', t0 + 10 * 60 * 1000, {'agent': 'reviewer'})
+msg('m3', 'main', 'assistant', t0 + 12 * 60 * 1000, {})
+c.execute("insert into session_part values ('m2','c1','tool',?)",
+          (json.dumps({'name': 'shell', 'state': {'input': {'command': 'git push origin main'}}}),))
+c.execute("insert into session_part values ('m3','main','tool',?)",
+          (json.dumps({'name': 'read', 'state': {'input': {}}}),))
+c.commit()
+PY
+OUT=$(python3 "$SCRIPTS/pipeline_queues.py" --opencode "$OC/db" --cwd "$OC/project" 2>&1) \
+  || fail "pipeline_queues --opencode: отчёт не построен" "$OUT"
+printf '%s' "$OUT" | grep -q '| reviewer | 1 | 10.0 | 2.0 |' \
+  || fail "pipeline_queues --opencode: работа роли или ожидание родителя неверны" "$OUT"
+printf '%s' "$OUT" | grep -q 'git push 1' || fail "pipeline_queues --opencode: вызовы инструментов не посчитаны" "$OUT"
+rm -rf "$OC"
+
 # --- ночной режим (ADR-0016) -----------------------------------------------
 # Старые тесты клодовского лаунчера. В OpenCode ночь сделана иначе
 # (`opencode-night` + `permission.evaluate`), и эти проверки к ней не относятся.
@@ -2687,6 +2723,14 @@ rm -rf "$HG"
 # от switch/launcher: правило base.json и проекта должно срабатывать на
 # shell-команду, а read — не трогать.
 OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
+
+# --- shell_split: класс команды без текста (журнал ожиданий) ----------------
+# Плагин зовёт этот CLI на permission.asked, чтобы preflight считал простой
+# по классу, а не по тексту команды.
+OUT=$(printf 'git push origin main && gh pr create --title x' | python3 "$SCRIPTS/shell_split.py")
+[ "$OUT" = "git push+gh pr" ] || fail "shell_split: класс команды" "$OUT"
+OUT=$(printf 'rm SECRETTEXT' | python3 "$SCRIPTS/shell_split.py")
+[ "$OUT" = "rm" ] || fail "shell_split: аргумент попал в класс" "$OUT"
 
 # --- setup_state: согласованность базы с самой собой ------------------------
 python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \

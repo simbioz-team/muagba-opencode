@@ -791,11 +791,20 @@ export default Plugin.define({
             if (e.type === "session.shell.started") {
               if (!shells.has(sessionID)) shells.set(sessionID, new Map())
               shells.get(sessionID)!.set(shell.id, Number(shell.time?.started ?? Date.now()))
-              logEvent("shell_started", { session_id: sessionID, shell_id: shell.id })
+              logEvent("shell_started", {
+                session_id: sessionID,
+                agent_type: meta.agent,
+                shell_id: shell.id,
+              })
             } else {
               shells.get(sessionID)?.delete(shell.id)
               if (shells.get(sessionID)?.size === 0) shells.delete(sessionID)
-              logEvent("shell_ended", { session_id: sessionID, shell_id: shell.id, exit: shell.exit })
+              logEvent("shell_ended", {
+                session_id: sessionID,
+                agent_type: meta.agent,
+                shell_id: shell.id,
+                exit: shell.exit,
+              })
               const duration = Number(shell.time?.completed ?? 0) - Number(shell.time?.started ?? 0)
               if (duration >= Number(process.env.MUAGBA_SLOW_MS || 60_000)) {
                 logEvent("slow", { session_id: sessionID, duration_ms: duration })
@@ -851,7 +860,37 @@ export default Plugin.define({
           }
 
           if (e.type === "permission.asked") {
-            logEvent("wait", { session_id: data.sessionID, action: data.action, resources: data.resources })
+            const sessionID = data.sessionID as string
+            const meta = sessions.get(sessionID)
+            const action = String(data.action ?? "")
+            const resources = (data.resources ?? []).map(String)
+            // preflight считает ожидания по `tool`/`class` (как log-wait.sh):
+            // shell — это Bash, вопрос — AskUserQuestion. Иначе простой
+            // автономной работы в отчёте не виден.
+            const tool = action === "shell" ? "Bash" : action === "question" ? "AskUserQuestion" : action
+            let klass: string | undefined
+            if (tool === "Bash" && resources.length) {
+              const classes: string[] = []
+              for (const resource of resources) {
+                const result = await runScript(join(pluginRoot, "scripts", "shell_split.py"), {
+                  cwd: root,
+                  input: resource,
+                  env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+                  timeoutMs: 5_000,
+                })
+                const value = result.code === 0 ? result.stdout.trim() : ""
+                if (value) classes.push(value)
+              }
+              klass = [...new Set(classes)].join("+").slice(0, 200) || undefined
+            }
+            logEvent("wait", {
+              session_id: sessionID,
+              agent_type: meta?.agent,
+              tool,
+              ...(klass ? { class: klass } : {}),
+              action,
+              resources,
+            })
             continue
           }
 
@@ -881,6 +920,17 @@ export default Plugin.define({
                       value: invariants,
                     })
                   }
+                }
+                // Эквивалент журнала после сжатия: агент обязан перечитать
+                // последнюю запись, а не продолжать по выжимке.
+                if (existsSync(join(root, "docs", "journal"))) {
+                  await ctx.session.instructions.entry.put({
+                    sessionID: data.sessionID,
+                    key: "muagba-journal",
+                    value:
+                      "После сжатия перечитай последнюю запись в `docs/journal/` — " +
+                      "что сделано, что осталось, следующий шаг — и продолжи с него.",
+                  })
                 }
               } catch {
                 // Instructions are best-effort.

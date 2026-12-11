@@ -40,7 +40,11 @@
 Запуск:
   python3 pipeline_queues.py [--cwd КАТАЛОГ] [--since ISO] [--until ISO]
                              [--task-re RE] [--spec-re RE] [--ci] [--csv КАТАЛОГ]
-Стенограммы — ~/.claude/projects/<проект>/*.jsonl, основные сессии.
+  python3 pipeline_queues.py --journal          # журнал агентов OpenCode
+  python3 pipeline_queues.py --opencode [БД]    # сессии из SQLite OpenCode
+Стенограммы — ~/.claude/projects/<проект>/*.jsonl, основные сессии. У OpenCode
+стенограмм в файлах нет: `--opencode` читает ~/.local/share/opencode/opencode.db
+и считает работу ролей и ожидание родителя по сообщениям сессий.
 """
 from __future__ import annotations
 
@@ -49,6 +53,7 @@ import csv
 import datetime as dt
 import glob
 import json
+import os
 import re
 import subprocess
 import sys
@@ -314,6 +319,133 @@ def report(a: dict, ci: list[dict] | None) -> str:
     return "\n".join(L) + "\n"
 
 
+def opencode_db_path() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
+    return Path(base) / "opencode" / "opencode.db"
+
+
+def opencode_report(root: str, lo, hi, db: Path) -> int:
+    """Очереди по базе OpenCode: сессии-сабагенты, их работа и ожидание родителя.
+
+    Стенограмм в файлах у OpenCode нет — сессии, сообщения и вызовы лежат в
+    SQLite. Ожидание считается от последнего сообщения сабагента до
+    следующего сообщения родителя: это тот же момент, что `queue` в разборе
+    стенограмм, только без текста поручений.
+    """
+    import sqlite3
+
+    if not db.is_file():
+        print(f"pipeline_queues: нет базы OpenCode {db}")
+        return 1
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    def pids_for(directory: str) -> list[str]:
+        for sql in ("select distinct id from project where worktree = ?",
+                    "select distinct project_id from project_directory where directory = ?"):
+            try:
+                rows = [r[0] for r in con.execute(sql, (directory,))]
+            except sqlite3.DatabaseError:
+                continue
+            if rows:
+                return rows
+        return []
+
+    pids = pids_for(root)
+    if not pids:
+        print(f"pipeline_queues: в базе нет проекта с каталогом {root}")
+        return 1
+    marks = ",".join("?" * len(pids))
+    sessions = con.execute(
+        f"select id, parent_id, title from session_v2 where project_id in ({marks})", pids).fetchall()
+
+    def bounds(sid: str):
+        r = con.execute(
+            "select min(time_created) a, max(time_created) b, "
+            "sum(case when type = 'assistant' then 1 else 0 end) n "
+            "from session_message where session_id = ?", (sid,)).fetchone()
+        return (r["a"], r["b"], int(r["n"] or 0)) if r["a"] else (None, None, 0)
+
+    def role_of(row) -> str:
+        title = row["title"] or ""
+        if title.startswith("muagba: "):
+            return title[len("muagba: "):]
+        r = con.execute(
+            "select data from session_message where session_id = ? and type = 'assistant' "
+            "order by time_created desc limit 1", (row["id"],)).fetchone()
+        if r:
+            try:
+                agent = json.loads(r["data"]).get("agent")
+                if agent:
+                    return str(agent)
+            except (TypeError, ValueError):
+                pass
+        return "subagent" if row["parent_id"] else "координатор"
+
+    runs: list[dict] = []
+    turns = 0
+    coordinators = 0
+    for row in sessions:
+        start, end, n = bounds(row["id"])
+        if not start:
+            continue
+        start = dt.datetime.fromtimestamp(start / 1000, UTC)
+        end = dt.datetime.fromtimestamp(end / 1000, UTC)
+        if (lo and end < lo) or (hi and start > hi):
+            continue
+        turns += n
+        if not row["parent_id"]:
+            coordinators += 1
+            continue
+        parent_end = con.execute(
+            "select min(m.time_created) from session_message m "
+            "join session_part p on p.message_id = m.id "
+            "where m.session_id = ? and p.type = 'tool' and m.time_created > ?",
+            (row["parent_id"], int(end.timestamp() * 1000))).fetchone()[0]
+        queue = (parent_end / 1000 - end.timestamp()) / 60 if parent_end else None
+        runs.append({
+            "role": role_of(row),
+            "work": (end - start).total_seconds() / 60,
+            "queue": queue,
+        })
+
+    by_role: dict[str, list[dict]] = {}
+    for run in runs:
+        by_role.setdefault(run["role"], []).append(run)
+    print(f"# OpenCode: проект {root}")
+    print()
+    print(f"Сессий координатора: {coordinators}. Ходов: {turns}. Запусков ролей: {len(runs)}.")
+    print()
+    print("| роль | запусков | работа, мин | ожидание родителя, мин |")
+    print("|---|---|---|---|")
+    for role, values in sorted(by_role.items(), key=lambda kv: -sum(v["work"] for v in kv[1])):
+        waits = [v["queue"] for v in values if v["queue"] is not None]
+        print(f"| {role} | {len(values)} | {sum(v['work'] for v in values):.1f} | "
+              f"{sum(waits):.1f} |")
+    tools: dict[str, int] = {}
+    for row in sessions:
+        for part in con.execute(
+                "select data from session_part where session_id = ? and type = 'tool'", (row["id"],)):
+            try:
+                d = json.loads(part["data"])
+            except (TypeError, ValueError):
+                continue
+            name = d.get("name") or "?"
+            inp = (d.get("state") or {}).get("input") or {}
+            if name == "shell":
+                name = command_class(str(inp.get("command") or "")) or "shell"
+            elif name in ("subagent", "task"):
+                name = "Agent"
+            tools[name] = tools.get(name, 0) + 1
+    if tools:
+        print()
+        print("Инструменты: " + ", ".join(f"{k} {v}" for k, v in
+                                           sorted(tools.items(), key=lambda kv: -kv[1])[:12]))
+    if not runs:
+        print()
+        print("Запусков ролей в окне нет.")
+    return 0
+
+
 def journal_report(root: str, lo, hi) -> int:
     """Очереди по журналу агентов OpenCode: роли, ходы, гейт, ожидания."""
     path = Path(root) / ".opencode" / "logs" / "agents.jsonl"
@@ -381,10 +513,14 @@ def main() -> int:
     ap.add_argument("--ci", action="store_true")
     ap.add_argument("--csv")
     ap.add_argument("--journal", action="store_true", help="читать .opencode/logs/agents.jsonl")
+    ap.add_argument("--opencode", nargs="?", const="", metavar="БД",
+                    help="сессии OpenCode из SQLite (по умолчанию ~/.local/share/opencode/opencode.db)")
     ap.add_argument("--transcripts", help="каталог стенограмм (по умолчанию ~/.claude/projects/<проект>)")
     o = ap.parse_args()
     root = str(Path(o.cwd).resolve())
     lo, hi = ts(o.since), ts(o.until)
+    if o.opencode is not None:
+        return opencode_report(root, lo, hi, Path(o.opencode) if o.opencode else opencode_db_path())
     tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".claude" / "projects" / slug(root)
     files = sorted(glob.glob(str(tdir / "*.jsonl")))
     if o.journal or not files:

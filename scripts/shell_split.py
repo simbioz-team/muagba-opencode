@@ -159,3 +159,8 @@ def command_class(command: str) -> str:
         if cls not in out:
             out.append(cls)
     return "+".join(out)[:200]
+
+
+if __name__ == "__main__":
+    import sys
+    print(command_class(sys.stdin.read()))

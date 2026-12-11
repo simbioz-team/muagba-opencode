@@ -31,6 +31,15 @@
   если проект его положил. Образец по-прежнему выключен.
 - `plugin-root` и `night-switch` в каркасе; `land` находит OpenCode-плагин,
   `preflight` читает права OpenCode.
+- `permission.asked` пишет ожидание в журнал как `log-wait.sh`: `tool`,
+  `class` команды и `agent_type`. `preflight` снова видит простой; раньше
+  событие шло без `tool` и считалось нулём.
+- После сжатия плагин возвращает путь к `docs/journal/`, а не только
+  инварианты — эквивалент `journal_watch.py reinject`.
+- `pipeline_queues.py --opencode` читает сессии из SQLite OpenCode:
+  работа ролей, ожидание родителя, вызовы инструментов.
+- `docs/opencode-migration/parity.md` — честная таблица: что перенесено,
+  где замена и чего в OpenCode нет.
 
 ### Изменено
 
