@@ -50,6 +50,27 @@ def read_marker(session: str) -> dict | None:
 
 
 def cmd_on(session: str, approved: str) -> int:
+    if not session:
+        print("night-switch: нужен --session <id>; без него нельзя понять, какую сессию перезапускать.", file=sys.stderr)
+        return 2
+    if approved:
+        path = Path(approved)
+        if not path.is_file():
+            print(f"night-switch: нет файла утверждённого: {approved}", file=sys.stderr)
+            return 2
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            print(f"night-switch: файл утверждённого не читается: {approved}", file=sys.stderr)
+            return 2
+        today = datetime.date.today().isoformat()
+        if data.get("date") != today:
+            print(
+                f"night-switch: утверждённое не на сегодня ({data.get('date')} вместо {today}); "
+                "проведи подготовку заново",
+                file=sys.stderr,
+            )
+            return 2
     p = closed_path(session)
     if p.is_file():
         p.unlink()

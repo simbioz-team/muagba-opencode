@@ -264,7 +264,7 @@ def past_waits(root: Path, days: int) -> tuple[dict[str, list[float]], int]:
     log = agents_log(root)
     if not log:
         return {}, 0
-    since = datetime.datetime.now() - datetime.timedelta(days=days)
+    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
     events = []
     try:
         lines = log.read_text(encoding="utf-8").splitlines()
@@ -274,6 +274,8 @@ def past_waits(root: Path, days: int) -> tuple[dict[str, list[float]], int]:
         try:
             e = json.loads(line)
             ts = datetime.datetime.fromisoformat(e["ts"])
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=datetime.timezone.utc)
         except (ValueError, KeyError, TypeError):
             continue
         events.append((ts, e))
