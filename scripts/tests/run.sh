@@ -1621,6 +1621,20 @@ tb() {  # <файл> → код хука защиты путей на правк
 [ "$(tb "$TB/proj/template/.opencode/night/settings.json")" = 2 ] || fail "проект: каталог template вышел из-под защиты" ""
 rm -rf "$TB"
 
+# --- plugin-root: корень плагина вне сессии -------------------------------
+# При установке github-источником локального пути в opencode.jsonc нет:
+# плагин пишет фактический корень, и land/night-switch находят его из
+# терминала. Устаревшая запись не принимается.
+PR=$(mktemp -d); mkdir -p "$PR/.opencode" "$PR/fake/scripts"
+printf '#!/usr/bin/env bash\n' > "$PR/fake/scripts/night_switch.py"
+cp "$TEMPLATE/.opencode/plugin-root" "$PR/.opencode/plugin-root"; chmod +x "$PR/.opencode/plugin-root"
+[ -z "$(cd "$PR" && ./.opencode/plugin-root)" ] || fail "plugin-root: пустой проект что-то нашёл" ""
+printf '%s\n' "$PR/fake" > "$PR/.opencode/muagba-root"
+[ "$(cd "$PR" && ./.opencode/plugin-root)" = "$PR/fake" ] || fail "plugin-root: записанный корень не найден" ""
+printf '%s\n' "$PR/gone" > "$PR/.opencode/muagba-root"
+[ -z "$(cd "$PR" && ./.opencode/plugin-root)" ] || fail "plugin-root: устаревший корень принят" ""
+rm -rf "$PR"
+
 # --- template_sync: файлы базы обновляются в проектах сами (ADR-0017) ------
 # sync/ собран из текущего template/: иначе проекты получат не то, что в каркасе.
 python3 "$SCRIPTS/template_sync.py" --check >/dev/null || fail "template_sync: sync/ не собран из template/" "$(python3 "$SCRIPTS/template_sync.py" --check)"

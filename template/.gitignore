@@ -9,6 +9,8 @@
 .opencode/settings.local.json
 # журнал запусков агентов
 .opencode/logs/
+# корень плагина для github-установки (пишет плагин при старте)
+.opencode/muagba-root
 # личные инструкции
 CLAUDE.local.md
 

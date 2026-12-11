@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
@@ -81,6 +81,16 @@ export default Plugin.define({
     }
 
     logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
+
+    // Корень плагина для скриптов вне сессии (land, night-switch). При
+    // установке `github:`-источником локального пути в конфиге нет, поэтому
+    // записываем фактический корень; plugin-root читает его первым.
+    try {
+      mkdirSync(agentDir(root), { recursive: true })
+      writeFileSync(join(agentDir(root), "muagba-root"), pluginRoot + "\n")
+    } catch {
+      // Запись подсказки не должна мешать старту.
+    }
 
     // Сборка не из тега или в репозитории есть новее — сказать агенту в
     // первой же сессии. Проверка ничего не решает и не мешает старту.
