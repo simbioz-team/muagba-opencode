@@ -19,7 +19,7 @@ allowed-tools: Bash(./.opencode/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.ope
    снова идут к человеку. Ночные разрешения контролёра держит сам процесс,
    запущенный лаунчером, — они уходят только перезапуском. **Передай
    человеку строку перезапуска из ответа дословно** (`/exit`, затем
-   `claude --resume <id>`). Не говори «ночь выключена», пока он не
+   `opencode --session <id>`). Не говори «ночь выключена», пока он не
    перезапустил сессию: разрешения ещё ночные.
 
    Ответ назвал другие ночные сессии — перечисли их человеку и спроси,
@@ -33,4 +33,4 @@ allowed-tools: Bash(./.opencode/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.ope
    ! python3 "${MUAGBA_PLUGIN_ROOT}/scripts/night_switch.py" off
    ```
 2. Режим `auto` человек оставляет или выключает сам (Shift+Tab).
-3. Проведи утренний разбор по `/muagba-base:night-report`.
+3. Проведи утренний разбор по `/muagba-base/night-report`.

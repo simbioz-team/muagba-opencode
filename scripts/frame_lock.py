@@ -98,7 +98,7 @@ def block_bounds(text: str, bid: str) -> tuple[int, int] | None:
 
 
 def begin_line(bid: str) -> str:
-    return (f"<!-- muagba:begin {bid} — блок обновляет плагин muagba-base; "
+    return (f"<!-- muagba:begin {bid} — блок обновляет плагин muagba-opencode; "
             f"правки сюда не вносить, своё — выше -->\n")
 
 

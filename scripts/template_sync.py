@@ -212,7 +212,7 @@ def main() -> int:
     # Репозиторий самой базы: template/ — исходник, синхронизировать некуда.
     if is_base_repo(root) or not (root / ".opencode").is_dir():
         return 0
-    version = load(PLUGIN / ".claude-plugin" / "plugin.json").get("version", "?")
+    version = load(PLUGIN / "package.json").get("version", "?")
     w = window(root)
     if w and w.get("by") == "human":
         # Окно человека не закрыто: обновлять поверх его правки нельзя, а

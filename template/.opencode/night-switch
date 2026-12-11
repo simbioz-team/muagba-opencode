@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Ночной переключатель OpenCode (muagba-opencode) — короткая форма из скилов
+# /muagba-base/night и /muagba-base/day.
+#
+#   ./.opencode/night-switch status
+#   ./.opencode/night-switch off
+#   ./.opencode/night-switch on --approved .opencode/night/approved.json
+#
+# Сам режим не переключает: on печатает строку запуска отдельного процесса
+# opencode-night, off ставит пометку «ночь снята» текущей сессии.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(bash "$HERE/plugin-root" 2>/dev/null || true)
+if [ -z "$ROOT" ] || [ ! -f "$ROOT/scripts/night_switch.py" ]; then
+  echo "night-switch: не найден корень плагина muagba-opencode (MUAGBA_PLUGIN_ROOT или plugins в opencode.jsonc)" >&2
+  exit 1
+fi
+exec python3 "$ROOT/scripts/night_switch.py" "$@"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Вливание прошедших ревью веток в develop — без подтверждения человека
-# (разрешение `Bash(./.opencode/land *)` в .opencode/settings.json).
+# (разрешение `./.opencode/land *` в opencode.jsonc).
 #   ./.opencode/land <ветка фичи> <ветка>...   — влить зелёные --ff-only
 #   ./.opencode/land <ветка фичи> <ветка>... --dry-run
 #
-# Обёртка над task_pairs.py land --require-green установленного плагина:
+# Обёртка над task_pairs.py land --require-green плагина muagba-opencode:
 # вливается только ветка, зелёная по проверкам проекта, — `.opencode/merge-check
 # <коммит>`, если проект его завёл (например, ответ CI), иначе гейт сдачи
 # (дерево ветки прошло check.sh при SubagentStop). Только --ff-only, без
@@ -14,11 +14,25 @@
 # (например, «прогон CI прошлого вливания закончился»), — не 0, и ничего
 # не вливается (выход 3).
 set -uo pipefail
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
 
-# Плагин ищется по списку установленных, как в claude-night: сначала
-# установка этого проекта, затем пользовательская.
-PLUGIN_SCRIPTS=$(python3 - "$ROOT" <<'PY'
+PLUGIN_SCRIPTS=""
+# 1. Корень плагина: переменная окружения или локальный путь из opencode.jsonc.
+OPENCODE_ROOT=$(bash "$HERE/plugin-root" 2>/dev/null || true)
+if [ -n "$OPENCODE_ROOT" ] && [ -f "$OPENCODE_ROOT/scripts/task_pairs.py" ]; then
+  PLUGIN_SCRIPTS="$OPENCODE_ROOT/scripts"
+fi
+# 2. Плагин, поставленный пакетом OpenCode (кэш npm/git).
+if [ -z "$PLUGIN_SCRIPTS" ]; then
+  FOUND=$(find "${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm" -maxdepth 8 \
+    -path '*/muagba-opencode/scripts/task_pairs.py' 2>/dev/null | head -1)
+  [ -n "$FOUND" ] && PLUGIN_SCRIPTS=$(dirname "$FOUND")
+fi
+# 3. Запасной путь — установленный плагин muagba-base (Claude Code), если
+#    OpenCode-плагина нет: правила те же, но это чужая установка.
+if [ -z "$PLUGIN_SCRIPTS" ]; then
+  PLUGIN_SCRIPTS=$(python3 - "$ROOT" <<'PY'
 import json, os, subprocess, sys
 root = sys.argv[1]
 r = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -37,5 +51,9 @@ for e in es:
         break
 PY
 )
-[ -n "$PLUGIN_SCRIPTS" ] || { echo "land: не найден установленный плагин muagba-base (≥ 0.23.17)." >&2; exit 1; }
+fi
+[ -n "$PLUGIN_SCRIPTS" ] || {
+  echo "land: не найден task_pairs.py — подключи muagba-opencode или установи muagba-base ≥ 0.23.17." >&2
+  exit 1
+}
 exec python3 "$PLUGIN_SCRIPTS/task_pairs.py" land "$@" --require-green --root "$PWD"

@@ -1,34 +1,71 @@
 {
   "$schema": "https://opencode.ai/config.json",
 
-  // Права. Последнее совпавшее правило выигрывает.
+  // Права базы для агента. Последнее совпавшее правило выигрывает, поэтому
+  // deny идут последними, а исключения из deny (например, .env.example) — ещё
+  // позже. Проект дополняет список своими командами.
   "permissions": [
-    { "action": "read", "resource": "*.env", "effect": "deny" },
-    { "action": "read", "resource": "*.env.*", "effect": "deny" },
-    { "action": "read", "resource": "*.env.example", "effect": "allow" },
-    { "action": "read", "resource": "~/.ssh/**", "effect": "deny" },
-    { "action": "read", "resource": "~/.aws/**", "effect": "deny" },
-
-    { "action": "shell", "resource": "git push --force *", "effect": "deny" },
-    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
-
-    { "action": "shell", "resource": "git push *", "effect": "ask" },
-    { "action": "shell", "resource": "gh release *", "effect": "ask" },
-
+    // --- allow: обычная работа с git и базовыми скриптами ---
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git show *", "effect": "allow" },
+    { "action": "shell", "resource": "git add *", "effect": "allow" },
+    { "action": "shell", "resource": "git commit *", "effect": "allow" },
+    { "action": "shell", "resource": "git switch *", "effect": "allow" },
+    { "action": "shell", "resource": "git checkout *", "effect": "allow" },
+    { "action": "shell", "resource": "git fetch *", "effect": "allow" },
+    { "action": "shell", "resource": "git pull", "effect": "allow" },
+    { "action": "shell", "resource": "git pull *", "effect": "allow" },
+    { "action": "shell", "resource": "git merge --ff-only *", "effect": "allow" },
+    { "action": "shell", "resource": "git merge-tree *", "effect": "allow" },
+    { "action": "shell", "resource": "git branch *", "effect": "allow" },
+    { "action": "shell", "resource": "git worktree *", "effect": "allow" },
+    { "action": "shell", "resource": "git stash *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr list *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr checks *", "effect": "allow" },
+    { "action": "shell", "resource": "gh run list *", "effect": "allow" },
+    { "action": "shell", "resource": "gh run view *", "effect": "allow" },
+    { "action": "shell", "resource": "gh run watch *", "effect": "allow" },
+    { "action": "shell", "resource": "gh issue *", "effect": "allow" },
+    { "action": "shell", "resource": "gh label *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/check.sh", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/night-switch *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/push-branch", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/land *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/heavy-slot -- *", "effect": "allow" },
-    { "action": "shell", "resource": "git status *", "effect": "allow" },
-    { "action": "shell", "resource": "git diff *", "effect": "allow" },
-    { "action": "shell", "resource": "git log *", "effect": "allow" },
-    { "action": "shell", "resource": "git add *", "effect": "allow" },
-    { "action": "shell", "resource": "git commit *", "effect": "allow" },
-    { "action": "shell", "resource": "git worktree list*", "effect": "allow" },
-    { "action": "shell", "resource": "git worktree prune*", "effect": "allow" },
-    { "action": "shell", "resource": "git worktree remove *", "effect": "allow" },
-    { "action": "shell", "resource": "git branch -d *", "effect": "allow" }
+
+    // --- ask: обычный push спрашивает человека; main и force — deny ниже ---
+    { "action": "shell", "resource": "git push", "effect": "ask" },
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+
+    // --- deny: необратимое и секреты; последнее совпавшее правило выигрывает ---
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.local", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*.local", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/**", "effect": "deny" },
+    { "action": "read", "resource": "~/.aws/**", "effect": "deny" },
+    { "action": "shell", "resource": "git push --force *", "effect": "deny" },
+    { "action": "shell", "resource": "git push -f *", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+    { "action": "shell", "resource": "git push * main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push origin main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * HEAD:main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push --no-verify*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * --no-verify*", "effect": "deny" },
+    { "action": "shell", "resource": "git tag *", "effect": "deny" },
+    { "action": "shell", "resource": "gh release *", "effect": "deny" },
+    { "action": "shell", "resource": "gh issue delete *", "effect": "deny" },
+    { "action": "shell", "resource": "gh label delete *", "effect": "deny" },
+    { "action": "shell", "resource": "docker compose down -v*", "effect": "deny" },
+    { "action": "shell", "resource": "docker compose down --volumes*", "effect": "deny" },
+    { "action": "shell", "resource": "docker volume rm *", "effect": "deny" },
+    { "action": "shell", "resource": "docker volume prune*", "effect": "deny" },
+    { "action": "shell", "resource": "rsync *:*", "effect": "deny" },
+
+    // --- исключение: образец переменных не секрет ---
+    { "action": "read", "resource": "*.env.example", "effect": "allow" }
   ],
 
   "compaction": {

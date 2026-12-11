@@ -7,6 +7,8 @@
     {"path": ".opencode/opencode-night", "exec": true, "create": true, "requires": ".opencode/night/settings.json"},
     {"path": ".opencode/push-branch", "exec": true, "create": true},
     {"path": ".opencode/land", "exec": true, "create": true},
+    {"path": ".opencode/plugin-root", "exec": true, "create": true},
+    {"path": ".opencode/night-switch", "exec": true, "create": true},
     {"path": ".opencode/heavy-slot", "exec": true, "create": true},
     {"path": ".opencode/heavy-commands", "create": true}
   ],

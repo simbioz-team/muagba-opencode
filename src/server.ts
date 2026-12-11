@@ -152,6 +152,17 @@ export default Plugin.define({
     await ctx.permission.hook("evaluate", (event: any) => {
       if (guardsOff(root)) return
 
+      if (nightMode(event.sessionID)) {
+        const resources = (event.resources ?? []).map(String)
+        const hit = nightDenied(resources, String(event.action))
+        if (hit) {
+          event.effect = "deny"
+          event.message = `muagba night: запрещено правилом ${hit}`
+          logEvent("night_deny", { action: event.action, resources, rule: hit })
+          return
+        }
+      }
+
       if (nightMode(event.sessionID) && event.effect === "ask") {
         const resources = (event.resources ?? []).map(String)
         if (nightAllowed(resources)) {
@@ -500,6 +511,31 @@ export default Plugin.define({
           return re.test(resource) || resource.includes(pattern)
         }),
       )
+    }
+    const nightDenied = (resources: string[], action: string): string | null => {
+      if (action !== "shell") return null
+      const patterns: string[] = []
+      const files = [join(pluginRoot, "night", "base.json"), join(agentDir(root), "night", "settings.json")]
+      for (const file of files) {
+        try {
+          const data: any = JSON.parse(readFileSync(file, "utf8"))
+          for (const item of data?.permissions?.deny ?? []) {
+            const value = String(item)
+            patterns.push(value.startsWith("Bash(") && value.endsWith(")") ? value.slice(5, -1) : value)
+          }
+        } catch {
+          // нет файла — шаблон не добавляется
+        }
+      }
+      for (const resource of resources) {
+        for (const pattern of patterns) {
+          const re = new RegExp(
+            "^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\*/g, ".*") + "$",
+          )
+          if (re.test(resource) || resource.includes(pattern)) return pattern
+        }
+      }
+      return null
     }
     const noteMorning = (action: string, resources: string[]) => {
       const dir = join(agentDir(root), "logs")

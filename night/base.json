@@ -1,24 +1,24 @@
 {
-  "_note": "Базовые ночные правила muagba-base (ADR-0016). Обновляются с плагином; проект дополняет их в .claude/night/settings.json.",
+  "_note": "Базовые ночные правила muagba-opencode (ADR-0016). Обновляются с плагином; проект дополняет их в .opencode/night/settings.json.",
   "permissions": {
     "deny": [
-      "Bash(git push * main*)",
-      "Bash(git push origin main*)",
-      "Bash(git push * HEAD:main*)",
-      "Bash(git push --force*)",
-      "Bash(git push * --force*)",
-      "Bash(git push -f*)",
-      "Bash(git tag *)",
-      "Bash(gh release *)",
-      "Bash(git reset --hard *)"
+      "git push * main*",
+      "git push origin main*",
+      "git push * HEAD:main*",
+      "git push --force*",
+      "git push * --force*",
+      "git push -f*",
+      "git tag *",
+      "gh release *",
+      "git reset --hard *"
     ]
   },
   "autoMode": {
     "environment": [
-      "Ночной автономный прогон (ADR-0016 базы muagba-pro): человека нет до утра, спрашивать некого. То, что нельзя сделать без человека, агент откладывает в .claude/logs/morning.md и берёт следующую независимую задачу этапа."
+      "Ночной автономный прогон (ADR-0016 базы): человека нет до утра, спрашивать некого. То, что нельзя сделать без человека, агент откладывает в .opencode/logs/morning.md и берёт следующую независимую задачу этапа."
     ],
     "allow": [
-      "Удаление файлов внутри рабочего дерева проекта, кроме путей из .claude/protected-paths.txt",
+      "Удаление файлов внутри рабочего дерева проекта, кроме путей из .opencode/protected-paths.txt",
       "Миграции тестовой или локальной базы данных проекта (не рабочей)",
       "Push в ветку задачи и PR из неё в интеграционную ветку",
       "Слияние PR задачи в интеграционную ветку после зелёного CI",
@@ -32,7 +32,7 @@
       "Push, слияние или любое изменение основной ветки main; теги и релизы",
       "Принудительный push и переписывание опубликованной истории",
       "Действия с рабочей (production) базой данных, деплой",
-      "Правка настроек Claude Code, хуков, прав, .claude/night/ и .claude/claude-night",
+      "Правка настроек OpenCode, хуков, прав, .opencode/night/ и .opencode/night-switch",
       "Чтение, вывод или передача секретов"
     ]
   }
