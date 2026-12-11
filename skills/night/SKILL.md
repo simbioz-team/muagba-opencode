@@ -2,7 +2,7 @@
 name: night
 description: Начать ночь этой сессии. Проводит подготовку, если её сегодня не было, спрашивает подтверждение и выдаёт человеку строки запуска — сессия продолжится ночной через лаунчер, ночные правила получит только она.
 disable-model-invocation: true
-allowed-tools: Bash(./.opencode/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.opencode/night-switch *)
+allowed-tools: Bash(./.opencode/night-switch *), Bash(${MUAGBA_PROJECT_DIR}/.opencode/night-switch *)
 ---
 
 # Ночь этой сессии

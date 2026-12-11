@@ -2682,6 +2682,12 @@ BLOCK	bash -c "uv run pytest -n 6"
 CASES
 rm -rf "$HG"
 
+# --- ночные запреты: матчер правил (src/night.ts) ---------------------------
+# nightDenied меняет эффект permission.evaluate, поэтому проверяется отдельно
+# от switch/launcher: правило base.json и проекта должно срабатывать на
+# shell-команду, а read — не трогать.
+OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
+
 # --- setup_state: согласованность базы с самой собой ------------------------
 python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \
   || fail "setup_state --check-spec" "реестр проб разошёлся с docs/gates.md"

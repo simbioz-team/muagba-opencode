@@ -2,7 +2,7 @@
 name: day
 description: Утро — снять ночной режим и разобрать ночь. Хуки сразу перестают отказывать вместо человека; ночные разрешения уходят перезапуском сессии — строку для него даёт тут же. Затем утренний отчёт.
 disable-model-invocation: true
-allowed-tools: Bash(./.opencode/night-switch *), Bash(${CLAUDE_PROJECT_DIR}/.opencode/night-switch *)
+allowed-tools: Bash(./.opencode/night-switch *), Bash(${MUAGBA_PROJECT_DIR}/.opencode/night-switch *)
 ---
 
 # Утро: снять ночь

@@ -3,7 +3,8 @@
 
 ОБРАЗЕЦ, по умолчанию выключен. Взят из проекта narta, где работал на
 живой разработке; база его не подключает — схема веток у каждого проекта
-своя, а работу с гитом база не подменяет.
+своя, а работу с гитом база не подменяет. Плагин muagba-opencode зовёт
+файл, только если проект положил его в `.opencode/hooks/`.
 
 Что делает:
 - git push только в ветки фич — allow; в защищённые ветки, с --force,
@@ -28,14 +29,12 @@ punctuation_chars), а не поиском слов по строке. Поис�
 Как включить:
 1. Поправь PROTECTED и BASE ниже под схему веток из docs/workflow.md,
    «Ветки и мерж».
-2. Подключи в .opencode/settings.json:
-     "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
-       "command": "python3 \"$CLAUDE_PROJECT_DIR/.opencode/hooks/branch_policy.py\"",
-       "timeout": 30}]}]}
-3. **Убери `Bash(git push *)` из `permissions.ask`.** Правила ask и deny
-   Claude Code проверяет независимо от того, что вернул хук: allow хука
-   ask-правило не перебивает, и хук молча не работал бы. Запреты в deny
-   (push --force и т.п.) оставь — они и должны перебивать.
+2. Положи файл в `.opencode/hooks/branch_policy.py` проекта. Плагин
+   muagba-opencode зовёт его на действия `shell` из permission.evaluate;
+   пока файла нет, политика не действует.
+3. Статическое `git push *` в `ask` можно оставить: ответ политики `allow`
+   сильнее вопроса. Правило `deny` политика не ослабляет — force-push и
+   push в main остаются запрещёнными статикой.
 4. Тесты: python3 -m unittest discover -s .opencode/hooks — стоит вызвать из
    .opencode/check.sh.
 """

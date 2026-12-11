@@ -18,6 +18,18 @@ fi
 [ -e "$ROOT/template/opencode.jsonc" ] || { echo "FAIL: нет template/opencode.jsonc"; fail=1; }
 [ -d "$ROOT/sync/files/.opencode" ] || { echo "FAIL: нет sync/files/.opencode"; fail=1; }
 
+# Операционные скрипты держат CLAUDE_PROJECT_DIR только как совместимость со
+# старым окружением; каркас и скилы обязаны знать одно имя — MUAGBA_PROJECT_DIR.
+bad2=$(grep -RIn --exclude-dir=__pycache__ \
+  --include='*.py' --include='*.sh' --include='*.json' --include='*.md' \
+  'CLAUDE_PROJECT_DIR' "$ROOT/template" "$ROOT/sync" "$ROOT/skills" \
+  "$ROOT/questions" "$ROOT/agents" 2>/dev/null || true)
+if [ -n "$bad2" ]; then
+  echo "FAIL: каркас или скил ссылается на CLAUDE_PROJECT_DIR вместо MUAGBA_PROJECT_DIR"
+  echo "$bad2"
+  fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "ok: проектные пути в .opencode"
 fi
