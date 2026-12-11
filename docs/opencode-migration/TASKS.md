@@ -116,10 +116,10 @@
 ### WP11. Релиз
 
 - [x] README и CHANGELOG
-- [~] `version_check` под OpenCode: скрипт переписан, в сессию ещё не встроен
-- [~] CI обновлён; e2e на живом проекте ещё нет
+- [x] `version_check` встроен в старт: предупреждение приходит в сессию
+- [~] CI обновлён; e2e T001 на readstat прошёл, полный прогон CI — на выпуске
 - [x] Тег `v0.1.0` и GitHub Release
 
 ## Вне этого репозитория
 
-- [ ] `docsys-opencode`: команды, скил, `execute.after`, `.opencode/doc-config.json`
+- [x] `docsys-opencode`: команды, скил, `execute.after`, `.opencode/doc-config.json` — выпущен 0.4.2

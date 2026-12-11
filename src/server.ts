@@ -7,6 +7,7 @@ import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied } from "./night"
 import { evaluateBranchPolicy } from "./policy"
+import { branchName, worktreeName as worktreeNameFor } from "./worktree"
 import {
   greenKeys,
   looksLikeQuestion,
@@ -80,6 +81,21 @@ export default Plugin.define({
     }
 
     logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
+
+    // Сборка не из тега или в репозитории есть новее — сказать агенту в
+    // первой же сессии. Проверка ничего не решает и не мешает старту.
+    let versionWarning = ""
+    try {
+      const vc = await runScript(join(pluginRoot, "scripts", "version_check.py"), {
+        cwd: root,
+        env: { MUAGBA_PLUGIN_ROOT: pluginRoot, MUAGBA_PROJECT_DIR: root },
+        timeoutMs: 10_000,
+      })
+      versionWarning = vc.stdout.trim()
+      if (versionWarning) logEvent("version_warning", { text: versionWarning })
+    } catch {
+      // Проверка версии — отчёт, а не гейт.
+    }
 
     // Project data lives in .opencode; scripts can still be called with this env.
     await ctx.shell.hook("create.before", (event: any) => {
@@ -421,13 +437,15 @@ export default Plugin.define({
       editor.add({
         name: "muagba_dispatch",
         description:
-          "Run a muagba role as a child session. By default the child gets its own git worktree.",
+          "Run a muagba role as a child session. By default the child gets its own git worktree; " +
+          "pass feature to name it feature-<key> on branch feature/<key>.",
         input: {
           type: "object",
           properties: {
             agent: { type: "string" },
             prompt: { type: "string" },
             worktree: { type: "boolean" },
+            feature: { type: "string" },
             branch: { type: "string" },
             wait: { type: "boolean" },
           },
@@ -438,9 +456,10 @@ export default Plugin.define({
           const useWorktree = input.worktree !== false
           let directory: string | undefined
           let worktreeName: string | undefined
-          let branch: string | undefined = input.branch
+          const feature = input.feature ? String(input.feature) : undefined
+          let branch = branchName(feature, input.branch)
           if (useWorktree) {
-            worktreeName = `muagba-${input.agent}-${Date.now()}`
+            worktreeName = worktreeNameFor(feature, branch, String(input.agent), Date.now())
             const wt = await ctx.worktree.create({ projectID, name: worktreeName })
             directory = wt.directory
             // OpenCode создаёт worktree в detached HEAD. Без именованной ветки
@@ -477,6 +496,7 @@ export default Plugin.define({
             content: JSON.stringify({
               sessionID: child.id,
               agent: input.agent,
+              feature: feature ?? null,
               worktree: directory ?? null,
               branch: branch ?? null,
               waited: Boolean(input.wait),
@@ -756,6 +776,17 @@ export default Plugin.define({
               }
             } catch {
               // Instructions are best-effort.
+            }
+            try {
+              if (versionWarning) {
+                await ctx.session.instructions.entry.put({
+                  sessionID: data.sessionID,
+                  key: "muagba-version",
+                  value: versionWarning,
+                })
+              }
+            } catch {
+              // Version warning is best-effort.
             }
             continue
           }

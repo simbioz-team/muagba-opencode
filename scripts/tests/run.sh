@@ -1293,7 +1293,7 @@ create table session_part(message_id text, session_id text, type text, data text
 """)
 t0 = 1_700_000_000_000
 c.execute("insert into project values ('p', ?)", (root,))
-c.execute("insert into session_v2 values ('main','p',null,'coordinator')")
+c.execute("insert into session_v2 values ('main','p',null,'Задача T001: проверка')")
 c.execute("insert into session_v2 values ('c1','p','main','muagba: reviewer')")
 def msg(mid, sid, typ, t, data):
     c.execute("insert into session_message values (?,?,?,?,?)", (mid, sid, typ, t, json.dumps(data)))
@@ -1306,10 +1306,14 @@ c.execute("insert into session_part values ('m3','main','tool',?)",
           (json.dumps({'name': 'read', 'state': {'input': {}}}),))
 c.commit()
 PY
-OUT=$(python3 "$SCRIPTS/pipeline_queues.py" --opencode "$OC/db" --cwd "$OC/project" 2>&1) \
+OUT=$(python3 "$SCRIPTS/pipeline_queues.py" --opencode "$OC/db" --cwd "$OC/project" --csv "$OC/out" 2>&1) \
   || fail "pipeline_queues --opencode: отчёт не построен" "$OUT"
 printf '%s' "$OUT" | grep -q '| reviewer | 1 | 10.0 | 2.0 |' \
   || fail "pipeline_queues --opencode: работа роли или ожидание родителя неверны" "$OUT"
+printf '%s' "$OUT" | grep -q '| T001 | reviewer | 1 | 10.0 | 2.0 |' \
+  || fail "pipeline_queues --opencode: задача не названа" "$OUT"
+grep -q 'T001,reviewer,10.00,2.00' "$OC/out/pipeline-opencode.csv" \
+  || fail "pipeline_queues --opencode: CSV не собран" "$(cat "$OC/out/pipeline-opencode.csv" 2>/dev/null)"
 printf '%s' "$OUT" | grep -q 'git push 1' || fail "pipeline_queues --opencode: вызовы инструментов не посчитаны" "$OUT"
 rm -rf "$OC"
 
@@ -2724,6 +2728,7 @@ rm -rf "$HG"
 # shell-команду, а read — не трогать.
 OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
 OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
+OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
 
 # --- shell_split: класс команды без текста (журнал ожиданий) ----------------
 # Плагин зовёт этот CLI на permission.asked, чтобы preflight считал простой

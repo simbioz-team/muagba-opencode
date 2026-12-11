@@ -48,6 +48,11 @@ git worktree add .opencode/worktrees/feature-<ключ> feature/<ключ>
 cd .opencode/worktrees/feature-<ключ> && opencode
 ```
 
+В OpenCode те же имена даёт `muagba_dispatch` с `feature: <ключ>`: он создаёт
+ветку `feature/<ключ>` и дерево `feature-<ключ>`, а не
+`muagba-<роль>-<время>` в detached HEAD. Вызывай его, когда сессию фичи
+поднимает штаб; ручные строки выше — для запуска человеком.
+
 В новой сессии человек выполняет:
 
 ```

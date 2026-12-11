@@ -15,6 +15,21 @@
 | `pipeline_queues.py` | `--opencode [БД]` читает `~/.local/share/opencode/opencode.db` (сессии, сообщения, вызовы), `--journal` — `agents.jsonl`. Разбор Claude-стенограмм остаётся для проектов на Claude. | `scripts/pipeline_queues.py` |
 | `CLAUDE_PROJECT_DIR` в тестах | Совместимость со старым окружением, не операционный путь. Каркас и скилы обязаны знать только `MUAGBA_PROJECT_DIR` — это сторожит `paths.sh`. | `scripts/tests/paths.sh` |
 
+## Порядок прав в OpenCode (v2.5.1)
+
+Проверено по коду самого OpenCode, не на глаз:
+
+1. `deny` сессии/роли возвращается **до** хука — перебить его нельзя;
+2. `deny`, пришедший от плагина, тоже возвращается до хука;
+3. `permission.evaluate` получает вычисленный эффект и может его изменить:
+   `allow` из хука **перебивает статический `ask`**;
+4. если хук вернул `ask`, а человека в сессии нет, решение становится
+   `deny` («needs approval, and nobody is present»).
+
+Отсюда: ночной `deny` и `.env` надёжны, `branch_policy` может разрешить пуш
+в ветку фичи поверх `ask`, а в автоматическом прогоне неразрешённый `ask`
+не висит, а отказывает.
+
 ## Что осталось общим
 
 Скрипты `log-agent.sh`, `agent_usage.py`, `log-wait.sh`, `journal_watch.py`,

@@ -324,7 +324,8 @@ def opencode_db_path() -> Path:
     return Path(base) / "opencode" / "opencode.db"
 
 
-def opencode_report(root: str, lo, hi, db: Path) -> int:
+def opencode_report(root: str, lo, hi, db: Path, task_re: re.Pattern | None = None,
+                    spec_re: re.Pattern | None = None, csv_dir: str | None = None) -> int:
     """Очереди по базе OpenCode: сессии-сабагенты, их работа и ожидание родителя.
 
     Стенограмм в файлах у OpenCode нет — сессии, сообщения и вызовы лежат в
@@ -384,6 +385,7 @@ def opencode_report(root: str, lo, hi, db: Path) -> int:
     runs: list[dict] = []
     turns = 0
     coordinators = 0
+    by_id = {r["id"]: r for r in sessions}
     for row in sessions:
         start, end, n = bounds(row["id"])
         if not start:
@@ -402,8 +404,12 @@ def opencode_report(root: str, lo, hi, db: Path) -> int:
             "where m.session_id = ? and p.type = 'tool' and m.time_created > ?",
             (row["parent_id"], int(end.timestamp() * 1000))).fetchone()[0]
         queue = (parent_end / 1000 - end.timestamp()) / 60 if parent_end else None
+        parent = by_id.get(row["parent_id"])
+        task = task_key(task_re, spec_re, row["title"] or "",
+                        (parent["title"] if parent else "") or "") if task_re else ""
         runs.append({
             "role": role_of(row),
+            "task": task,
             "work": (end - start).total_seconds() / 60,
             "queue": queue,
         })
@@ -421,6 +427,27 @@ def opencode_report(root: str, lo, hi, db: Path) -> int:
         waits = [v["queue"] for v in values if v["queue"] is not None]
         print(f"| {role} | {len(values)} | {sum(v['work'] for v in values):.1f} | "
               f"{sum(waits):.1f} |")
+    with_task = [r for r in runs if r["task"]]
+    if with_task:
+        print()
+        print("| задача | роль | запусков | работа, мин | ожидание родителя, мин |")
+        print("|---|---|---|---|---|")
+        groups: dict[tuple, list[dict]] = {}
+        for run in with_task:
+            groups.setdefault((run["task"], run["role"]), []).append(run)
+        for (task, role), values in sorted(groups.items()):
+            waits = [v["queue"] for v in values if v["queue"] is not None]
+            print(f"| {task} | {role} | {len(values)} | "
+                  f"{sum(v['work'] for v in values):.1f} | {sum(waits):.1f} |")
+    if csv_dir:
+        d = Path(csv_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / "pipeline-opencode.csv").open("w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["task", "role", "work_min", "queue_min"])
+            for run in runs:
+                w.writerow([run["task"], run["role"], f"{run['work']:.2f}",
+                            "" if run["queue"] is None else f"{run['queue']:.2f}"])
     tools: dict[str, int] = {}
     for row in sessions:
         for part in con.execute(
@@ -520,7 +547,13 @@ def main() -> int:
     root = str(Path(o.cwd).resolve())
     lo, hi = ts(o.since), ts(o.until)
     if o.opencode is not None:
-        return opencode_report(root, lo, hi, Path(o.opencode) if o.opencode else opencode_db_path())
+        return opencode_report(
+            root, lo, hi,
+            Path(o.opencode) if o.opencode else opencode_db_path(),
+            re.compile(o.task_re),
+            re.compile(o.spec_re) if o.spec_re else None,
+            o.csv,
+        )
     tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".claude" / "projects" / slug(root)
     files = sorted(glob.glob(str(tdir / "*.jsonl")))
     if o.journal or not files:
