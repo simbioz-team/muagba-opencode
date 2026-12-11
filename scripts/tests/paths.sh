@@ -7,7 +7,13 @@ fail=0
 bad=$(grep -RIn --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=tests \
   --include='*.py' --include='*.sh' --include='*.json' --include='*.md' \
   '\.claude/' "$ROOT/scripts" "$ROOT/template" "$ROOT/sync" "$ROOT/skills" \
-  "$ROOT/questions" "$ROOT/agents" 2>/dev/null | grep -v '~/.claude' || true)
+  "$ROOT/questions" "$ROOT/agents" 2>/dev/null \
+  | grep -v '~/.claude' \
+  | grep -v '\.claude/worktrees/\*' || true)
+# Исключение — именованная группа legacy в правилах имён веток: шаблон
+# `.claude/worktrees/*` описывает старый каталог деревьев, которые уборщик
+# обязан узнавать на перенесённых проектах. Это не проектный путь базы, а
+# имя группы правил; без него брошенные деревья старых проектов не убрать.
 if [ -n "$bad" ]; then
   echo "FAIL: остались проектные пути .claude/"
   echo "$bad"

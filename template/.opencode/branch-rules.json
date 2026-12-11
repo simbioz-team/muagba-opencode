@@ -1,0 +1,15 @@
+{
+  "_note": "Единый источник правил имён веток и рабочих деревьев. Проект может переопределить этот файл: guard-bash не пустит создание ветки не по шаблону, muagba_dispatch назовёт ветку и дерево по нему, worktree_clean.py убирает деревья по worktrees. Схему проверяет scripts/branch_rules.py и проба git.branch-rules.",
+  "protected": ["main", "develop"],
+  "branches": {
+    "feature": "feature/<key>",
+    "short": "fix/<key>",
+    "release": "release-<version>"
+  },
+  "key": "[A-Za-z0-9][A-Za-z0-9._-]*",
+  "worktrees": {
+    "agent": ["agent-*", "muagba-*"],
+    "task": ["feature-*", "fix-*"],
+    "legacy": [".claude/worktrees/*"]
+  }
+}

@@ -7,7 +7,9 @@ Claude Code убирает дерево сабагента, только есл�
 стояло 315 деревьев (246 ГБ), у narta 89 (48 ГБ), своп был забит.
 
 Убирается дерево, только если всё сразу:
-  - это дерево агента: `<checkout>/.opencode/worktrees/agent-*`;
+  - это дерево агента или задачи: имя подходит под `worktrees` из
+    `.opencode/branch-rules.json` проекта (agent, task, legacy). Нет
+    проектного файла — прежний набор `.opencode/worktrees/agent-*`;
   - не заблокировано (`git worktree lock` — Claude Code держит так живые);
   - не трогалось `MUAGBA_WORKTREE_CLEAN_AGE_H` часов (3);
   - чистое: `git status --porcelain` пуст, неотслеживаемых тоже нет;
@@ -49,9 +51,16 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import branch_rules  # noqa: E402
+
 TRIGGER = re.compile(r"\bgit\b[^|;&]*\bmerge\b|\bgh\s+pr\s+merge\b|(^|[\s/])land(\s|$)|\bworktree\s+remove\b")
 EVERY_S = 600
 BASES = ("origin/HEAD", "origin/develop", "origin/main", "origin/master")
+# Прежнее поведение: проект не завёл branch-rules.json — узнаём только деревья
+# агентов. Расширять набор без спроса нельзя: уборщик начал бы снимать то,
+# чего база раньше не трогала.
+LEGACY_PATTERNS = ("agent-*",)
 
 
 def git(cwd, *args) -> subprocess.CompletedProcess:
@@ -99,7 +108,35 @@ def merged(main: Path, head: str, base_shas: list[str], branch: str = "") -> str
     return None
 
 
-def agent_trees(main: Path) -> list[dict]:
+def patterns_for(main: Path) -> tuple[list[str], str]:
+    """Шаблоны деревьев из правил проекта; иначе прежний agent-*.
+
+    Проектный файл есть — берём все группы (agent, task, legacy): с 0.3.0
+    дерево задачи зовётся `feature-<ключ>`, и прежний набор его не узнавал.
+    Файла нет — остаёмся на старом наборе. Битые правила тоже откатывают к
+    нему: уборщик не разбирает схему, об этом человеку говорит проба
+    `git.branch-rules`, а снимать чужие деревья из-за опечатки нельзя.
+    """
+    try:
+        rules = branch_rules.load(main, fallback=False)
+        patterns = branch_rules.worktree_patterns(rules)
+        if patterns:
+            return patterns, rules.source
+    except (branch_rules.RulesNotFound, branch_rules.RulesError, OSError):
+        pass
+    return list(LEGACY_PATTERNS), "правил проекта нет — прежний agent-*"
+
+
+def tree_rel(main: Path, path: str) -> str:
+    """Путь дерева относительно основного checkout; вне его — пусто."""
+    try:
+        return Path(os.path.abspath(path)).relative_to(os.path.abspath(main)).as_posix()
+    except (ValueError, OSError):
+        return ""
+
+
+def candidate_trees(main: Path, patterns: list[str]) -> list[dict]:
+    """Деревья этого checkout'а, чьё имя подходит под шаблоны проекта."""
     r = git(main, "worktree", "list", "--porcelain")
     out = []
     for block in r.stdout.split("\n\n"):
@@ -108,7 +145,8 @@ def agent_trees(main: Path) -> list[dict]:
             k, _, v = line.partition(" ")
             info[k] = v
         p = info.get("worktree", "")
-        if "/.opencode/worktrees/agent-" in p and Path(p).is_dir():
+        rel = tree_rel(main, p) if p else ""
+        if rel and Path(p).is_dir() and branch_rules.matches_patterns(patterns, rel):
             out.append(info)
     return out
 
@@ -159,8 +197,10 @@ def run(main: Path, dry: bool) -> dict:
 
     if not base_shas:
         return res
+    patterns, source = patterns_for(main)
+    res["patterns"] = source
     known = set()
-    for info in agent_trees(main):
+    for info in candidate_trees(main, patterns):
         known.add(os.path.realpath(info["worktree"]))
         tree = Path(info["worktree"])
         if "locked" in info:
@@ -192,25 +232,32 @@ def run(main: Path, dry: bool) -> dict:
         if branch and how == "ancestor":
             git(main, "branch", "-d", branch)
         res["removed"].append((tree.name, branch, how))
-    wdir = main / ".opencode" / "worktrees"
-    for d in sorted(wdir.glob("agent-*")) if wdir.is_dir() else []:
-        if not d.is_dir() or os.path.realpath(d) in known:
+    # Осиротевшие каталоги — в обоих местах, которые знают правила: текущем
+    # `.opencode/worktrees/` и старом `.claude/worktrees/*` (группа legacy).
+    for wdir in (main / ".opencode" / "worktrees", main / ".claude" / "worktrees"):
+        if not wdir.is_dir():
             continue
-        if (d / ".git").exists() and git(d, "rev-parse", "--git-dir").returncode == 0:
-            continue  # git его знает (дерево другого репозитория или живое)
-        try:
-            if (time.time() - d.stat().st_mtime) / 3600 < age:
-                skip("свежее"); continue
-        except OSError:
-            continue
-        if not env_copy(d, main):
-            skip("свой .env"); continue
-        if dry:
-            res["removed"].append((d.name, "", "сирота")); continue
-        why = drop_dir(d)
-        if why:
-            res["failed"].append((d.name, [why])); continue
-        res["removed"].append((d.name, "", "сирота"))
+        for d in sorted(wdir.iterdir()):
+            rel = tree_rel(main, d)
+            if not rel or not branch_rules.matches_patterns(patterns, rel):
+                continue
+            if not d.is_dir() or os.path.realpath(d) in known:
+                continue
+            if (d / ".git").exists() and git(d, "rev-parse", "--git-dir").returncode == 0:
+                continue  # git его знает (дерево другого репозитория или живое)
+            try:
+                if (time.time() - d.stat().st_mtime) / 3600 < age:
+                    skip("свежее"); continue
+            except OSError:
+                continue
+            if not env_copy(d, main):
+                skip("свой .env"); continue
+            if dry:
+                res["removed"].append((d.name, "", "сирота")); continue
+            why = drop_dir(d)
+            if why:
+                res["failed"].append((d.name, [why])); continue
+            res["removed"].append((d.name, "", "сирота"))
     return res
 
 

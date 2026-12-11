@@ -489,6 +489,119 @@ PY')" = "OK" ] || fail "guard-bash: os.environ принят за защищён�
   || fail "guard-bash: команда без записи заблокирована" ""
 rm -rf "$GB"
 
+# --- branch_rules: единый источник имён веток и деревьев ---------------------
+# Правила читает guard, dispatch, уборщик и проба setup. Разошедшийся шаблон
+# молчит: ветка называется одним именем, дерево ищется другим.
+BR=$(mktemp -d); mkdir -p "$BR/.opencode"
+cp "$SCRIPTS/../template/.opencode/branch-rules.json" "$BR/.opencode/"
+br() { python3 "$SCRIPTS/branch_rules.py" --cwd "$BR" "$@"; }
+br validate >/dev/null || fail "branch_rules: дефолт каркаса не проходит validate" "$(br validate 2>&1)"
+for b in feature/001-x fix/T-1507 release-1.2.3 main develop; do
+  br check-branch "$b" >/dev/null || fail "branch_rules: верная ветка отвергнута" "$b"
+done
+for b in wip/1 feature/ release-x 'feature/a b'; do
+  br check-branch "$b" >/dev/null 2>&1 && fail "branch_rules: неверная ветка принята" "$b"
+done
+OUT=$(br check-branch wip/1 2>&1); CODE=$?
+[ "$CODE" -eq 2 ] || fail "branch_rules: неверная ветка дала код $CODE, ждали 2" "$OUT"
+printf '%s' "$OUT" | grep -q 'feature/<key>' \
+  || fail "branch_rules: причина не назвала ожидаемый шаблон" "$OUT"
+for w in feature-001-x fix-T-9 agent-reviewer muagba-implementer-42 .claude/worktrees/old; do
+  br worktree-match "$w" >/dev/null || fail "branch_rules: дерево не узнано" "$w"
+done
+br worktree-match random-tree >/dev/null 2>&1 && fail "branch_rules: чужое дерево принято" "random-tree"
+[ "$(br worktree-patterns | tr '\n' ' ')" = "agent-* muagba-* feature-* fix-* .claude/worktrees/* " ] \
+  || fail "branch_rules: набор шаблонов деревьев" "$(br worktree-patterns)"
+# Нет проектного файла — действует дефолт каркаса, а не отказ.
+NB=$(mktemp -d)
+python3 "$SCRIPTS/branch_rules.py" --cwd "$NB" validate >/dev/null \
+  || fail "branch_rules: без проектного файла дефолт каркаса не прочитан" ""
+# Битые правила — код 2, а не «нет файла»: разница между «не завёл» и «сломал».
+BAD=$(mktemp -d); mkdir -p "$BAD/.opencode"
+printf '{"protected":[],"branches":{"x":"x"},"key":"[","worktrees":{}}' > "$BAD/.opencode/branch-rules.json"
+python3 "$SCRIPTS/branch_rules.py" --cwd "$BAD" validate >/dev/null 2>&1; CODE=$?
+[ "$CODE" -eq 2 ] || fail "branch_rules: битая схема дала код $CODE, ждали 2" ""
+rm -rf "$BR" "$NB" "$BAD"
+
+# --- branch_guard: создание ветки не по шаблону ------------------------------
+# Лексер, а не grep: `echo "git switch -c x"` — не команда, а
+# `git status && git checkout -b x` — команда. Имена берутся из того же файла.
+BG=$(mktemp -d); mkdir -p "$BG/.opencode"
+cp "$SCRIPTS/../template/.opencode/branch-rules.json" "$BG/.opencode/"
+bgv() {  # <команда> → код хука
+  printf '{"tool_input":{"command":%s},"cwd":"%s"}' \
+    "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$BG" \
+    | bash "$SCRIPTS/branch_guard.sh" >/dev/null 2>&1; echo $?
+}
+while IFS= read -r c; do
+  [ "$(bgv "$c")" = 0 ] || fail "branch_guard: верная команда заблокирована" "$c"
+done <<'CASES'
+git switch -c feature/001-x
+git switch --create fix/2
+git checkout -b fix/3
+git checkout -B feature/4
+git branch feature/5
+git worktree add -b feature/6 ../w
+git switch main
+git checkout main
+git branch -a
+git branch -d old
+echo "git switch -c wip/1"
+CASES
+while IFS= read -r c; do
+  [ "$(bgv "$c")" = 2 ] || fail "branch_guard: неверная ветка пропущена" "$c"
+done <<'CASES'
+git switch -c wip/1
+git checkout -b "feature/bad name"
+git branch wip/2
+git worktree add -b wip/3 ../w
+git -C . switch -c wip/4
+git status && git checkout -b wip/5
+if true; then git switch -c wip/6; fi
+CASES
+OUT=$(printf '{"tool_input":{"command":"git switch -c wip/1"},"cwd":"%s"}' "$BG" \
+  | bash "$SCRIPTS/branch_guard.sh" 2>&1); CODE=$?
+[ "$CODE" -eq 2 ] && printf '%s' "$OUT" | grep -q 'feature/<key>' \
+  || fail "branch_guard: отказ не назвал ожидаемый шаблон" "$OUT"
+# Нет проектного файла — no-op, даже на явно неверном имени.
+NB=$(mktemp -d)
+printf '{"tool_input":{"command":"git switch -c wip/1"},"cwd":"%s"}' "$NB" \
+  | bash "$SCRIPTS/branch_guard.sh" >/dev/null 2>&1
+[ $? -eq 0 ] || fail "branch_guard: без проектного файла правило действует" ""
+rm -rf "$BG" "$NB"
+
+# --- git.branch-rules: схема и согласованность шаблонов ----------------------
+SB=$(mktemp -d); mkdir -p "$SB/.opencode"
+[ "$(verdict "$SB" git.branch-rules)" = "fail" ] \
+  || fail "git.branch-rules: без файла проба обязана краснеть" "$(detail "$SB" git.branch-rules)"
+cp "$SCRIPTS/../template/.opencode/branch-rules.json" "$SB/.opencode/"
+[ "$(verdict "$SB" git.branch-rules)" = "ok" ] \
+  || fail "git.branch-rules: дефолт каркаса не принят" "$(detail "$SB" git.branch-rules)"
+# Дерево feature-* не узнаётся — cleaner молча перестал бы убирать задачи.
+python3 - "$SB/.opencode/branch-rules.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d["worktrees"]["task"] = ["other-*"]
+json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+PY
+[ "$(verdict "$SB" git.branch-rules)" = "fail" ] \
+  || fail "git.branch-rules: несогласованные шаблоны приняты" "$(detail "$SB" git.branch-rules)"
+detail "$SB" git.branch-rules | grep -q 'согласованы' \
+  || fail "git.branch-rules: отказ не по причине согласованности" "$(detail "$SB" git.branch-rules)"
+# Битая регулярка ключа — тоже красное, а не молчаливое «правил нет».
+python3 - "$SB/.opencode/branch-rules.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d["worktrees"]["task"] = ["feature-*", "fix-*"]
+d["key"] = "["
+json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+PY
+[ "$(verdict "$SB" git.branch-rules)" = "fail" ] \
+  || fail "git.branch-rules: битая регулярка ключа принята" "$(detail "$SB" git.branch-rules)"
+rm -rf "$SB"
+
 # --- rm_targets: что команда удаляет ----------------------------------------
 rmt() { printf '%s' "$1" | python3 "$SCRIPTS/rm_targets.py" | tr '\n' ' '; }
 [ "$(rmt 'rm -rf build dist')" = "build dist " ] \
@@ -2511,6 +2624,58 @@ printf '{"hook_event_name":"SessionStart","cwd":"%s"}' "$WC/bare" | python3 "$SC
 [ ! -e "$WC/bare/.git/muagba-worktree-clean" ] || fail "worktree_clean hook: без деревьев агентов не no-op" ""
 sleep 1; rm -rf "$WC"
 
+# --- worktree_clean: деревья задач узнаются по branch-rules.json -------------
+# До 0.3.0 уборщик знал только `agent-*`: слитые деревья `feature-*` копились
+# рядом с брошенными, хотя правило проекта называет их так с самого начала.
+WC2=$(mktemp -d)
+git init -q --bare "$WC2/origin.git"
+git clone -q "$WC2/origin.git" "$WC2/m" 2>/dev/null
+WM2="$WC2/m"; w2() { git -C "$WM2" -c user.email=t@t -c user.name=t "$@"; }
+w2 commit -q --allow-empty -m init && w2 branch -M main && w2 push -q -u origin main 2>/dev/null
+mkdir -p "$WM2/.opencode/worktrees" "$WM2/.claude/worktrees"
+cp "$SCRIPTS/../template/.opencode/branch-rules.json" "$WM2/.opencode/"
+# Слитое дерево задачи и легаси-дерево уходят, неслитое остаётся.
+w2 worktree add -q -b feature/001-x "$WM2/.opencode/worktrees/feature-001-x" main 2>/dev/null
+printf 'x\n' > "$WM2/.opencode/worktrees/feature-001-x/x.txt"
+git -C "$WM2/.opencode/worktrees/feature-001-x" add x.txt
+git -C "$WM2/.opencode/worktrees/feature-001-x" -c user.email=t@t -c user.name=t commit -q -m x
+w2 merge -q --ff-only feature/001-x
+w2 worktree add -q -b fix/2 "$WM2/.opencode/worktrees/fix-2" main 2>/dev/null
+printf 'y\n' > "$WM2/.opencode/worktrees/fix-2/y.txt"
+git -C "$WM2/.opencode/worktrees/fix-2" add y.txt
+git -C "$WM2/.opencode/worktrees/fix-2" -c user.email=t@t -c user.name=t commit -q -m y
+w2 worktree add -q -b legacy/1 "$WM2/.claude/worktrees/legacy-1" main 2>/dev/null
+printf 'z\n' > "$WM2/.claude/worktrees/legacy-1/z.txt"
+git -C "$WM2/.claude/worktrees/legacy-1" add z.txt
+git -C "$WM2/.claude/worktrees/legacy-1" -c user.email=t@t -c user.name=t commit -q -m z
+w2 merge -q --ff-only legacy/1
+w2 push -q origin main 2>/dev/null
+OLD=$(date -d '-5 hours' +%Y%m%d%H%M 2>/dev/null || date -v-5H +%Y%m%d%H%M)
+for n in feature-001-x fix-2; do
+  touch -t "$OLD" "$WM2/.opencode/worktrees/$n" "$WM2/.git/worktrees/$n/index" "$WM2/.git/worktrees/$n/HEAD"
+done
+touch -t "$OLD" "$WM2/.claude/worktrees/legacy-1" "$WM2/.git/worktrees/legacy-1/index" "$WM2/.git/worktrees/legacy-1/HEAD"
+WOUT=$(python3 "$SCRIPTS/worktree_clean.py" run "$WM2")
+[ ! -d "$WM2/.opencode/worktrees/feature-001-x" ] \
+  || fail "worktree_clean: слитое дерево задачи (feature-*) не убрано" "$WOUT"
+[ ! -d "$WM2/.claude/worktrees/legacy-1" ] \
+  || fail "worktree_clean: слитое легаси-дерево не убрано" "$WOUT"
+[ -d "$WM2/.opencode/worktrees/fix-2" ] \
+  || fail "worktree_clean: неслитое дерево задачи убрано" "$WOUT"
+# Без проектного файла набор прежний: feature-* не трогаем.
+w2 worktree add -q -b feature/003-y "$WM2/.opencode/worktrees/feature-003-y" main 2>/dev/null
+printf 'q\n' > "$WM2/.opencode/worktrees/feature-003-y/q.txt"
+git -C "$WM2/.opencode/worktrees/feature-003-y" add q.txt
+git -C "$WM2/.opencode/worktrees/feature-003-y" -c user.email=t@t -c user.name=t commit -q -m q
+w2 merge -q --ff-only feature/003-y && w2 push -q origin main 2>/dev/null
+touch -t "$OLD" "$WM2/.opencode/worktrees/feature-003-y" \
+  "$WM2/.git/worktrees/feature-003-y/index" "$WM2/.git/worktrees/feature-003-y/HEAD"
+rm "$WM2/.opencode/branch-rules.json"
+python3 "$SCRIPTS/worktree_clean.py" run "$WM2" >/dev/null
+[ -d "$WM2/.opencode/worktrees/feature-003-y" ] \
+  || fail "worktree_clean: без проектного файла набор шаблонов расширился" ""
+rm -rf "$WC2"
+
 # --- роли: тело и описание, модель и усилие задаёт проект -------------------
 # В OpenCode модель выбирается проектом: agents.<роль>.model в opencode.jsonc.
 # Роль не должна нести Claude-поля: они молча не работают.
@@ -2743,6 +2908,7 @@ rm -rf "$HG"
 OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
 OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
 OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
+OUT=$(node "$HERE/branch.test.mjs" 2>&1) || fail "branch: единый источник правил веток и деревьев" "$OUT"
 
 # --- shell_split: класс команды без текста (журнал ожиданий) ----------------
 # Плагин зовёт этот CLI на permission.asked, чтобы preflight считал простой

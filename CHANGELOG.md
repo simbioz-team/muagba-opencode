@@ -17,6 +17,40 @@
 (`ADR-0009`), конвейер фич как чужой (`ADR-0010`), проба проверяет свойство
 проекта, а не наш файл (`ADR-0011`).
 
+## [0.3.0] — 2026-12-11
+
+### Добавлено
+
+- Единый машинный источник правил имён веток и деревьев —
+  `template/.opencode/branch-rules.json`: `protected`, шаблоны `branches` с
+  `<key>`/`<version>`, регулярка `key` и группы `worktrees` (agent, task,
+  legacy). Проект переопределяет файл `.opencode/branch-rules.json`.
+- `scripts/branch_rules.py` — загрузка, валидация схемы, `check-branch`,
+  `worktree-match`, `worktree-patterns`, разбор создающих ветку команд
+  общим лексером `shell_split.py`. Коды: 0 — ок, 2 — неверное имя или битые
+  правила, 1 — файла нет.
+- `scripts/branch_guard.sh` — новый хук: `git switch -c`, `git checkout -b/-B`,
+  `git branch <имя>`, `git worktree add -b`. Неверное имя — отказ с ожидаемым
+  шаблоном. Подключён в `src/server.ts` после `guard-bash.sh`.
+- `src/branches.ts` и тест `scripts/tests/branch.test.mjs`: `muagba_dispatch`
+  проверяет `feature`/`branch` до создания дерева и зовёт ветку и дерево по
+  правилам (`feature/<key>` → `feature-<key>`); неверное — ошибка.
+- `worktree_clean.py` узнаёт деревья задач (`feature-*`, `fix-*`) и группу
+  legacy (`.claude/worktrees/*`) из тех же правил; нет проектного файла —
+  прежний набор `agent-*`.
+- Проба `git.branch-rules` на Э0: файл есть, схема валидна, шаблоны
+  `branches` с `<key>` ловятся `worktrees.task`.
+
+### Ломающее
+
+- Новая проверка-гейт `git.branch-rules`: проект, который был зелёным,
+  покраснеет, пока не положит `.opencode/branch-rules.json` из каркаса.
+  Без проектного файла guard и уборщик ведут себя по-старому, а проба
+  называет файл и причину.
+- С файлом правил guard запрещает создание ветки вне шаблонов. Прежние
+  свободные имена (`wip/…`, `setup/…`) больше не создаются: проект правит
+  `branches` под свою схему.
+
 ## [0.2.2] — 2026-12-11
 
 ### Исправлено

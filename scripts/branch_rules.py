@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Единый машинный источник правил имён веток и рабочих деревьев.
+
+Правила лежат в `.opencode/branch-rules.json` проекта. Проект может
+переопределить их как угодно, но схема одна:
+
+    {
+      "protected": ["main", "develop"],
+      "branches": {"feature": "feature/<key>", "short": "fix/<key>",
+                   "release": "release-<version>"},
+      "key": "[A-Za-z0-9][A-Za-z0-9._-]*",
+      "worktrees": {"agent": ["agent-*", "muagba-*"],
+                    "task": ["feature-*", "fix-*"],
+                    "legacy": [".claude/worktrees/*"]}
+    }
+
+Поля, начинающиеся с `_`, — комментарии: JSON их не умеет, а объяснить
+происхождение правил в самом файле полезно.
+
+Ветка проверяется подстановкой в шаблон: `<key>` — выражение из `key`,
+`<version>` — номер версии (`1`, `1.2`, `1.2.3`). Дерево проверяется
+шаблонами `worktrees` (glob: `*`, `?`), отдельно по группам:
+
+  agent  — деревья, заведённые плагином без фичи (`muagba-<роль>-<время>`);
+  task   — деревья задач (`feature-<ключ>`, `fix-<ключ>`);
+  legacy — старый каталог `.claude/worktrees/*` на время переноса.
+
+Нет проектного файла — берётся дефолт каркаса
+`template/.opencode/branch-rules.json`. guard-bash при этом молчит: on/off
+правила решает проект, а не плагин.
+
+Вызовы:
+  branch_rules.py [--cwd DIR] validate
+  branch_rules.py [--cwd DIR] check-branch <имя>
+  branch_rules.py [--cwd DIR] worktree-match <имя>
+  branch_rules.py [--cwd DIR] worktree-patterns
+  branch_rules.py created-branches < команда   (для branch_guard.sh)
+
+Коды: 0 — ок, 2 — неверное имя или битые правила, 1 — файла правил нет.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+PLUGIN = HERE.parent
+DEFAULT_REL = Path("template") / ".opencode" / "branch-rules.json"
+PROJECT_REL = Path(".opencode") / "branch-rules.json"
+# Номер версии в `release-1.2.3`: цифры и точки. `v` не допускается — тег
+# `v1.2.3` ставится на ветку `release-1.2.3`, а не наоборот.
+VERSION = r"[0-9]+(?:\.[0-9]+)*"
+PLACEHOLDERS = ("<key>", "<version>")
+GROUPS = ("agent", "task", "legacy")
+
+
+class RulesNotFound(Exception):
+    """Файла правил нет ни в проекте, ни в каркасе."""
+
+
+class RulesError(Exception):
+    """Правила есть, но схема сломана: по ним нельзя ничего проверить."""
+
+
+@dataclass(frozen=True)
+class Rules:
+    protected: tuple[str, ...]
+    branches: dict[str, str]
+    key: str
+    worktrees: dict[str, tuple[str, ...]]
+    source: str
+    from_project: bool
+
+
+# --------------------------------------------------------------------------
+# Загрузка и валидация
+# --------------------------------------------------------------------------
+def project_file(root: str | os.PathLike | None) -> Path:
+    return Path(root or ".") / PROJECT_REL
+
+
+def default_file() -> Path:
+    return PLUGIN / DEFAULT_REL
+
+
+def find_file(root: str | os.PathLike | None, fallback: bool = True) -> tuple[Path, bool]:
+    """(файл, проектный ли он). Без fallback проектный файл обязателен."""
+    if root is not None:
+        p = project_file(root)
+        if p.is_file():
+            return p, True
+    if not fallback:
+        raise RulesNotFound(f"нет {project_file(root)}")
+    p = default_file()
+    if p.is_file():
+        return p, False
+    raise RulesNotFound(f"нет ни {project_file(root)}, ни {p}")
+
+
+def _is_str_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
+
+
+def validate(data) -> list[str]:
+    """Вернуть список причин, по которым схема не годится. Пусто — годится."""
+    if not isinstance(data, dict):
+        return ["правила должны быть объектом JSON"]
+    errors: list[str] = []
+    # `_note` и прочие `_`-поля — комментарии, а не правила.
+    unknown = sorted(k for k in data if not k.startswith("_")
+                     and k not in ("protected", "branches", "key", "worktrees"))
+    if unknown:
+        errors.append("неизвестные поля: " + ", ".join(unknown))
+
+    protected = data.get("protected")
+    if not _is_str_list(protected) or not protected:
+        errors.append("protected: нужен непустой список имён защищённых веток")
+
+    key = data.get("key")
+    if not isinstance(key, str) or not key.strip():
+        errors.append("key: нужно регулярное выражение для ключа задачи")
+    else:
+        try:
+            re.compile(key)
+        except re.error as e:
+            errors.append(f"key: битое регулярное выражение ({e})")
+
+    branches = data.get("branches")
+    if not isinstance(branches, dict) or not branches:
+        errors.append("branches: нужен непустой объект «вид → шаблон ветки»")
+    else:
+        for name, template in branches.items():
+            if not isinstance(template, str) or not template.strip():
+                errors.append(f"branches.{name}: шаблон ветки должен быть непустой строкой")
+                continue
+            found = re.findall(r"<[^>]*>", template)
+            bad = [p for p in found if p not in PLACEHOLDERS]
+            if bad:
+                errors.append(
+                    f"branches.{name}: неизвестная подстановка {', '.join(bad)}; "
+                    "допустимы только <key> и <version>")
+            elif not found:
+                errors.append(
+                    f"branches.{name}: в шаблоне «{template}» нет <key> или <version> — "
+                    "имя ветки нечем проверить")
+
+    worktrees = data.get("worktrees")
+    if not isinstance(worktrees, dict):
+        errors.append("worktrees: нужен объект с группами " + ", ".join(GROUPS))
+    else:
+        unknown_groups = sorted(k for k in worktrees if k not in GROUPS)
+        if unknown_groups:
+            errors.append("worktrees: неизвестные группы " + ", ".join(unknown_groups))
+        for group in GROUPS:
+            value = worktrees.get(group)
+            # Пустая группа допустима (у проекта нет таких деревьев), но само
+            # поле должно быть списком строк: иначе шаблон не отличить от опечатки.
+            if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() for x in value):
+                errors.append(f"worktrees.{group}: нужен список непустых glob-шаблонов")
+                continue
+            for pattern in value:
+                if re.search(r"[<>]", pattern):
+                    errors.append(
+                        f"worktrees.{group}: «{pattern}» — подстановки <key> не поддерживаются, "
+                        "нужен glob (*, ?)")
+    return errors
+
+
+def build(data, source: str, from_project: bool) -> Rules:
+    errors = validate(data)
+    if errors:
+        raise RulesError(f"{source}: " + "; ".join(errors))
+    worktrees = {group: tuple(data.get("worktrees", {}).get(group) or ())
+                 for group in GROUPS}
+    return Rules(
+        protected=tuple(data["protected"]),
+        branches=dict(data["branches"]),
+        key=str(data["key"]),
+        worktrees=worktrees,
+        source=source,
+        from_project=from_project,
+    )
+
+
+def load(root: str | os.PathLike | None = None,
+         fallback: bool = True) -> Rules:
+    path, from_project = find_file(root, fallback)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise RulesError(f"{path}: не читается ({e})") from e
+    except ValueError as e:
+        raise RulesError(f"{path}: битый JSON ({e})") from e
+    return build(data, str(path), from_project)
+
+
+# --------------------------------------------------------------------------
+# Сопоставление
+# --------------------------------------------------------------------------
+def _branch_regex(template: str, key: str) -> re.Pattern:
+    parts = re.split(r"(<key>|<version>)", template)
+    out = []
+    for part in parts:
+        if part == "<key>":
+            out.append(f"(?:{key})")
+        elif part == "<version>":
+            out.append(f"(?:{VERSION})")
+        elif part:
+            out.append(re.escape(part))
+    return re.compile("".join(out))
+
+
+def branch_templates(rules: Rules) -> dict[str, str]:
+    """Вид ветки → шаблон, как написано в правилах."""
+    return dict(rules.branches)
+
+
+def match_branch(rules: Rules, name: str) -> tuple[bool, str, str]:
+    """(подходит, вид ветки или protected, причина).
+
+    Защищённые ветки считаются допустимыми по имени: `main` и `develop` не
+    обязаны подходить под шаблон задачи. Создавать их локально можно — guard
+    запрещает только имена вне схемы.
+    """
+    name = str(name or "").strip()
+    if not name:
+        return False, "", "пустое имя ветки"
+    if name in rules.protected:
+        return True, "protected", f"защищённая ветка {name}"
+    for kind, template in rules.branches.items():
+        if _branch_regex(template, rules.key).fullmatch(name):
+            return True, kind, template
+    return False, "", ""
+
+
+def expected_branches(rules: Rules) -> list[str]:
+    return list(rules.branches.values())
+
+
+def worktree_patterns(rules: Rules) -> list[str]:
+    """Все шаблоны деревьев: агентские, задачи, старый каталог."""
+    out: list[str] = []
+    for group in GROUPS:
+        for pattern in rules.worktrees.get(group, ()):
+            if pattern not in out:
+                out.append(pattern)
+    return out
+
+
+def match_worktree(rules: Rules, name: str) -> tuple[bool, str, str]:
+    """(подходит, группа, шаблон).
+
+    Сверяется и полное имя, и последний сегмент: дерево зовётся `agent-x`
+    в `.opencode/worktrees/`, а правило легаси написано путём
+    `.claude/worktrees/*`.
+    """
+    value = str(name or "").strip().rstrip("/")
+    if not value:
+        return False, "", ""
+    candidates = [value]
+    base = value.rsplit("/", 1)[-1]
+    if base and base != value:
+        candidates.append(base)
+    for group in GROUPS:
+        for pattern in rules.worktrees.get(group, ()):
+            if any(fnmatch.fnmatchcase(c, pattern) for c in candidates):
+                return True, group, pattern
+    return False, "", ""
+
+
+def matches_patterns(patterns, name: str) -> bool:
+    """Шаблоны без объекта правил — для worktree_clean.py и тестов."""
+    value = str(name or "").strip().rstrip("/")
+    if not value:
+        return False
+    candidates = [value]
+    base = value.rsplit("/", 1)[-1]
+    if base and base != value:
+        candidates.append(base)
+    return any(fnmatch.fnmatchcase(c, p) for p in patterns for c in candidates)
+
+
+def consistency_errors(rules: Rules) -> list[str]:
+    """Шаблоны веток и деревьев должны говорить об одном и том же.
+
+    Проба `git.branch-rules` краснеет, если ветка `feature/<key>` даёт дерево,
+    которое не узнает ни один шаблон `worktrees.task`: cleaner молча перестал
+    бы убирать слитые деревья задач. Ветки без `<key>` (release) в рабочих
+    деревьях не живут — их режут в основном checkout.
+    """
+    errors: list[str] = []
+    task = rules.worktrees.get("task", ())
+    if not any(rules.worktrees.get(g) for g in GROUPS):
+        errors.append("worktrees: нет ни одного шаблона — cleaner не узнает деревьев")
+    for kind, template in rules.branches.items():
+        if "<key>" not in template:
+            continue
+        sample = template.replace("<key>", "x").replace("/", "-")
+        if not any(fnmatch.fnmatchcase(sample, p) for p in task):
+            errors.append(
+                f"ветка {kind} «{template}» даёт дерево {sample.replace('-x', '-*')}, "
+                f"а worktrees.task его не ловит: {list(task) or '(пусто)'}")
+    for group in ("agent", "task", "legacy"):
+        if not rules.worktrees.get(group) and group != "legacy":
+            errors.append(f"worktrees.{group}: пусто — такие деревья не узнаются")
+    return errors
+
+
+# --------------------------------------------------------------------------
+# Создание ветки по команде оболочки
+# --------------------------------------------------------------------------
+WRAPPERS = {"env", "command", "exec", "nohup", "time", "sudo", "doas"}
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                  "--config-env", "--super-prefix", "--exec-path"}
+
+
+def _strip_prefix(argv: list[str]) -> list[str]:
+    """Снять присваивания и обёртки: `A=1 sudo -u x git …` → `git …`."""
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+            i += 1
+            continue
+        if os.path.basename(token) in WRAPPERS:
+            i += 1
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 1
+            continue
+        break
+    return argv[i:]
+
+
+def _values(args: list[str], flags: tuple[str, ...]) -> list[str]:
+    """Значения флагов; поддерживается и `-b name`, и `-bname`, `--create=name`."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        for flag in flags:
+            if token == flag:
+                if i + 1 < len(args):
+                    out.append(args[i + 1])
+                break
+            if token.startswith(flag + "=") and len(token) > len(flag) + 1:
+                out.append(token[len(flag) + 1:])
+                break
+            if (len(flag) == 2 and token.startswith(flag)
+                    and not token.startswith("--") and len(token) > 2):
+                out.append(token[2:])
+                break
+        i += 1
+    return out
+
+
+def created_branches(command: str) -> list[str]:
+    """Имена веток, которые команда создаёт.
+
+    Составная команда разбирается общим лексером `shell_split.py`, а не
+    поиском подстроки: `echo "git switch -c x"` — не создание ветки, а
+    `git status && git checkout -b x` — создание.
+    """
+    from shell_split import segments
+
+    try:
+        simple = segments(command)
+    except Exception:
+        return []
+    out: list[str] = []
+    for seg in simple:
+        argv = _strip_prefix(seg)
+        if not argv or os.path.basename(argv[0]) != "git":
+            continue
+        i = 1
+        # Глобальные флаги git: `-C путь`, `-c key=value` и т. п.
+        while i < len(argv) and argv[i].startswith("-"):
+            if argv[i] in GIT_VALUE_OPTS and i + 1 < len(argv):
+                i += 2
+            else:
+                i += 1
+        if i >= len(argv):
+            continue
+        sub, args = argv[i], argv[i + 1:]
+        names: list[str] = []
+        if sub == "switch":
+            names = _values(args, ("-c", "--create"))
+        elif sub == "checkout":
+            names = _values(args, ("-b", "-B"))
+        elif sub == "branch":
+            # `git branch <new>`: имя — первый аргумент, и только если это не
+            # флаг. `git branch -a`, `-d old`, `-m old new` ветку не создают.
+            if args and not args[0].startswith("-"):
+                names = [args[0]]
+        elif sub == "worktree":
+            if args[:1] == ["add"]:
+                names = _values(args[1:], ("-b", "-B"))
+        for name in names:
+            name = name.strip()
+            if name and name not in out:
+                out.append(name)
+    return out
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+def _reason_branch(rules: Rules, name: str) -> str:
+    expected = ", ".join(expected_branches(rules))
+    return (
+        f"ветка '{name}' не соответствует правилам имён ({rules.source}).\n"
+        f"Ожидается один из шаблонов: {expected}\n"
+        f"где <key> — {rules.key}, <version> — {VERSION}.\n"
+        "Создание ветки с другим именем запрещено: имя ветки — это адрес, "
+        "по которому работу найдут ревьюер и слияние.")
+
+
+def _reason_worktree(rules: Rules, name: str) -> str:
+    patterns = worktree_patterns(rules) or ["(нет шаблонов)"]
+    return (
+        f"имя дерева '{name}' не соответствует правилам ({rules.source}).\n"
+        "Ожидается один из шаблонов: " + ", ".join(patterns))
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(argv if argv is not None else sys.argv[1:])
+    cwd = Path.cwd()
+    while args and args[0] in ("--cwd",):
+        if len(args) < 2:
+            print("--cwd: нужен путь", file=sys.stderr)
+            return 2
+        cwd = Path(args[1])
+        args = args[2:]
+    if args and args[0].startswith("--cwd="):
+        cwd = Path(args[0].split("=", 1)[1])
+        args = args[1:]
+    if not args:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command, rest = args[0], args[1:]
+
+    if command == "created-branches":
+        for name in created_branches(sys.stdin.read()):
+            print(name)
+        return 0
+
+    try:
+        rules = load(cwd)
+    except RulesNotFound as e:
+        print(f"правила веток не найдены: {e}", file=sys.stderr)
+        return 1
+    except RulesError as e:
+        print(f"правила веток битые: {e}", file=sys.stderr)
+        return 2
+
+    if command == "validate":
+        problems = consistency_errors(rules)
+        if problems:
+            print("правила веток не согласованы: " + "; ".join(problems), file=sys.stderr)
+            return 2
+        origin = "проект" if rules.from_project else "дефолт каркаса"
+        print(f"правила веток в порядке ({origin}): {rules.source}; "
+              f"веток {len(rules.branches)}, шаблонов деревьев "
+              f"{len(worktree_patterns(rules))}")
+        return 0
+
+    if command == "check-branch":
+        if not rest:
+            print("check-branch: нужно имя ветки", file=sys.stderr)
+            return 2
+        ok, kind, template = match_branch(rules, rest[0])
+        if not ok:
+            print(_reason_branch(rules, rest[0]), file=sys.stderr)
+            return 2
+        print(f"ветка '{rest[0]}' подходит: {template if kind != 'protected' else 'protected'}")
+        return 0
+
+    if command == "worktree-match":
+        if not rest:
+            print("worktree-match: нужно имя дерева", file=sys.stderr)
+            return 2
+        ok, group, pattern = match_worktree(rules, rest[0])
+        if not ok:
+            print(_reason_worktree(rules, rest[0]), file=sys.stderr)
+            return 2
+        print(f"дерево '{rest[0]}' подходит: {group} / {pattern}")
+        return 0
+
+    if command == "worktree-patterns":
+        for pattern in worktree_patterns(rules):
+            print(pattern)
+        return 0
+
+    print(f"неизвестная команда: {command}", file=sys.stderr)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

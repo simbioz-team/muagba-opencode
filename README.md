@@ -76,6 +76,9 @@
 - `protect-paths.sh` — правка путей из `.opencode/protected-paths.txt`;
 - `guard-bash.sh` — опасные команды, force-push, `reset --hard`, `clean -fd`,
   тяжёлые прогоны без слота;
+- `branch_guard.sh` — создание ветки не по шаблону
+  `.opencode/branch-rules.json`: `git switch -c`, `git checkout -b/-B`,
+  `git branch <имя>`, `git worktree add -b`; файла нет — хук молчит;
 - `frame_lock.py` — сторож файлов базы;
 - `permission.evaluate` — динамические запреты, `.env`, ночной режим;
 - гейт на `session.execution.succeeded` возвращает ход, если
@@ -105,6 +108,22 @@
 при необходимости — отдельный git worktree, и возвращает отчёт. С `feature:
 <ключ>` дерево называется `feature-<ключ>`, а ветка — `feature/<ключ>`; без
 него имя прежнее, `muagba-<роль>-<время>`, и ветка не создаётся.
+
+## Имена веток и деревьев
+
+Один машинный источник — `.opencode/branch-rules.json` проекта (заготовка в
+`template/.opencode/`). По нему:
+
+- `branch_guard.sh` не даёт создать ветку вне шаблонов (`feature/<key>`,
+  `fix/<key>`, `release-<version>`);
+- `muagba_dispatch` проверяет `feature`/`branch` до создания дерева и зовёт
+  ветку `feature/<key>`, а дерево — `feature-<key>`;
+- `worktree_clean.py` узнаёт деревья задач (`feature-*`, `fix-*`), агентов и
+  старый каталог `.claude/worktrees/*`;
+- проба `git.branch-rules` проверяет схему и согласованность шаблонов.
+
+Проект переопределяет файл под свою схему. Нет проектного файла — guard
+молчит, уборщик работает по прежнему `agent-*`, setup предупреждает.
 
 ## Ночь
 

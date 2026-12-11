@@ -25,6 +25,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import branch_rules  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Вердикты
@@ -443,6 +446,32 @@ def pr_git_commit(c: Ctx) -> V:
     if rc == 0 and out.isdigit() and int(out) > 0:
         return ok()
     return bad("нет ни одного коммита", "сделать первый коммит: от него считается любой диф")
+
+
+def pr_git_branch_rules(c: Ctx) -> V:
+    """Имена веток и деревьев заданы машинно и согласованы между собой.
+
+    Один источник нужен потому, что имя ветки — адрес работы: по нему
+    ревьюер находит сдачу, слияние вливает, плагин зовёт дерево, а уборщик
+    потом это дерево ищет. Разошедшиеся шаблоны расходятся молча.
+    """
+    rel = ".opencode/branch-rules.json"
+    if not c.exists(rel):
+        return bad("нет .opencode/branch-rules.json",
+                   "скопировать template/.opencode/branch-rules.json из каркаса: "
+                   "по нему проверяются имена новых веток и деревьев")
+    try:
+        rules = branch_rules.load(c.root, fallback=False)
+    except (branch_rules.RulesNotFound, branch_rules.RulesError) as e:
+        return bad(f"правила не читаются: {short(str(e))}",
+                   f"{rel}: схема protected, branches, key, worktrees")
+    problems = branch_rules.consistency_errors(rules)
+    if problems:
+        return bad("правила не согласованы: " + "; ".join(problems),
+                   "worktrees.task должен ловить деревья веток с <key>: "
+                   "feature/<key> → feature-<key>")
+    return ok(f"{len(rules.branches)} шаблонов веток, "
+              f"{len(branch_rules.worktree_patterns(rules))} шаблонов деревьев")
 
 
 # Э1 ------------------------------------------------------------------------
@@ -1823,6 +1852,8 @@ PROBES = [
     Probe("git.ignore", "Э0", "агентские записи в .gitignore",
           fills=(".gitignore", None), run=pr_git_ignore),
     Probe("git.commit", "Э0", "есть база, от которой считается диф", run=pr_git_commit),
+    Probe("git.branch-rules", "Э0", "имена веток и деревьев заданы машинно",
+          run=pr_git_branch_rules),
     Probe("git.protected", "Э0", "основная ветка защищена", kind=HUMAN, needs="remote",
           fills=("правило защиты ветки на хостинге", None)),
 

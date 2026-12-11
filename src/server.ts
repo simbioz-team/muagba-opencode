@@ -7,7 +7,7 @@ import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied } from "./night"
 import { evaluateBranchPolicy } from "./policy"
-import { branchName, worktreeName as worktreeNameFor } from "./worktree"
+import { BranchRulesError, planDispatch } from "./branches"
 import {
   greenKeys,
   looksLikeQuestion,
@@ -172,6 +172,22 @@ export default Plugin.define({
         if (result.code === 2) {
           logEvent("guard", { hook: "guard-bash", tool: "shell" })
           throw new Error(result.stderr.trim() || "muagba: command is blocked")
+        }
+        // Имя новой ветки — после разбора опасных команд: запрет на ветку
+        // не должен прятать запрет на `reset --hard` в той же строке.
+        const branchResult = await runScript(join(pluginRoot, "scripts", "branch_guard.sh"), {
+          cwd: root,
+          input: JSON.stringify({
+            tool_name: "Bash",
+            tool_input: { command: String(input.command ?? "") },
+            cwd: root,
+          }),
+          env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+          timeoutMs: 15_000,
+        })
+        if (branchResult.code === 2) {
+          logEvent("guard", { hook: "branch-guard", tool: "shell" })
+          throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
       }
     })
@@ -484,10 +500,25 @@ export default Plugin.define({
           const useWorktree = input.worktree !== false
           let directory: string | undefined
           let worktreeName: string | undefined
-          const feature = input.feature ? String(input.feature) : undefined
-          let branch = branchName(feature, input.branch)
+          // Имена проверяются до создания: битая ветка не должна оставить
+          // дерево, которое никто не найдёт. Источник правил — branch-rules.json.
+          let plan
+          try {
+            plan = planDispatch({
+              feature: input.feature ? String(input.feature) : undefined,
+              branch: input.branch ? String(input.branch) : undefined,
+              agent: String(input.agent),
+              projectDir: root,
+              pluginRoot,
+            })
+          } catch (error) {
+            if (error instanceof BranchRulesError) throw new Error(`muagba: ${error.message}`)
+            throw error
+          }
+          const feature = plan.feature
+          let branch = plan.branch
           if (useWorktree) {
-            worktreeName = worktreeNameFor(feature, branch, String(input.agent), Date.now())
+            worktreeName = plan.worktree
             const wt = await ctx.worktree.create({ projectID, name: worktreeName })
             directory = wt.directory
             // OpenCode создаёт worktree в detached HEAD. Без именованной ветки
