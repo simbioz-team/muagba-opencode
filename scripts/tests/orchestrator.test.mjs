@@ -1,0 +1,136 @@
+import assert from "node:assert/strict"
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
+import {execFileSync} from "node:child_process"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {orchestration} from "../../src/orchestration.ts"
+import {route} from "../../src/routing.ts"
+import {managed} from "../../src/managed.ts"
+
+const catalog = ["cheap","deep"].map(id => ({
+  providerID:"p",id,capabilities:{tools:true},variants:[{id:"low"},{id:"high"}],limit:{context:8000},
+}))
+const policy = {version:1,profiles:{
+  standard:{normal:["p/cheap#medium","p/cheap#low"]},expert:{high:["p/deep#high"]},
+}}
+const work = {kind:"implementation",risk:[],resources:["src/a.ts"]}
+assert.equal(route(policy,catalog,work).model.variant,"low")
+assert.equal(route(policy,catalog,{...work,risk:["transactions"]}).agent,"implementer-deep")
+assert.throws(() => route(policy,catalog,{...work,minContext:9000}), /No eligible/)
+assert.throws(() => route(policy,[],work), /No eligible/)
+const dir = mkdtempSync(join(tmpdir(),"muagba-orchestration-"))
+try {
+  let e = orchestration(dir)
+  const scope = {task:"T",assignment:"A",run:"R"}
+  const steps = ["S03","S03.01","S03.02"].map((id,i) => ({
+    id,title:id,...work,parent:i ? "S03": undefined,needs:i ? ["S03"] : [],
+  }))
+  const control = (action,input={}) => e.control(scope,"boss",action,input)
+  const reserve = id => e.reserve(scope,"boss",id,policy,catalog)
+  assert.throws(() => control("plan",{steps:[{...steps[0],needs:["S03"]}]}),/cyclic/)
+  assert.deepEqual(control("plan",{steps}).ready,["S03"])
+  assert.throws(() => reserve("S03.01"),/not ready/)
+  function charge(sessionID,cost,model) {
+    const data = {sessionID,assistantMessageID:"msg-"+cost,model,started:1}
+    e.collect({type:"session.step.started",data})
+    const end = {type:"session.step.ended",created:4,data:{...data,cost,
+      tokens:{input:1,output:2,reasoning:3,cache:{read:4,write:5}}}}
+    e.collect(end)
+    e.collect(end)
+    e.collect({...end,type:"session.usage.updated"})
+  }
+  function perform(step,cost,action="accept") {
+    const {attempt:a} = reserve(step)
+    assert.throws(() => reserve(step), /not ready/)
+    if (step==="S03.01") assert.throws(() => reserve("S03.02"), /overlapping/)
+    const sessionID = step+"-"+a.number
+    e.patch(scope,"boss",step,a.number,{sessionID,status:"running"})
+    const input = {step,attempt:a.number,evidence:"verified",reason:"repeated-defect"}
+    assert.throws(() => control("accept",input), /finished/)
+    charge(sessionID,cost,a.route.model)
+    e.finish(sessionID,"checking")
+    control(action,input)
+    return a.route.model
+  }
+  perform("S03",0.1)
+  perform("S03.01",0.2,"rework")
+  e = orchestration(dir)
+  assert.equal(perform("S03.01",0.3).id,"deep")
+  perform("S03.02",0.4)
+  charge("boss",0.15,catalog[1])
+  assert.equal(control("close").complete,true)
+  e.control({...scope,task:"other"},"boss","plan",{steps})
+  charge("boss",null,catalog[0])
+  const r = JSON.parse(e.stats(scope,"detail"))
+  assert.equal(r.total.recordedUSD,1.15)
+  assert.equal(r.total.calls,5)
+  assert.equal(r.total.tokens,75)
+  assert.equal(r.groups.find(g => g.dimension==="step" && g.key.at(-1)==="S03").recordedUSD,1)
+  assert.equal(JSON.parse(e.stats({task:"other"})).total.unpriced,1)
+  assert.equal(e.stats(scope,"csv").split("\n").length,6)
+  const prices = new Map([["p/cheap",[{input:1,output:2,cache:{read:1,write:1}}]]])
+  assert.equal(JSON.parse(e.stats(scope,"detail",prices)).calls[0].estimatedUSD,20/1e6)
+  assert.equal(JSON.parse(e.stats({task:"T",until:4})).total.calls,0)
+  const aux = {sessionID:"boss",source:"compaction",model:catalog[0],cost:0.05,
+    tokens:{input:50,output:2,reasoning:0,cache:{read:0,write:0}}}
+  e.collect({type:"session.compaction.ended",id:"compact",created:6,data:aux})
+  e.collect({type:"session.usage.recorded",id:"usage",created:7,data:aux})
+  assert.equal(JSON.parse(e.stats({task:"other",from:5})).total.calls,1)
+
+  // Exercise the real tool boundary, Git and gate with a simulated session transport.
+  const root = join(dir,"project")
+  mkdirSync(join(root,".opencode"),{recursive:true})
+  assert.equal(managed({},root,async()=>catalog),undefined)
+  writeFileSync(join(root,".opencode","routing.json"),JSON.stringify(policy))
+  writeFileSync(join(root,".opencode","check.sh"),"test -f result.txt\n")
+  function git(cwd,...args) {
+    return execFileSync("git",["-c","user.name=Test","-c","user.email=t@example.org",...args],
+      {cwd,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim()
+  }
+  git(root,"init","-q")
+  git(root,"add",".opencode")
+  git(root,"commit","-qm","initial")
+  const parent = {projectID:"project",permissions:[{action:"shell",resource:"push",effect:"deny"}]}
+  let child, prompts = 0, mismatch = true
+  const ctx = {
+    location:{project:{id:"project"}},
+    worktree:{create:async({name})=>{
+      const directory = join(dir,name)
+      git(root,"worktree","add","--detach",directory,"HEAD")
+      return {directory}
+    }},
+    session:{
+      get:async({sessionID})=>sessionID==="boss"?parent:child,
+      create:async input=>{
+        child = {...parent,...input,id:"child"+input.title}
+        if (mismatch) child.model=catalog[1]
+        return child
+      },
+      move:async({directory})=>{child.location={directory}},
+      prompt:async()=>{prompts++},
+    },
+  }
+  const plugin = managed(ctx,root,async()=>catalog)
+  const tools = {}
+  plugin.register({add:t=>{tools[t.name]=t}})
+  async function run(action,body={}) {
+    return JSON.parse((await tools.muagba_run.execute({...scope,action,...body},{sessionID:"boss"})).content)
+  }
+  await run("plan",{steps:[steps[0]]})
+  const job = {step:"S03",prompt:"create result",branch:"fix/test1"}
+  await assert.rejects(run("dispatch",job),/Unexpected child/)
+  assert.equal(prompts,0)
+  await run("rework",{step:job.step,attempt:1,evidence:"model unavailable",reason:"infrastructure"})
+  mismatch=false
+  const [result] = await run("advance",{jobs:[{...job,branch:"fix/test2"}]})
+  assert.equal(prompts,1)
+  assert.equal(child.permissions[0].effect,"deny")
+  const location = result.directory
+  writeFileSync(join(location,"result.txt"),"ok")
+  git(location,"add","result.txt")
+  git(location,"commit","-qm","result")
+  await plugin.complete(result.sessionID,child)
+  assert.equal((await run("status")).steps[0].attempts[1].gate,"pass")
+  writeFileSync(join(location,"result.txt"),"changed")
+  await assert.rejects(run("accept",{step:job.step,attempt:2,evidence:"ok"}),/changed since gate/)
+} finally { rmSync(dir,{recursive:true,force:true}) }

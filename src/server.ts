@@ -8,6 +8,7 @@ import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied } from "./night"
 import { evaluateBranchPolicy } from "./policy"
 import { BranchRulesError, planDispatch } from "./branches"
+import { managed } from "./managed"
 import {
   greenKeys,
   looksLikeQuestion,
@@ -476,8 +477,10 @@ export default Plugin.define({
       })
     })
 
+    const managedRun = managed(ctx, root, listModels)
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
+      managedRun?.register(editor)
       editor.add({
         name: "muagba_dispatch",
         description:
@@ -530,7 +533,7 @@ export default Plugin.define({
                 try {
                   execFileSync("git", ["-C", directory, "switch", branch], { stdio: "ignore" })
                 } catch {
-                  branch = undefined
+                  throw new Error(`muagba: cannot switch to ${branch} in ${directory}`)
                 }
               }
             }
@@ -544,9 +547,11 @@ export default Plugin.define({
             await ctx.session.move({ sessionID: child.id, directory })
           }
           await ctx.session.prompt({ sessionID: child.id, text: input.prompt })
+          let waited = false
           if (input.wait) {
             try {
               await (ctx.session as any).wait({ sessionID: child.id })
+              waited = true
             } catch {
               // wait is experimental; the parent still receives the report.
             }
@@ -558,7 +563,7 @@ export default Plugin.define({
               feature: feature ?? null,
               worktree: directory ?? null,
               branch: branch ?? null,
-              waited: Boolean(input.wait),
+              waited,
             }),
           }
         },
@@ -736,6 +741,15 @@ export default Plugin.define({
       try {
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
           const data: any = (e as any).data ?? {}
+          if (managedRun && data.sessionID) {
+            try {
+              managedRun.engine.collect(e)
+              if (e.type === "session.execution.failed" || e.type === "session.execution.interrupted")
+                managedRun.engine.finish(data.sessionID, "failed", e.type)
+            } catch (error) {
+              logEvent("managed_error", { session_id: data.sessionID, error: String(error) })
+            }
+          }
           if (e.type === "session.created") {
             if (data.projectID !== projectID) continue
             const meta: SessionMeta = {
@@ -932,6 +946,14 @@ export default Plugin.define({
                 model: info?.model,
                 tokens: info?.tokens,
               })
+            }
+            if (managedRun && meta.parentID) {
+              try {
+                if (await managedRun.complete(sessionID, info)) continue
+              } catch (error) {
+                logEvent("managed_error", { session_id:sessionID, error:String(error) })
+                continue
+              }
             }
             if (meta.parentID && !IMPLEMENTER_ROLES.has(String(meta.agent))) continue
             await gateSession(sessionID, meta, meta.location || root)

@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { agentDir } from "./config"
-import { runScript } from "./adapter"
+import { agentDir } from "./config.ts"
+import { runScript } from "./adapter.ts"
 
 export interface GateResult {
   ok: boolean

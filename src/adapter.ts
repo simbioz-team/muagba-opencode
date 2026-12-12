@@ -47,7 +47,8 @@ export function runScript(script: string, options: RunOptions): Promise<RunResul
       if (timer) clearTimeout(timer)
       resolve({ code: code ?? 1, stdout, stderr, timedOut })
     })
-    child.stdin.end(options.input ?? "")
+    // Do not write an empty buffer to a short-lived check that already closed stdin.
+    child.stdin.end(options.input)
   })
 }
 

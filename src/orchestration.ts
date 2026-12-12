@@ -1,0 +1,189 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, appendFileSync } from "node:fs"
+import { join } from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { modelName, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
+import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
+
+export type Step = Work & {
+  id: string; parent?: string; title: string; needs?: string[]
+  resources?: string[]
+}
+type Attempt = {
+  number: number; started: number; sessionID?: string; branch?: string; directory?: string; base?: string
+  route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
+  evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
+}
+type Run = Scope & { coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean; closed?: boolean; conclusion?: string }
+type State = { runs: Run[] }
+const scopeKeys = ["task", "assignment", "run"] as const
+const same = (a: Scope, b: Scope) => scopeKeys.every(k => a[k] === b[k])
+const scopeOf = ({task, assignment, run}: Scope) => ({task, assignment, run})
+const active = (attempt?: Attempt) => attempt && ["starting", "running"].includes(attempt.status)
+const current = (step: Run["steps"][number]) => step.attempts.at(-1)
+const validID = (id: string) => typeof id === "string" && /^[\p{L}\d][\p{L}\d_.:-]{0,127}$/u.test(id)
+
+function validate(steps: Step[]) {
+  if (!Array.isArray(steps) || !steps.length || steps.length > 500) throw new Error("Expected 1–500 steps")
+  const ids = new Map(steps.map(s => [s.id, s]))
+  if (ids.size !== steps.length) throw new Error("Duplicate step")
+  for (const s of steps) {
+    if (!validID(s.id) || s.id === "orchestration" || !s.title?.trim()) throw new Error("Invalid step id/title")
+    if (select(s).writer && !s.resources?.length) throw new Error(`List shared files/resources for ${s.id}`)
+    for (const value of s.resources ?? []) if (!value.trim()) throw new Error("Empty resource")
+  }
+  for (const edges of [(s: Step) => s.needs ?? [], (s: Step) => s.parent ? [s.parent] : []]) {
+    const done = new Set<string>()
+    function visit(id: string, path: Set<string>) {
+      if (done.has(id)) return
+      if (!ids.has(id) || path.has(id)) throw new Error(`Unknown or cyclic step: ${id}`)
+      path.add(id)
+      for (const child of edges(ids.get(id)!)) visit(child, path)
+      path.delete(id)
+      done.add(id)
+    }
+    for (const id of ids.keys()) visit(id, new Set())
+  }
+}
+
+export function orchestration(dir: string) {
+  const logs = join(dir, "logs")
+  const file = join(logs, "execution.json")
+  const usageFile = join(logs, "usage.jsonl")
+  const load = (): State => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { runs: [] }
+  // No async work inside a transaction. Reserve the attempt before creating a tree/session.
+  function update<T>(fn: (state: State) => T) {
+    mkdirSync(logs, { recursive: true })
+    const lock = file + ".lock"
+    writeFileSync(lock, String(process.pid), { flag: "wx" })
+    try {
+      const state = load()
+      const result = fn(state)
+      const tmp = `${file}.${randomUUID()}`
+      writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 })
+      renameSync(tmp, file)
+      return result
+    } finally { unlinkSync(lock) }
+  }
+  function find(state: State, scope: Scope, coordinator: string) {
+    const run = state.runs.find(r => same(r, scope))
+    if (!run || run.coordinator !== coordinator) throw new Error("Unknown run for this coordinator")
+    return run
+  }
+  function status(run: Run) {
+    const accepted = new Set(run.steps.filter(s => current(s)?.status === "accepted").map(s => s.id))
+    const ready = run.paused || run.closed ? [] : run.steps.filter(s =>
+      (!current(s) || current(s)?.status === "rework") && (s.needs ?? []).every(id => accepted.has(id)))
+    return { ...run, ready: ready.map(s => s.id), complete: accepted.size === run.steps.length }
+  }
+  function worker(state: State, sessionID: string) {
+    for (const run of state.runs) for (const step of run.steps) {
+      const attempt = step.attempts.find(a => a.sessionID === sessionID)
+      if (attempt) return { run, step, attempt }
+    }
+  }
+  function binding(sessionID: string): Binding | undefined {
+    const state = load()
+    const w = worker(state, sessionID)
+    if (w) {
+      const m = w.attempt.route.model
+      return { ...scopeOf(w.run), step: w.step.id, attempt: w.attempt.number, sessionID,
+        role: w.attempt.route.agent, requested: modelName(m)! }
+    }
+    const run = state.runs.find(r => !r.closed && r.coordinator === sessionID)
+    if (run) return { ...scopeOf(run), step: "orchestration", attempt: 1, sessionID, role: "coordinator" }
+  }
+  const collect = usageCollector(binding, row => appendFileSync(usageFile, JSON.stringify(row) + "\n", {mode: 0o600}))
+  return {
+    collect,
+    worker: (id: string) => worker(load(), id),
+    control(scope: Scope, coordinator: string, action: string, input: any) {
+      if (action === "status") return status(find(load(), scope, coordinator))
+      return update(state => {
+        if (action === "plan") {
+          if (!scopeKeys.every(k => validID(scope[k]))) throw new Error("Invalid task/assignment/run")
+          if (state.runs.some(r => same(r, scope) || (!r.closed && (r.coordinator === coordinator ||
+              (r.task === scope.task && r.assignment === scope.assignment)))) ||
+              worker(state, coordinator)) throw new Error("Run exists or session is already bound; request status")
+          validate(input.steps)
+          state.runs.push({ ...scopeOf(scope), coordinator, paused: false,
+            steps: input.steps.map((s: Step) => ({ ...s, attempts: [] })) })
+        }
+        const run = find(state, scope, coordinator)
+        if (run.closed) throw new Error("Closed run")
+        if (action === "pause" || action === "resume") run.paused = action === "pause"
+        if (action === "close") {
+          if (run.steps.some(s => active(current(s)))) throw new Error("Workers still active")
+          if (!status(run).complete && !input.evidence?.trim()) throw new Error("Give a reason to close unfinished work")
+          run.closed = true
+          run.conclusion = input.evidence
+        }
+        if (action === "accept" || action === "rework") {
+          const step = run.steps.find(s => s.id === input.step)
+          const a = step && current(step)
+          if (!a || a.number !== input.attempt || !input.evidence?.trim() ||
+              !(action === "accept" ? ["checking"] : ["checking","failed","blocked"]).includes(a.status))
+            throw new Error("Expected current finished attempt and evidence")
+          a.evidence = input.evidence
+          a.status = action === "accept" ? "accepted" : "rework"
+          if (action === "rework") a.reason = input.reason ?? "correction"
+        }
+        return status(run)
+      })
+    },
+    reserve(scope: Scope, coordinator: string, id: string, policy: Policy, catalog: CatalogModel[]) {
+      return update(state => {
+        const run = find(state, scope, coordinator)
+        if (!status(run).ready.includes(id)) throw new Error("Step is not ready")
+        const step = run.steps.find(s => s.id === id)!
+        const choice = route(policy, catalog, step, current(step)?.reason === "repeated-defect")
+        const limits = { workers: 6, writers: 3, experts: 2, attempts: 3, ...policy.limits }
+        if (Object.values(limits).some(n => !Number.isSafeInteger(n) || n < 1)) throw new Error("Invalid limits")
+        const running = state.runs.flatMap(r => r.steps).filter(s => active(current(s)))
+        if (step.attempts.length >= limits.attempts || running.length >= limits.workers ||
+            (choice.writer && running.filter(s => current(s)!.route.writer).length >= limits.writers) ||
+            (choice.profile === "expert" && running.filter(s => current(s)!.route.profile === "expert").length >= limits.experts) ||
+            running.some(s => (choice.writer || current(s)!.route.writer) &&
+              s.resources?.some(resource => step.resources?.includes(resource))))
+          throw new Error("Attempt/resource limit or overlapping work")
+        const attempt: Attempt = { number: step.attempts.length + 1, started: Date.now(),
+          route: choice, status: "starting" }
+        step.attempts.push(attempt)
+        return { step, attempt, policyHash: createHash("sha256").update(JSON.stringify(policy)).digest("hex") }
+      })
+    },
+    patch(scope: Scope, coordinator: string, stepID: string, number: number, changes: Partial<Attempt>) {
+      update(state => {
+        const step = find(state, scope, coordinator).steps.find(s => s.id === stepID)!
+        const a = current(step)
+        if (a?.number !== number || !active(a)) throw new Error("Attempt no longer active")
+        Object.assign(a, changes)
+      })
+    },
+    finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string) {
+      if (!existsSync(file) || !active(worker(load(), sessionID)?.attempt)) return
+      update(state => {
+        const w = worker(state, sessionID)
+        if (w && active(w.attempt)) Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head })
+      })
+    },
+    stats(filter: UsageFilter, format: string, prices?: Prices) {
+      const parents = new Map<string, string>()
+      const steps = new Map<string, Step>()
+      for (const r of load().runs) for (const s of r.steps) {
+        const key = JSON.stringify([r.task,r.assignment,r.run,s.id])
+        if (s.parent) parents.set(key, s.parent)
+        steps.set(key, s)
+      }
+      const rows: Usage[] = existsSync(usageFile)
+        ? readFileSync(usageFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : []
+      const result = report(rows, parents, filter, prices)
+      if (format === "csv") return csv(result.calls)
+      for (const group of result.groups) {
+        if (group.dimension !== "step") continue
+        const step = steps.get(JSON.stringify(group.key))
+        if (step) Object.assign(group, {title:step.title, kind:step.kind, parent:step.parent})
+      }
+      return JSON.stringify(format === "detail" ? result : { total: result.total, groups: result.groups })
+    },
+  }
+}
