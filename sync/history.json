@@ -3,7 +3,8 @@
     "04731dd54e20803826e9fa595fe01b027e0dc53487b88f029b2c22b8c9dff75e"
   ],
   ".opencode/check-run.sh": [
-    "04af46b87f2d76fca9c1deace62f39a7da7abda163843019cddac7ec6dd2e609"
+    "04af46b87f2d76fca9c1deace62f39a7da7abda163843019cddac7ec6dd2e609",
+    "e975ab678ec92025fede4f4eb83865445fe33da52660f93ac90db57f42cb129e"
   ],
   ".opencode/check-codes.py": [
     "4a73c49d05fb1491f43c7f2ad4b5bf2cc3f1cc3c9d28b3f21218d46c32b0c8f6"

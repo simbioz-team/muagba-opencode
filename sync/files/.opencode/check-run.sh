@@ -81,14 +81,29 @@ fi
 
 # run <команда…>: тот же контракт, что и у проекта, плюс учёт шагов.
 run() {
+  _muagba_run "$*" "$@"
+}
+
+# run_label <подпись> <команда…>: то же, но подпись своя — для шагов, которые
+# проект запускает не напрямую, а через обёртку вроде run_in (команда в
+# подкаталоге). Номер шага и продолжение считаются так же.
+run_label() {
+  local label=$1
+  shift
+  _muagba_run "$label" "$@"
+}
+
+_muagba_run() {
+  local label=$1
+  shift
   _muagba_step=$((_muagba_step + 1))
   if [ "$_muagba_step" -lt "$_muagba_resume_at" ]; then
-    echo "==> $* (пропущено: зелёное в прошлом прогоне)"
+    echo "==> $label (пропущено: зелёное в прошлом прогоне)"
     return 0
   fi
-  echo "==> $*"
+  echo "==> $label"
   if ! "$@"; then
-    _muagba_write failed "$_muagba_step" "$*"
+    _muagba_write failed "$_muagba_step" "$label"
     echo "проверка: упал шаг $_muagba_step — продолжить с него: MUAGBA_CHECK_RESUME=1 $0" >&2
     exit 1
   fi

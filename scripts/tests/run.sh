@@ -3016,6 +3016,17 @@ SH
   echo '# меняет дерево' >> check.sh
   out=$(MUAGBA_CHECK_RESUME=1 ./check.sh 2>&1)
   printf '%s' "$out" | grep -q 'пропущено' && { echo "пропуск при изменённом дереве"; exit 1; }
+
+  # run_label: своя подпись в состоянии — для шагов через run_in
+  cat > label.sh <<'SH'
+#!/usr/bin/env bash
+. ./check-run.sh
+run_label "(frontend) tsc" sh -c 'exit 3'
+SH
+  chmod +x label.sh
+  ./label.sh >/dev/null 2>&1
+  [ "$(sed -n 's/^label=//p' "$(git rev-parse --absolute-git-dir)/muagba-check-state")" = "(frontend) tsc" ] \
+    || { echo "run_label: подпись не записана"; exit 1; }
   exit 0
 ) || fail "check-run: продолжение с упавшего шага" "$msg"
 rm -rf "$CR"
