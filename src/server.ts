@@ -9,6 +9,8 @@ import { nightDenied } from "./night"
 import { evaluateBranchPolicy } from "./policy"
 import { BranchRulesError, planDispatch } from "./branches"
 import { managed } from "./managed"
+import { Progress } from "./progress-rpc"
+import { readTaskProgress } from "./task-progress"
 import {
   greenKeys,
   looksLikeQuestion,
@@ -67,6 +69,24 @@ export default Plugin.define({
     const root = ctx.location.directory
     const projectID = ctx.location.project?.id
     const pluginRoot = PLUGIN_ROOT
+    await ctx.rpc.register(Progress, {
+      snapshot: async (input) => {
+        const { sessionID } = input as { sessionID: string }
+        let session = await ctx.session.get({ sessionID }).catch(() => undefined)
+        if (!session || (projectID ? session.projectID !== projectID : session.location?.directory !== root)) {
+          return { progress: null }
+        }
+        while (session.parentID) {
+          const parent = await ctx.session.get({ sessionID: session.parentID }).catch(() => undefined)
+          if (!parent || (projectID ? parent.projectID !== projectID : parent.location?.directory !== root)) {
+            return { progress: null }
+          }
+          session = parent
+        }
+        const directory = session.location?.directory ?? root
+        return { progress: readTaskProgress(directory, session.id) }
+      },
+    })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
       if (!hasLogs(root)) return
       const record = {

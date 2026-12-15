@@ -1,117 +1,121 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { Show } from "solid-js"
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { createResource, For, Show } from "solid-js"
+import { Progress } from "./progress-rpc"
+import type { TaskProgress } from "./task-progress"
 
-type Counts = { spec: string; done: number; running: number; left: number; agents: string[] }
+const icons = { done: "✓", running: "↻", checking: "●", blocked: "!", accepted: "◇", pending: "○" }
+const labels = { done: "", running: "", checking: "на проверке", blocked: "заблокировано", accepted: "шаги приняты", pending: "" }
+const sidebarOrder = ["running", "checking", "blocked", "accepted", "done", "pending"]
 
-function journalPath(root: string): string {
-  return join(root, ".opencode", "logs", "agents.jsonl")
+function doneCount(progress: TaskProgress) {
+  return progress.tasks.filter(task => task.status === "done").length
 }
 
-function readCounts(root: string, sessionID: string): Counts {
-  const specs = join(root, "specs")
-  let spec = ""
-  let done = 0
-  let left = 0
-  if (existsSync(specs)) {
-    const dirs = readdirSync(specs)
-      .filter((name) => /^\d{3}/.test(name))
-      .sort()
-      .reverse()
-    for (const dir of dirs) {
-      const file = join(specs, dir, "tasks.md")
-      if (!existsSync(file)) continue
-      const text = readFileSync(file, "utf8")
-      spec = dir.slice(0, 3)
-      done = (text.match(/^\s*-\s*\[[xX]\]/gm) ?? []).length
-      left = (text.match(/^\s*-\s*\[ \]/gm) ?? []).length
-      break
-    }
-  }
-
-  const live = new Map<string, string>()
-  const path = journalPath(root)
-  if (existsSync(path)) {
-    try {
-      const size = statSync(path).size
-      const fd = readFileSync(path)
-      const text = fd.subarray(Math.max(0, size - 200_000)).toString("utf8")
-      for (const line of text.split("\n")) {
-        if (!line.trim()) continue
-        try {
-          const record = JSON.parse(line)
-          const id = record.agent_id
-          if (!id) continue
-          if (record.session_id && record.session_id !== sessionID) continue
-          if (record.event === "SubagentStart" && String(record.agent_type ?? "").includes("implementer")) {
-            live.set(id, String(record.agent_type ?? ""))
-          } else if (record.event === "SubagentStop") {
-            live.delete(id)
-          }
-        } catch {
-          // ignore a torn journal line
-        }
-      }
-    } catch {
-      // the panel must not crash the TUI
-    }
-  }
-  return { spec, done, running: live.size, left, agents: [...live.values()] }
-}
-
-function ProgressPanel(props: { panel: any; compact: () => boolean }) {
+function TaskList(props: { progress: TaskProgress; compact: boolean; sidebar?: boolean }) {
   const context = usePlugin()
-  const root = context.location?.directory ?? ""
-  const counts = () => readCounts(root, props.panel.sessionID)
-  const line = () => {
-    const c = counts()
-    if (!c.spec) return "MUAGBA · спеки нет"
-    return `MUAGBA · ${c.spec} ✓${c.done} ⏵${c.running} ○${c.left}`
+  const done = () => doneCount(props.progress)
+  const percent = () => Math.floor(100 * done() / props.progress.tasks.length)
+  const bar = () => {
+    const filled = Math.floor(percent() / 10)
+    return "━".repeat(filled) + "░".repeat(10 - filled)
   }
+  const rows = () => props.sidebar
+    ? [...props.progress.tasks].sort((a, b) => sidebarOrder.indexOf(a.status) - sidebarOrder.indexOf(b.status)).slice(0, 10)
+    : props.progress.tasks
+  const remaining = () => props.progress.tasks.length - rows().length
+
   return (
-    <box flexDirection="column" paddingLeft={1}>
-      <text fg={context.theme.text.base}>{line()}</text>
-      <Show when={!props.compact() && counts().agents.length > 0}>
-        <text fg={context.theme.text.base}>{counts().agents.join(", ")}</text>
+    <box flexDirection="column">
+      <text fg={context.theme.text.base}>{`Задачи ${props.progress.feature}  ${done()}/${props.progress.tasks.length}`}</text>
+      <text fg={context.theme.text.base}>{`${bar()}  ${percent()}%`}</text>
+      <For each={rows()}>
+        {(task) => {
+          const details = () => [
+            labels[task.status],
+            task.roles.join(", "),
+            task.tokens == null ? "" : `${task.tokens.toLocaleString("ru-RU")} ток.`,
+          ].filter(Boolean).join(" · ")
+          return (
+            <box flexDirection="column">
+              <text fg={context.theme.text.base} wrapMode={props.sidebar ? "none" : "word"}>
+                {`${icons[task.status]} ${task.id}  ${task.title}`}
+              </text>
+              <Show when={!props.compact && details()}>
+                <text fg={context.theme.text.base} wrapMode={props.sidebar ? "none" : "word"}>{`  ${details()}`}</text>
+              </Show>
+            </box>
+          )
+        }}
+      </For>
+      <Show when={remaining() > 0}>
+        <text fg={context.theme.text.base}>{`Ещё ${remaining()} · /progress`}</text>
       </Show>
     </box>
-  )
-}
-
-function StatusLine() {
-  const context = usePlugin()
-  const root = context.location?.directory ?? ""
-  const counts = () => readCounts(root, "")
-  return (
-    <Show when={counts().spec}>
-      <text fg={context.theme.text.base}>
-        {`${counts().spec} ✓${counts().done} ⏵${counts().running} ○${counts().left}`}
-      </text>
-    </Show>
   )
 }
 
 export default Plugin.define({
   id: "muagba.base.tui",
   setup(context) {
-    const [settings, update] = context.storage.store("progress", {
-      initial: { compact: false },
+    const [settings, update] = context.storage.store("progress", { initial: { compact: false } })
+    const compact = () => (typeof settings === "function" ? settings() : settings).compact
+    const activeSession = () => {
+      const route = context.ui.router.current()
+      return route.type === "session" ? route.sessionID : undefined
+    }
+    const [snapshot, { refetch }] = createResource(activeSession, async (sessionID) => {
+      const location = context.data.session.get(sessionID)?.location ?? context.location
+      try {
+        const result = await context.client.rpc(Progress).snapshot(
+          { sessionID }, { location, signal: AbortSignal.timeout(3_000) },
+        ) as { progress: TaskProgress | null }
+        return { sessionID, progress: result.progress }
+      } catch {
+        // The server or the plugin can be temporarily unavailable during reload.
+        return { sessionID, progress: null }
+      }
     })
-    const compact = () => settings().compact
+    const progress = (sessionID = activeSession()) => {
+      const data = snapshot.latest
+      return data?.sessionID === sessionID ? data?.progress : undefined
+    }
+    const refresh = setInterval(() => {
+      if (activeSession() && !snapshot.loading) void refetch()
+    }, 3_000)
+
+    context.ui.slot({
+      append: "sidebar.content",
+      render: (sidebar) => (
+        <Show when={progress(sidebar.sessionID)}>
+          {(data) => <TaskList progress={data()} compact={compact()} sidebar />}
+        </Show>
+      ),
+    })
 
     context.ui.slot({
       append: "session.panel",
       render: (panel) => (
         <Show when={panel.name === "muagba.progress"}>
-          <ProgressPanel panel={panel} compact={compact} />
+          <scrollbox flexGrow={1} paddingLeft={1}>
+            <Show when={progress(panel.sessionID)} fallback={<text>Нет списка задач для текущей фичи</text>}>
+              {(data) => <TaskList progress={data()} compact={compact()} />}
+            </Show>
+          </scrollbox>
         </Show>
       ),
     })
 
     context.ui.slot({
       append: "prompt.footer.status",
-      render: () => <StatusLine />,
+      render: () => (
+        <Show when={progress()}>
+          {(data) => (
+            <text fg={context.theme.text.base}>
+              {`${data().feature} ✓${doneCount(data())} ⏵${data().tasks.filter(task => task.status === "running").length} ○${data().tasks.length - doneCount(data())}`}
+            </text>
+          )}
+        </Show>
+      ),
     })
 
     context.keymap.layer(() => ({
@@ -125,7 +129,7 @@ export default Plugin.define({
           run: async (input?: string) => {
             const value = String(input ?? "").trim()
             if (value === "compact" || value === "full") {
-              await update((draft) => (draft.compact = value === "compact"))
+              await update((draft) => { draft.compact = value === "compact" })
               return
             }
             if (value === "off") {
@@ -140,10 +144,11 @@ export default Plugin.define({
           title: "MUAGBA: свернуть панель",
           group: "MUAGBA",
           run: async () => {
-            await update((draft) => (draft.compact = !draft.compact))
+            await update((draft) => { draft.compact = !draft.compact })
           },
         },
       ],
     }))
+    return () => clearInterval(refresh)
   },
 })

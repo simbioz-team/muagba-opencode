@@ -15,7 +15,7 @@ type Attempt = {
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
 }
-type Run = Scope & { coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean; closed?: boolean; conclusion?: string }
+export type Run = Scope & { coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean; closed?: boolean; conclusion?: string }
 type State = { runs: Run[] }
 const scopeKeys = ["task", "assignment", "run"] as const
 const same = (a: Scope, b: Scope) => scopeKeys.every(k => a[k] === b[k])
@@ -52,6 +52,20 @@ export function orchestration(dir: string) {
   const file = join(logs, "execution.json")
   const usageFile = join(logs, "usage.jsonl")
   const load = (): State => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { runs: [] }
+  const loadUsage = (): Usage[] => {
+    if (!existsSync(usageFile)) return []
+    const lines = readFileSync(usageFile, "utf8").split("\n")
+    return lines.flatMap((line, index) => {
+      if (!line) return []
+      try {
+        return [JSON.parse(line)]
+      } catch (error) {
+        // A concurrent append can leave a partial last line in this snapshot.
+        if (index === lines.length - 1) return []
+        throw error
+      }
+    })
+  }
   // No async work inside a transaction. Reserve the attempt before creating a tree/session.
   function update<T>(fn: (state: State) => T) {
     mkdirSync(logs, { recursive: true })
@@ -97,6 +111,7 @@ export function orchestration(dir: string) {
   const collect = usageCollector(binding, row => appendFileSync(usageFile, JSON.stringify(row) + "\n", {mode: 0o600}))
   return {
     collect,
+    snapshot: () => ({ runs: load().runs, usage: loadUsage() }),
     worker: (id: string) => worker(load(), id),
     control(scope: Scope, coordinator: string, action: string, input: any) {
       if (action === "status") return status(find(load(), scope, coordinator))
@@ -176,9 +191,7 @@ export function orchestration(dir: string) {
         if (s.parent) parents.set(key, s.parent)
         steps.set(key, s)
       }
-      const rows: Usage[] = existsSync(usageFile)
-        ? readFileSync(usageFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : []
-      const result = report(rows, parents, filter, prices)
+      const result = report(loadUsage(), parents, filter, prices)
       if (format === "csv") return csv(result.calls)
       for (const group of result.groups) {
         if (group.dimension !== "step") continue

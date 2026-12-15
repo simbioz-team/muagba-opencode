@@ -33,6 +33,7 @@ class TemplatePermissionsTests(unittest.TestCase):
             "git status; git diff; git rev-parse --show-toplevel; id; ps",
             "git status --short; git diff --stat; git rev-parse HEAD; id -u; ps aux",
             "readlink -f .opencode/check.sh",
+            "find docs -name '*.md'; ls -a; list docs; read -r line; echo ready; mkdir -p scratch",
         ):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "allow")
@@ -52,7 +53,7 @@ class TemplatePermissionsTests(unittest.TestCase):
             "docker compose version; docker version --format '{{.Server.Version}}'",
             "cat .env.example; docker volume ls --filter name=docsys-integration; "
             "docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E 'docsys|postgres'; "
-            "docker network ls; git status --short",
+            "docker network ls; docker volume inspect docsys-data; docker images; git status --short",
         ):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "allow")
@@ -68,8 +69,11 @@ class TemplatePermissionsTests(unittest.TestCase):
             "git status; find . -name harness.yml -delete",
             "find ./docs -exec touch marker {} +",
             "find /outside -name harness.yml",
+            "find ../outside -name harness.yml",
+            "find -L docs -name harness.yml",
             "sort -o result.txt input.txt",
             "cat README.md > result.txt",
+            "echo ready > result.txt",
             "cat -n /outside/README.md",
             "cat .env",
             "cat -n README.md .env.local",
