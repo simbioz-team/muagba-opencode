@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { agentDir } from "./config.ts"
@@ -11,6 +11,12 @@ export interface GateResult {
   durationMs: number
   timedOut: boolean
   code: number
+}
+
+export interface GateFailure {
+  code: number
+  outputTail: string
+  logPath?: string
 }
 
 export interface TreeState {
@@ -106,6 +112,22 @@ export async function runGate(
     timedOut: result.timedOut,
     code: result.code,
   }
+}
+
+/** Retain the full failure even if its worktree is later removed. */
+export function recordGateFailure(root: string, result: GateResult): GateFailure {
+  const failure: GateFailure = { code: result.code, outputTail: result.output.slice(-6_000) }
+  if (!result.output) return failure
+  const directory = join(agentDir(root), "logs", "gate")
+  const path = join(directory, `${randomUUID()}.log`)
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    writeFileSync(path, result.output + "\n", { flag: "wx", mode: 0o600 })
+    failure.logPath = path
+  } catch {
+    // Keep the diagnostic excerpt if no log file can be written.
+  }
+  return failure
 }
 
 /** Best-effort: a final question is not a "done" claim. */

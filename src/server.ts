@@ -13,6 +13,7 @@ import {
   greenKeys,
   looksLikeQuestion,
   markGreen,
+  recordGateFailure,
   runGate,
   treeState,
   unmarkGreen,
@@ -300,7 +301,12 @@ export default Plugin.define({
             agent.mode = "subagent"
             agent.system = role.body
             if (READ_ONLY_ROLES.has(id)) {
-              agent.permissions = [{ action: "edit", resource: "*", effect: "deny" }]
+              agent.permissions = [
+                { action: "read", resource: "*", effect: "allow" },
+                { action: "glob", resource: "*", effect: "allow" },
+                { action: "grep", resource: "*", effect: "allow" },
+                { action: "edit", resource: "*", effect: "deny" },
+              ]
             }
           })
         }
@@ -687,11 +693,18 @@ export default Plugin.define({
       }
 
       const result = await runGate(location, event, gateTimeoutMs)
+      const failure = result.ok ? undefined : recordGateFailure(root, result)
+      const diagnostic = failure ? {
+        output_tail: failure.outputTail.slice(-400),
+        output_log: failure.logPath,
+      } : {}
       if (result.timedOut) {
         logEvent("gate", {
           session_id: sessionID,
           decision: "timeout",
           duration_ms: result.durationMs,
+          code: result.code,
+          ...diagnostic,
         })
         return
       }
@@ -701,7 +714,7 @@ export default Plugin.define({
         decision: result.ok ? "pass" : "block",
         duration_ms: result.durationMs,
         code: result.code,
-        ...(result.ok ? {} : { output_tail: result.output.slice(-400) }),
+        ...diagnostic,
       }
       logEvent("gate", record)
       if (result.ok) {
@@ -724,15 +737,15 @@ export default Plugin.define({
         logEvent("gate", { session_id: sessionID, decision: "released_on_limit" })
         return
       }
-      const tail = result.output.length > 6_000 ? result.output.slice(-6_000) : result.output
+      const log = failure?.logPath ? `Полный вывод: ${failure.logPath}\n\n` : ""
       await ctx.session.prompt({
         sessionID,
         delivery: "queue",
         text:
           `muagba gate (${event}): проверка красная. Ход не закрыт.\n\n` +
-          `Почини и заканчивай снова. Полный вывод ниже.\n\n` +
+          `Почини и заканчивай снова.\n\n${log}Последние строки проверки:\n\n` +
           "```\n" +
-          (tail || "(вывод пуст)") +
+          (failure?.outputTail || "(вывод пуст)") +
           "\n```",
       })
     }

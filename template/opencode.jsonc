@@ -5,15 +5,18 @@
   // deny идут последними, а исключения из deny (например, .env.example) — ещё
   // позже. Проект дополняет список своими командами.
   "permissions": [
-    // --- чтение, поиск и навигация ---
+    // --- чтение, поиск, навигация и диагностика ---
     // OpenCode сопоставляет с правилами каждый простой шаг составной команды.
     { "action": "shell", "resource": "pwd", "effect": "allow" },
+    { "action": "shell", "resource": "id *", "effect": "allow" },
+    { "action": "shell", "resource": "ps *", "effect": "allow" },
     { "action": "shell", "resource": "cd *", "effect": "allow" },
     { "action": "shell", "resource": "ls *", "effect": "allow" },
     { "action": "shell", "resource": "head *", "effect": "allow" },
     { "action": "shell", "resource": "tail *", "effect": "allow" },
     { "action": "shell", "resource": "wc *", "effect": "allow" },
     { "action": "shell", "resource": "stat *", "effect": "allow" },
+    { "action": "shell", "resource": "readlink *", "effect": "allow" },
     { "action": "shell", "resource": "grep *", "effect": "allow" },
     { "action": "shell", "resource": "rg *", "effect": "allow" },
     { "action": "shell", "resource": "rg *--pre*", "effect": "ask" },
@@ -30,11 +33,11 @@
     { "action": "shell", "resource": "sed -n 1,200p *", "effect": "allow" },
     { "action": "shell", "resource": "sed -n '1,200p' *", "effect": "allow" },
     { "action": "shell", "resource": "sed -n * -*", "effect": "ask" },
-    // cat без вопроса — один обычный относительный путь. Исключения для cat
+    // cat без вопроса — чтение по обычным относительным путям. Исключения для cat
     // и nl не дают разрешения на чтение секретов вместо политики проекта.
     { "action": "shell", "resource": "cat *", "effect": "allow" },
-    { "action": "shell", "resource": "cat * *", "effect": "ask" },
     { "action": "shell", "resource": "cat /*", "effect": "ask" },
+    { "action": "shell", "resource": "cat * /*", "effect": "ask" },
     { "action": "shell", "resource": "cat *..*", "effect": "ask" },
     { "action": "shell", "resource": "cat *$*", "effect": "ask" },
     { "action": "shell", "resource": "cat *~*", "effect": "ask" },
@@ -91,6 +94,11 @@
     { "action": "shell", "resource": "gh run watch *", "effect": "allow" },
     { "action": "shell", "resource": "gh issue *", "effect": "allow" },
     { "action": "shell", "resource": "gh label *", "effect": "allow" },
+    { "action": "shell", "resource": "docker version *", "effect": "allow" },
+    { "action": "shell", "resource": "docker compose version *", "effect": "allow" },
+    { "action": "shell", "resource": "docker volume ls *", "effect": "allow" },
+    { "action": "shell", "resource": "docker image ls *", "effect": "allow" },
+    { "action": "shell", "resource": "docker network ls *", "effect": "allow" },
     { "action": "shell", "resource": "docker ps *", "effect": "allow" },
     { "action": "shell", "resource": "docker logs *", "effect": "allow" },
     { "action": "shell", "resource": "docker compose ps *", "effect": "allow" },
@@ -100,6 +108,8 @@
     { "action": "shell", "resource": "opencode mcp list", "effect": "allow" },
     { "action": "shell", "resource": "opencode api get /api/info", "effect": "allow" },
     { "action": "shell", "resource": "opencode api get /openapi.json", "effect": "allow" },
+    { "action": "shell", "resource": "npm *", "effect": "allow" },
+    { "action": "shell", "resource": "npx *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/check.sh", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/night-switch *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/push-branch", "effect": "allow" },

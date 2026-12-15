@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
 import {execFileSync} from "node:child_process"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
@@ -82,7 +82,9 @@ try {
   mkdirSync(join(root,".opencode"),{recursive:true})
   assert.equal(managed({},root,async()=>catalog),undefined)
   writeFileSync(join(root,".opencode","routing.json"),JSON.stringify(policy))
-  writeFileSync(join(root,".opencode","check.sh"),"test -f result.txt\n")
+  const checkOutput = `failure at start\n${"details\n".repeat(900)}`
+  writeFileSync(join(root,".opencode","check.sh"),
+    `test -f result.txt || { printf '%s' '${checkOutput}'; echo 'failure on stderr' >&2; exit 23; }\n`)
   function git(cwd,...args) {
     return execFileSync("git",["-c","user.name=Test","-c","user.email=t@example.org",...args],
       {cwd,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim()
@@ -133,4 +135,20 @@ try {
   assert.equal((await run("status")).steps[0].attempts[1].gate,"pass")
   writeFileSync(join(location,"result.txt"),"changed")
   await assert.rejects(run("accept",{step:job.step,attempt:2,evidence:"ok"}),/changed since gate/)
+  await run("rework",{step:job.step,attempt:2,evidence:"changed after gate"})
+  const failed = await run("dispatch",{...job,branch:"fix/test3"})
+  writeFileSync(join(failed.directory,"other.txt"),"work that fails the check")
+  git(failed.directory,"add","other.txt")
+  git(failed.directory,"commit","-qm","failed result")
+  await plugin.complete(failed.sessionID,child)
+  const blocked = (await run("status")).steps[0].attempts[2]
+  assert.equal(blocked.status,"blocked")
+  assert.equal(blocked.gate,"block")
+  assert.equal(blocked.gateFailure.code,23)
+  assert.equal(blocked.gateFailure.outputTail.length,6000)
+  assert.match(blocked.gateFailure.outputTail,/failure on stderr$/)
+  assert.doesNotMatch(blocked.gateFailure.outputTail,/failure at start/)
+  const fullOutput = readFileSync(blocked.gateFailure.logPath,"utf8")
+  assert.ok(fullOutput.startsWith(checkOutput))
+  assert.ok(fullOutput.endsWith("failure on stderr\n"))
 } finally { rmSync(dir,{recursive:true,force:true}) }

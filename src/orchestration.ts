@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { modelName, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
+import type { GateFailure } from "./gate.ts"
 
 export type Step = Work & {
   id: string; parent?: string; title: string; needs?: string[]
@@ -12,6 +13,7 @@ type Attempt = {
   number: number; started: number; sessionID?: string; branch?: string; directory?: string; base?: string
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
+  gateFailure?: GateFailure
 }
 type Run = Scope & { coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean; closed?: boolean; conclusion?: string }
 type State = { runs: Run[] }
@@ -159,11 +161,11 @@ export function orchestration(dir: string) {
         Object.assign(a, changes)
       })
     },
-    finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string) {
+    finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string, gateFailure?: GateFailure) {
       if (!existsSync(file) || !active(worker(load(), sessionID)?.attempt)) return
       update(state => {
         const w = worker(state, sessionID)
-        if (w && active(w.attempt)) Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head })
+        if (w && active(w.attempt)) Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
       })
     },
     stats(filter: UsageFilter, format: string, prices?: Prices) {

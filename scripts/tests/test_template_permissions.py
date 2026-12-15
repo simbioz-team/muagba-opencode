@@ -28,6 +28,35 @@ class TemplatePermissionsTests(unittest.TestCase):
         )
         self.assertEqual(by_rules(command, self.rules)[0], "allow")
 
+    def test_git_and_system_diagnostics(self):
+        for command in (
+            "git status; git diff; git rev-parse --show-toplevel; id; ps",
+            "git status --short; git diff --stat; git rev-parse HEAD; id -u; ps aux",
+            "readlink -f .opencode/check.sh",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(by_rules(command, self.rules)[0], "allow")
+
+    def test_project_check_and_node_commands(self):
+        for command in (
+            "npm",
+            "npx",
+            "npm test && npx tsc --noEmit && ./.opencode/check.sh",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(by_rules(command, self.rules)[0], "allow")
+
+    def test_repository_and_docker_diagnostics(self):
+        for command in (
+            "cat -n compose.yaml; cat .dockerignore deploy/Dockerfile; "
+            "docker compose version; docker version --format '{{.Server.Version}}'",
+            "cat .env.example; docker volume ls --filter name=docsys-integration; "
+            "docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E 'docsys|postgres'; "
+            "docker network ls; git status --short",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(by_rules(command, self.rules)[0], "allow")
+
     def test_known_sed_print_only(self):
         self.assertEqual(by_rules("sed -n '1,120p' README.md", self.rules)[0], "allow")
         self.assertEqual(
@@ -41,7 +70,9 @@ class TemplatePermissionsTests(unittest.TestCase):
             "find /outside -name harness.yml",
             "sort -o result.txt input.txt",
             "cat README.md > result.txt",
+            "cat -n /outside/README.md",
             "cat .env",
+            "cat -n README.md .env.local",
             "nl -ba .env.local",
         ):
             with self.subTest(command=command):
@@ -55,6 +86,8 @@ class TemplatePermissionsTests(unittest.TestCase):
         for command in (
             "unlisted-tool; git reset --hard HEAD",
             "unlisted-tool; find . -delete; git reset --hard HEAD",
+            "docker volume ls; docker volume rm project-data",
+            "docker version; git push origin main",
         ):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "deny")

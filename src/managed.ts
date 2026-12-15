@@ -5,7 +5,7 @@ import { randomInt } from "node:crypto"
 import { planDispatch } from "./branches.ts"
 import { orchestration } from "./orchestration.ts"
 import { kinds, modelName, route, type Policy } from "./routing.ts"
-import { runGate, treeState } from "./gate.ts"
+import { recordGateFailure, runGate, treeState } from "./gate.ts"
 
 const text = { type: "string", minLength: 1 }
 const list = { type: "array", items: text }
@@ -111,13 +111,14 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
       const before = treeState(location)
       const result = await runGate(location, "SubagentStop",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
+      const failure = result.ok ? undefined : recordGateFailure(root, result)
       const after = treeState(location)
       const branch = git(location, "branch", "--show-current")
       const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&
         branch === attempt.branch && after.head !== attempt.base
       const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
         existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
-      engine.finish(sessionID, passed ? "checking" : "blocked", gate, after.head)
+      engine.finish(sessionID, passed ? "checking" : "blocked", gate, after.head, failure)
     } finally { verifying.delete(sessionID) }
     return true
   }
