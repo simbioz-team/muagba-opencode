@@ -146,20 +146,24 @@ def rule_hits(pattern: str, cmd: str) -> bool:
 def by_rules(command: str, rules: list[tuple[str, str]]) -> tuple[str, str]:
     """(allow|ask|deny|none, почему) по правилам прав OpenCode."""
     simple = [" ".join(s) for s in segments(command)] or [command]
-    kinds: list[str] = []
+    missing = None
+    asks = False
     for s in simple:
         effect = None
         pattern = None
         for p, k in rules:
             if rule_hits(p, s):
                 effect, pattern = k, p
-        if effect is None:
-            return "none", f"нет правила shell для «{s.split()[0]} …» — OpenCode спросит"
-        kinds.append(effect)
         if effect == "deny":
             return "deny", f"правило deny: shell({pattern}) — на «{s.split()[0]} …»"
-    if "ask" in kinds:
+        if effect == "ask":
+            asks = True
+        if effect is None and missing is None:
+            missing = s.split()[0]
+    if asks:
         return "ask", "часть команды попадает под ask"
+    if missing is not None:
+        return "none", f"нет правила shell для «{missing} …» — OpenCode спросит"
     return "allow", "все части в allow"
 
 

@@ -165,6 +165,12 @@ if [ -d "$TEMPLATE" ]; then
   grep -q 'Мой AGENTS' "$DEST/AGENTS.md" \
     || fail "copy_template перезаписал AGENTS.md проекта" "$OUT"
 
+  # Конфиг прав проекта не перезаписывается следующим запуском каркаса.
+  printf '{"permissions":[]}\n' > "$DEST/opencode.jsonc"
+  OUT=$(cd "$DEST" && python3 "$SCRIPTS/copy_template.py" 2>&1)
+  [ "$(cat "$DEST/opencode.jsonc")" = '{"permissions":[]}' ] \
+    || fail "copy_template перезаписал opencode.jsonc проекта" "$OUT"
+
   # AGENTS.md — ссылка на CLAUDE.md: совпадение обязано быть названо ссылкой.
   LINKED=$(mktemp -d)
   printf '# Мой свод правил\n' > "$LINKED/CLAUDE.md"
@@ -175,6 +181,9 @@ if [ -d "$TEMPLATE" ]; then
   rm -rf "$LINKED"
   rm -rf "$DEST"
 fi
+
+OUT=$(python3 "$SCRIPTS/tests/test_template_permissions.py" 2>&1) \
+  || fail "базовые разрешения каркаса OpenCode" "$OUT"
 
 # --- check_specs: форма артефактов фичи --------------------------------------
 # Форму, которую ничего не проверяет, не держит даже её автор: проект, заведший
