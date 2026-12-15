@@ -63,16 +63,20 @@ export default Plugin.define({
       const route = context.ui.router.current()
       return route.type === "session" ? route.sessionID : undefined
     }
-    const [snapshot, { refetch }] = createResource(activeSession, async (sessionID) => {
-      const location = context.data.session.get(sessionID)?.location ?? context.location
+    const selected = new Map<string, string>()
+    const [snapshot, { refetch }] = createResource(activeSession, async (sessionID, previous) => {
+      const owner = context.data.session.root(sessionID)
+      const location = (owner && context.data.session.get(owner)?.location) ||
+        context.data.session.get(sessionID)?.location || context.location
       try {
         const result = await context.client.rpc(Progress).snapshot(
-          { sessionID }, { location, signal: AbortSignal.timeout(3_000) },
+          { sessionID, feature: selected.get(sessionID) }, { location, signal: AbortSignal.timeout(8_000) },
         ) as { progress: TaskProgress | null }
-        return { sessionID, progress: result.progress }
+        return { sessionID, progress: result.progress, error: false, directory: location?.directory }
       } catch {
-        // The server or the plugin can be temporarily unavailable during reload.
-        return { sessionID, progress: null }
+        const last = previous.value as {sessionID: string; progress: TaskProgress | null} | undefined
+        return { sessionID, progress: last?.sessionID === sessionID ? last.progress : null,
+          error: true, directory: location?.directory }
       }
     })
     const progress = (sessionID = activeSession()) => {
@@ -84,7 +88,7 @@ export default Plugin.define({
     }, 3_000)
 
     context.ui.slot({
-      append: "sidebar.content",
+      prepend: "sidebar.content",
       render: (sidebar) => (
         <Show when={progress(sidebar.sessionID)}>
           {(data) => <TaskList progress={data()} compact={compact()} sidebar />}
@@ -97,7 +101,15 @@ export default Plugin.define({
       render: (panel) => (
         <Show when={panel.name === "muagba.progress"}>
           <scrollbox flexGrow={1} paddingLeft={1}>
-            <Show when={progress(panel.sessionID)} fallback={<text>Нет списка задач для текущей фичи</text>}>
+            <Show when={snapshot.latest?.error}>
+              <text wrapMode="word">Не удалось обновить задачи Muagba. Повторяю запрос…</text>
+            </Show>
+            <Show when={progress(panel.sessionID)} fallback={
+              <text wrapMode="word">{snapshot.latest?.sessionID !== panel.sessionID ? "Загрузка задач…" :
+                `Каталог: ${snapshot.latest?.directory ?? "не определён"}\n` +
+                (snapshot.latest?.error ? "Проверь подключение плагина в этой сессии." :
+                  "Список задач не выбран. Укажи номер из specs/<NNN>-<ключ>/tasks.md, например /progress 001.")}</text>
+            }>
               {(data) => <TaskList progress={data()} compact={compact()} />}
             </Show>
           </scrollbox>
@@ -136,6 +148,14 @@ export default Plugin.define({
               context.ui.panel.close()
               return
             }
+            const sessionID = activeSession()
+            if (!sessionID) {
+              context.ui.toast.show({message: "Открой сессию проекта и вызови /progress", variant: "info"})
+              return
+            }
+            if (/^\d{3}$/.test(value)) selected.set(sessionID, value)
+            if (value === "auto") selected.delete(sessionID)
+            void refetch()
             context.ui.panel.open("muagba.progress")
           },
         },

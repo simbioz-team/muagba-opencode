@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { agentDir } from "./config.ts"
 import { runScript } from "./adapter.ts"
@@ -96,6 +96,8 @@ export async function runGate(
   if (!existsSync(check)) {
     return { ok: true, output: "", durationMs: 0, timedOut: false, code: 0 }
   }
+  const before = event === "SubagentStop" && existsSync(join(agentDir(root), "branch-rules.json")) &&
+    git(root, "branch", "--show-current").startsWith("task/") ? treeState(root) : undefined
   const result = await runScript(check, {
     cwd: root,
     timeoutMs,
@@ -105,6 +107,20 @@ export async function runGate(
     },
   })
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim()
+  if (before?.head && !before.dirty) {
+    const after = treeState(root)
+    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").trim()
+    if (common) {
+      const dir = join(common, "muagba-delivery", "quick")
+      const path = join(dir, before.head)
+      if (!after.dirty && after.head === before.head && result.code === 0 && !result.timedOut) {
+        mkdirSync(dir, {recursive: true})
+        writeFileSync(path, "SubagentStop\n")
+      } else {
+        rmSync(path, {force:true})
+      }
+    }
+  }
   return {
     ok: result.code === 0 && !result.timedOut,
     output,

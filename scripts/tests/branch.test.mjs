@@ -2,6 +2,7 @@
 // проекта — `feature/<ключ>` → дерево `feature-<ключ>`, а неверное имя
 // отклоняется ДО создания дерева. Запуск: node scripts/tests/branch.test.mjs
 import assert from "node:assert/strict"
+import {execFileSync} from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -94,6 +95,18 @@ const empty = mkdtempSync(join(tmpdir(), "muagba-branch-empty-"))
 const fallback = loadRules(empty, pluginRoot)
 assert.equal(fallback.fromProject, false)
 assert.equal(matchBranch(fallback.rules, "feature/1").ok, true)
+writeFileSync(join(project, ".opencode", "branch-rules.json"), JSON.stringify(fallback.rules))
+const git = (...args) => execFileSync("git",args,{cwd:project,encoding:"utf8"}).trim()
+git("init","-q","-b","develop")
+git("-c","user.name=test","-c","user.email=t@example.org","commit","-qm","base","--allow-empty")
+git("switch","-qc","feature/demo")
+git("-c","user.name=test","-c","user.email=t@example.org","commit","-qm","receiver","--allow-empty")
+const dispatch = branch => planDispatch({branch, agent:"implementer", projectDir:project, pluginRoot})
+assert.equal(dispatch("task/feature/demo/t010").base, git("rev-parse","HEAD"))
+assert.equal(dispatch("fix/auth").base, git("rev-parse","develop"))
+for (const name of ["task/fix/demo/t010","task/feature/other/t010","task/feature/demo/T010","task/feature/demo/t0","feature/Bad"]) {
+  assert.throws(() => dispatch(name), BranchRulesError)
+}
 
 // Битые правила отвергаются, а не принимаются молча.
 const broken = validateRules({ protected: [], branches: {}, key: "[", worktrees: {} })

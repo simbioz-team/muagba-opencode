@@ -51,7 +51,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
     if (choice.writer && !branch) throw new Error("Writer requires an isolated branch")
     if (branch && (!choice.writer || plan.rules.rules.protected.includes(branch)))
       throw new Error("Expected an unprotected writer branch")
-    const base = git(root, "rev-parse", "--verify", "--end-of-options", `${input.base ?? "HEAD"}^{commit}`)
+    if (plan.base && !branch?.startsWith("task/")) throw new Error("Writer requires task/<receiver>/<id>")
+    const base = git(root, "rev-parse", "--verify", "--end-of-options", `${input.base ?? plan.base ?? "HEAD"}^{commit}`)
+    if (plan.base && plan.base !== base) throw new Error("Expected current receiver SHA")
     const {attempt, policyHash} = engine.reserve(input, coordinator, input.step, config, catalog)
     const patch = (changes: Partial<typeof attempt>) =>
       engine.patch(input, coordinator, input.step, attempt.number, changes)

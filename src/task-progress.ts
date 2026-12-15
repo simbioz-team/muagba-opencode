@@ -15,7 +15,7 @@ export type ProgressTask = {
 }
 export type TaskProgress = { feature: string; tasks: ProgressTask[] }
 
-const taskID = /^T\d+$/i
+const taskID = /^T-?\d+$/i
 const scopeKey = ({ task, assignment, run }: Scope) => JSON.stringify([task, assignment, run])
 
 function runFeature({ task }: Run) {
@@ -24,7 +24,7 @@ function runFeature({ task }: Run) {
 
 function taskRows(text: string): ProgressTask[] {
   const tasks = new Map<string, ProgressTask>()
-  for (const match of text.matchAll(/^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(T\d+)\b[ \t]*[-–:]?[ \t]*(.+)$/gim)) {
+  for (const match of text.matchAll(/^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(?:\*\*|`)?(T-?\d+)\b(?:\*\*|`)?[ \t]*[-–:]?[ \t]*(.+)$/gim)) {
     const [, check, rawID, description] = match
     const id = rawID.toUpperCase()
     if (tasks.has(id)) continue
@@ -53,6 +53,7 @@ function taskForStep(step: Run["steps"][number], steps: Map<string, Run["steps"]
 
 export function projectTaskProgress(
   root: string, branch: string, coordinator: string, runs: Run[], usage: Usage[],
+  requested?: string,
 ): TaskProgress | null {
   const specs = join(root, "specs")
   if (!existsSync(specs)) return null
@@ -63,7 +64,8 @@ export function projectTaskProgress(
   const ownRuns = runs.filter(run => run.coordinator === coordinator).reverse()
   const fromRun = (run: Run) => features.find(feature => feature.id === runFeature(run))
   const branchID = /(?:^|\/)(\d{3})(?=$|-|\/)/.exec(branch)?.[1]
-  const feature = ownRuns.filter(run => !run.closed).map(fromRun).find(Boolean)
+  const feature = requested ? features.find(feature => feature.id === requested)
+    : ownRuns.filter(run => !run.closed).map(fromRun).find(Boolean)
     ?? features.find(feature => feature.id === branchID)
     ?? ownRuns.map(fromRun).find(Boolean)
     ?? (features.length === 1 ? features[0] : undefined)
@@ -76,7 +78,7 @@ export function projectTaskProgress(
   for (const run of runs) {
     const code = runFeature(run)
     if (code !== feature.id && !(features.length === 1 && taskID.test(run.task))) continue
-    const localID = code ? /^[0-9]{3}[-/](T\d+)$/i.exec(run.task)?.[1] : run.task
+    const localID = code ? /^[0-9]{3}[-/](T-?\d+)$/i.exec(run.task)?.[1] : run.task
     // A task run owns all its steps; a feature run links explicit task IDs.
     const stepLinks = new Map<string, string>()
     const stepsByTask = new Map<string, Run["steps"]>()
@@ -116,7 +118,7 @@ export function projectTaskProgress(
   return { feature: feature.id, tasks }
 }
 
-export function readTaskProgress(root: string, coordinator: string): TaskProgress | null {
+export function readTaskProgress(root: string, coordinator: string, requested?: string): TaskProgress | null {
   let branch = ""
   try {
     branch = execFileSync("git", ["branch", "--show-current"], {
@@ -126,5 +128,25 @@ export function readTaskProgress(root: string, coordinator: string): TaskProgres
     // A single task list works without Git.
   }
   const { runs, usage } = orchestration(agentDir(root)).snapshot()
-  return projectTaskProgress(root, branch, coordinator, runs, usage)
+  const progress = projectTaskProgress(root, branch, coordinator, runs, usage, requested)
+  if (progress || requested) return progress
+  const own = runs.filter(run => run.coordinator === coordinator).reverse()
+  const run = own.find(r => !r.closed) ?? own[0]
+  if (!run?.steps.length) return null
+  // Без спеки показываем шаги своего поручения, не приписывая им статус задач.
+  const costs = new Map<string, number>()
+  const seen = new Set<string>()
+  for (const row of usage) {
+    if (scopeKey(row) !== scopeKey(run) || seen.has(row.id)) continue
+    seen.add(row.id)
+    costs.set(row.step, (costs.get(row.step) ?? 0) + row.input + row.output + row.reasoning + row.read + row.write)
+  }
+  return {
+    feature: `· шаги ${run.task}`,
+    tasks: run.steps.map(step => ({
+      id: step.id, title: step.title, status: stepStatus(run, [step]),
+      roles: [...new Set(step.attempts.flatMap(a => a.route.agent))],
+      tokens: costs.get(step.id) ?? null,
+    })),
+  }
 }

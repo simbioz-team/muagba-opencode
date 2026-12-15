@@ -57,7 +57,8 @@ PROJECT_REL = Path(".opencode") / "branch-rules.json"
 # Номер версии в `release-1.2.3`: цифры и точки. `v` не допускается — тег
 # `v1.2.3` ставится на ветку `release-1.2.3`, а не наоборот.
 VERSION = r"[0-9]+(?:\.[0-9]+)*"
-PLACEHOLDERS = ("<key>", "<version>")
+TASK = r"t(?:[0-9]{3,}|-[1-9][0-9]*)"
+PLACEHOLDERS = ("<key>", "<version>", "<task>")
 GROUPS = ("agent", "task", "legacy")
 
 
@@ -77,6 +78,7 @@ class Rules:
     worktrees: dict[str, tuple[str, ...]]
     source: str
     from_project: bool
+    delivery: dict | None = None
 
 
 # --------------------------------------------------------------------------
@@ -115,11 +117,24 @@ def validate(data) -> list[str]:
     errors: list[str] = []
     # `_note` и прочие `_`-поля — комментарии, а не правила.
     unknown = sorted(k for k in data if not k.startswith("_")
-                     and k not in ("protected", "branches", "key", "worktrees"))
+                     and k not in ("protected", "branches", "key", "worktrees", "delivery"))
     if unknown:
         errors.append("неизвестные поля: " + ", ".join(unknown))
 
     protected = data.get("protected")
+    if "delivery" in data:
+        d = data["delivery"]
+        if not isinstance(d, dict) or set(d) - {"base", "remote", "pushEveryTasks"}:
+            errors.append("delivery: допустимы base, remote и pushEveryTasks")
+        else:
+            n = d.get("pushEveryTasks", 5)
+            if type(n) is not int or n < 1:
+                errors.append("delivery.pushEveryTasks: нужно положительное целое")
+            if not isinstance(protected, list) or d.get("base") not in protected:
+                errors.append("delivery.base: нужна защищённая ветка")
+            remote = d.get("remote")
+            if remote is not None and (not isinstance(remote, str) or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*", remote)):
+                errors.append("delivery.remote: нужно имя remote или null")
     if not _is_str_list(protected) or not protected:
         errors.append("protected: нужен непустой список имён защищённых веток")
 
@@ -145,7 +160,7 @@ def validate(data) -> list[str]:
             if bad:
                 errors.append(
                     f"branches.{name}: неизвестная подстановка {', '.join(bad)}; "
-                    "допустимы только <key> и <version>")
+                    "допустимы <key>, <task> и <version>")
             elif not found:
                 errors.append(
                     f"branches.{name}: в шаблоне «{template}» нет <key> или <version> — "
@@ -186,6 +201,7 @@ def build(data, source: str, from_project: bool) -> Rules:
         worktrees=worktrees,
         source=source,
         from_project=from_project,
+        delivery=data.get("delivery") if from_project else None,
     )
 
 
@@ -205,11 +221,13 @@ def load(root: str | os.PathLike | None = None,
 # Сопоставление
 # --------------------------------------------------------------------------
 def _branch_regex(template: str, key: str) -> re.Pattern:
-    parts = re.split(r"(<key>|<version>)", template)
+    parts = re.split(r"(<key>|<version>|<task>)", template)
     out = []
     for part in parts:
         if part == "<key>":
             out.append(f"(?:{key})")
+        elif part == "<task>":
+            out.append(TASK)
         elif part == "<version>":
             out.append(f"(?:{VERSION})")
         elif part:
@@ -229,7 +247,7 @@ def match_branch(rules: Rules, name: str) -> tuple[bool, str, str]:
     обязаны подходить под шаблон задачи. Создавать их локально можно — guard
     запрещает только имена вне схемы.
     """
-    name = str(name or "").strip()
+    name = str(name or "")
     if not name:
         return False, "", "пустое имя ветки"
     if name in rules.protected:
@@ -360,7 +378,7 @@ def _values(args: list[str], flags: tuple[str, ...]) -> list[str]:
     return out
 
 
-def created_branches(command: str) -> list[str]:
+def created_branches(command: str, strict=False) -> list[str]:
     """Имена веток, которые команда создаёт.
 
     Составная команда разбирается общим лексером `shell_split.py`, а не
@@ -372,6 +390,8 @@ def created_branches(command: str) -> list[str]:
     try:
         simple = segments(command)
     except Exception:
+        if strict:
+            raise RulesError("не удалось разобрать команду Git")
         return []
     out: list[str] = []
     for seg in simple:
@@ -388,21 +408,30 @@ def created_branches(command: str) -> list[str]:
         if i >= len(argv):
             continue
         sub, args = argv[i], argv[i + 1:]
+        if strict and (sub in ("push", "send-pack", "http-push", "update-ref", "symbolic-ref") and
+                       not (sub == "symbolic-ref" and args and args[-1] == "HEAD")):
+            raise RulesError("Публикация только через ./.opencode/push-branch; прямое изменение refs запрещено")
         names: list[str] = []
         if sub == "switch":
-            names = _values(args, ("-c", "--create"))
+            names = _values(args, ("-c", "-C", "--create", "--force-create", "--orphan"))
         elif sub == "checkout":
-            names = _values(args, ("-b", "-B"))
+            names = _values(args, ("-b", "-B", "--orphan"))
         elif sub == "branch":
-            # `git branch <new>`: имя — первый аргумент, и только если это не
-            # флаг. `git branch -a`, `-d old`, `-m old new` ветку не создают.
-            if args and not args[0].startswith("-"):
+            # Переименование и копирование обходят reference-transaction.
+            if any(x in ("--move", "--copy") or re.fullmatch("-[f]*[mMcC]f*", x) for x in args):
+                names = args[-1:]
+            elif args and not args[0].startswith("-"):
                 names = [args[0]]
+            elif args and args[0] in ("-f", "--force", "--", "--track", "--no-track"):
+                names = args[1:2]
         elif sub == "worktree":
             if args[:1] == ["add"]:
                 names = _values(args[1:], ("-b", "-B"))
+                if strict and not names and not {"--detach", "-d"}.intersection(args):
+                    raise RulesError("worktree add: укажи -b <ветка> или --detach")
         for name in names:
-            name = name.strip()
+            if strict and (name != name.strip() or "\n" in name):
+                raise RulesError("пробелы в имени ветки")
             if name and name not in out:
                 out.append(name)
     return out
@@ -459,6 +488,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"правила веток битые: {e}", file=sys.stderr)
         return 2
 
+    if command == "guard":
+        try:
+            for name in created_branches(sys.stdin.read(), rules.delivery is not None):
+                if not match_branch(rules, name)[0]:
+                    raise RulesError(_reason_branch(rules, name))
+        except RulesError as e:
+            print(e, file=sys.stderr)
+            return 2
+        return 0
     if command == "validate":
         problems = consistency_errors(rules)
         if problems:

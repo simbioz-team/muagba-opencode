@@ -10,8 +10,10 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { slug } from "./worktree.ts"
+import { execFileSync } from "node:child_process"
 
 export type BranchRules = {
+  delivery?: { base: string; remote?: string | null; pushEveryTasks?: number }
   protected: string[]
   branches: Record<string, string>
   key: string
@@ -34,7 +36,7 @@ export class BranchRulesError extends Error {
 
 export const GROUPS = ["agent", "task", "legacy"] as const
 export const VERSION = String.raw`[0-9]+(?:\.[0-9]+)*`
-export const PLACEHOLDERS = ["<key>", "<version>"]
+export const PLACEHOLDERS = ["<key>", "<version>", "<task>"]
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -49,7 +51,15 @@ export function validateRules(raw: unknown): { errors: string[]; rules?: BranchR
   }
   const data = raw as Record<string, unknown>
   const errors: string[] = []
-  const known = new Set(["protected", "branches", "key", "worktrees"])
+  const known = new Set(["protected", "branches", "key", "worktrees", "delivery"])
+  const delivery = data.delivery as BranchRules["delivery"]
+  if ("delivery" in data && (!delivery || !isStringList(data.protected) ||
+      !data.protected.includes(delivery.base) ||
+      Object.keys(delivery).some(k => !["base","remote","pushEveryTasks"].includes(k)) ||
+      (delivery.remote != null && (typeof delivery.remote !== "string" || !/^[a-zA-Z0-9][\w.-]*$/.test(delivery.remote))) ||
+      ("pushEveryTasks" in delivery && (!Number.isSafeInteger(delivery.pushEveryTasks) || delivery.pushEveryTasks! < 1)))) {
+    errors.push("delivery: проверь base, remote и pushEveryTasks")
+  }
   const unknown = Object.keys(data).filter((key) => !key.startsWith("_") && !known.has(key)).sort()
   if (unknown.length) errors.push("неизвестные поля: " + unknown.join(", "))
 
@@ -82,7 +92,7 @@ export function validateRules(raw: unknown): { errors: string[]; rules?: BranchR
       const bad = found.filter((item) => !PLACEHOLDERS.includes(item))
       if (bad.length) {
         errors.push(`branches.${name}: неизвестная подстановка ${bad.join(", ")}; `
-          + "допустимы только <key> и <version>")
+          + "допустимы <key>, <task> и <version>")
       } else if (found.length === 0) {
         errors.push(`branches.${name}: в шаблоне «${template}» нет <key> или <version> — `
           + "имя ветки нечем проверить")
@@ -115,6 +125,7 @@ export function validateRules(raw: unknown): { errors: string[]; rules?: BranchR
   return {
     errors,
     rules: {
+      delivery,
       protected: [...(data.protected as string[])],
       branches: { ...(data.branches as Record<string, string>) },
       key: data.key as string,
@@ -155,10 +166,11 @@ export function loadRules(projectDir: string, pluginRoot: string = PLUGIN_ROOT):
 // --------------------------------------------------------------------------
 function branchRegex(template: string, key: string): RegExp {
   const source = template
-    .split(/(<key>|<version>)/g)
+    .split(/(<key>|<version>|<task>)/g)
     .filter(Boolean)
     .map((part) => {
       if (part === "<key>") return `(?:${key})`
+      if (part === "<task>") return "t(?:[0-9]{3,}|-[1-9][0-9]*)"
       if (part === "<version>") return `(?:${VERSION})`
       return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     })
@@ -176,7 +188,7 @@ function wildcard(pattern: string): RegExp {
 
 export function matchBranch(rules: BranchRules, name: string):
   { ok: boolean; kind: string; template: string } {
-  const value = String(name ?? "").trim()
+  const value = String(name ?? "")
   if (!value) return { ok: false, kind: "", template: "" }
   if (rules.protected.includes(value)) return { ok: true, kind: "protected", template: "protected" }
   for (const [kind, template] of Object.entries(rules.branches)) {
@@ -258,6 +270,7 @@ export type DispatchInput = {
 }
 
 export type DispatchPlan = {
+  base?: string
   feature?: string
   branch?: string
   worktree: string
@@ -308,5 +321,19 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
       + `Ожидается один из шаблонов: ${worktreePatterns(rules).join(", ")}`,
     )
   }
-  return { feature, branch, worktree, rules: loaded }
+  let base: string | undefined
+  if (loaded.fromProject && rules.delivery && branch) {
+    const kind = matchBranch(rules, branch).kind
+    const task = kind === "taskFeature" || kind === "taskFix"
+    if ((!task && !["feature", "short"].includes(kind)) || (given && given !== input.branch))
+      throw new BranchRulesError("Ожидается приёмник или локальная ветка задачи")
+    const parent = task ? branch.slice(5, branch.lastIndexOf("/")) : rules.delivery.base
+    const git = (...args: string[]) => execFileSync("git", ["-C", input.projectDir, ...args],
+      {encoding: "utf8", stdio: ["ignore","pipe","pipe"]}).trim()
+    if (task && (git("branch", "--show-current") !== parent ||
+        !["feature","short"].includes(matchBranch(rules, parent).kind)))
+      throw new BranchRulesError(`Запускай задачу из ${parent}`)
+    base = git("rev-parse", "--verify", `refs/heads/${parent}^{commit}`)
+  }
+  return { feature, branch, worktree, rules: loaded, base }
 }

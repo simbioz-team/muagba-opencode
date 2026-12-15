@@ -6,7 +6,7 @@ export const Progress = Rpc.define({
     snapshot: {
       input: {
         type: "object",
-        properties: { sessionID: { type: "string" } },
+        properties: { sessionID: { type: "string" }, feature: { type: "string" } },
         required: ["sessionID"],
         additionalProperties: false,
       },

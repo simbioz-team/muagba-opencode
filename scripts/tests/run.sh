@@ -19,6 +19,7 @@ SANDBOX=$(mktemp -d)
 export CLAUDE_PROJECT_DIR="$SANDBOX"
 
 bash "$HERE/paths.sh" || FAILED=1
+python3 "$HERE/test_delivery.py" || FAILED=1
 
 fail() { printf 'СБОЙ  %s\n      %s\n' "$1" "$2"; FAILED=1; }
 
@@ -508,10 +509,10 @@ BR=$(mktemp -d); mkdir -p "$BR/.opencode"
 cp "$SCRIPTS/../template/.opencode/branch-rules.json" "$BR/.opencode/"
 br() { python3 "$SCRIPTS/branch_rules.py" --cwd "$BR" "$@"; }
 br validate >/dev/null || fail "branch_rules: дефолт каркаса не проходит validate" "$(br validate 2>&1)"
-for b in feature/001-x fix/T-1507 release-1.2.3 main develop; do
+for b in feature/001-x fix/t-1507 task/feature/001-x/t010 task/fix/t-1507/t-1507 release-1.2.3 main develop; do
   br check-branch "$b" >/dev/null || fail "branch_rules: верная ветка отвергнута" "$b"
 done
-for b in wip/1 feature/ release-x 'feature/a b'; do
+for b in wip/1 feature/ release-x 'feature/a b' task/fix/x/123 fix/T-1507 feature/a--b; do
   br check-branch "$b" >/dev/null 2>&1 && fail "branch_rules: неверная ветка принята" "$b"
 done
 OUT=$(br check-branch wip/1 2>&1); CODE=$?
@@ -522,7 +523,7 @@ for w in feature-001-x fix-T-9 agent-reviewer muagba-implementer-42 .claude/work
   br worktree-match "$w" >/dev/null || fail "branch_rules: дерево не узнано" "$w"
 done
 br worktree-match random-tree >/dev/null 2>&1 && fail "branch_rules: чужое дерево принято" "random-tree"
-[ "$(br worktree-patterns | tr '\n' ' ')" = "agent-* muagba-* feature-* fix-* .claude/worktrees/* " ] \
+[ "$(br worktree-patterns | tr '\n' ' ')" = "agent-* muagba-* feature-* fix-* task-* hotfix-* .claude/worktrees/* " ] \
   || fail "branch_rules: набор шаблонов деревьев" "$(br worktree-patterns)"
 # Нет проектного файла — действует дефолт каркаса, а не отказ.
 NB=$(mktemp -d)
@@ -564,6 +565,11 @@ while IFS= read -r c; do
   [ "$(bgv "$c")" = 2 ] || fail "branch_guard: неверная ветка пропущена" "$c"
 done <<'CASES'
 git switch -c wip/1
+git branch -m feature/ok invalid
+git branch -C feature/ok invalid
+git push origin task/feature/ok/t010
+git update-ref refs/heads/bad HEAD
+git switch --force-create invalid
 git checkout -b "feature/bad name"
 git branch wip/2
 git worktree add -b wip/3 ../w
@@ -923,7 +929,7 @@ gm Stop >/dev/null; [ "$(gmr)" = 1 ] || fail "gate commit: правка без �
 grep -q '"decision": "skipped_midtask"' "$GM/.opencode/logs/agents.jsonl" \
   || fail "gate commit: пропуск середины работы не записан" "$(tail -2 "$GM/.opencode/logs/agents.jsonl")"
 K=$(python3 "$SCRIPTS/gate_key.py" key "$GM")
-grep -q "^$K " "$(git -C "$GM" rev-parse --git-common-dir)/muagba-gate-green" \
+grep -q "^$K " "$(git -C "$GM" rev-parse --path-format=absolute --git-common-dir)/muagba-gate-green" \
   && fail "gate commit: непроверенное дерево попало в зелёные" ""
 gmc step
 gm Stop >/dev/null; [ "$(gmr)" = 2 ] || fail "gate commit: коммит не проверен" "$(gmr)"

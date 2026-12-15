@@ -388,7 +388,20 @@ def main() -> int:
         ap.add_argument("--root", default=".")
         ap.add_argument("--dry-run", action="store_true")
         ap.add_argument("--require-green", action="store_true")
+        ap.add_argument("--final", action="store_true")
         o = ap.parse_args(sys.argv[2:])
+        if (Path(o.root) / ".opencode/branch-rules.json").exists():
+            args = [sys.executable, str(Path(__file__).resolve().with_name("delivery.py")),
+                    o.target, *o.branches]
+            if o.dry_run:
+                args.append("--dry-run")
+            if o.final:
+                args.append("--final")
+            code = subprocess.run(args, cwd=o.root).returncode
+            if code != 3:
+                return code
+        if o.final:
+            ap.error("--final требует delivery")
         code, lines = land(Path(o.root), o.target, o.branches, o.dry_run, o.require_green)
         print("\n".join(lines))
         return code

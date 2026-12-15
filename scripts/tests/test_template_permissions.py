@@ -33,6 +33,7 @@ class TemplatePermissionsTests(unittest.TestCase):
             "git status; git diff; git rev-parse --show-toplevel; id; ps",
             "git status --short; git diff --stat; git rev-parse HEAD; id -u; ps aux",
             "readlink -f .opencode/check.sh",
+            "git status --short; find . -name harness.yml; command -v uv; which uv; git remote",
             "find docs -name '*.md'; ls -a; list docs; read -r line; echo ready; mkdir -p scratch",
         ):
             with self.subTest(command=command):

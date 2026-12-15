@@ -1,0 +1,81 @@
+"""Локальный барьер Git. Не заменяет установленные проектом хуки."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from branch_rules import load, match_branch, project_file, RulesError
+
+
+def install():
+    if subprocess.run(["git", "config", "--get", "core.hooksPath"],
+                      stdout=subprocess.DEVNULL).returncode == 0:
+        raise RulesError("core.hooksPath настроен: подключи delivery_hooks.py вручную")
+    common = subprocess.check_output(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
+    hooks = Path(common) / "hooks"
+    hooks.mkdir(exist_ok=True)
+    # Хуки общие для всех деревьев. Они должны работать и после удаления
+    # checkout установщика или инвалидирования кэша пакета OpenCode.
+    lib = hooks / "muagba-delivery"
+    lib.mkdir(exist_ok=True)
+    for source in (Path(__file__), Path(__file__).with_name("branch_rules.py")):
+        dest = lib / source.name
+        shutil.copyfile(source, dest.with_suffix(".tmp"))
+        dest.with_suffix(".tmp").replace(dest)
+    for kind in ("reference-transaction", "pre-push"):
+        hook = hooks / kind
+        text = f'#!/bin/sh\nexec python3 "$(dirname "$0")/muagba-delivery/delivery_hooks.py" {kind} "$@"\n'
+        if hook.exists() or hook.is_symlink():
+            if not hook.is_file() or hook.read_text(errors="replace") != text:
+                print(f"{hook} уже установлен: подключи delivery_hooks.py {kind} вручную")
+            continue
+        with hook.open("x") as f:
+            f.write(text)
+        hook.chmod(0o755)
+
+
+def main(args):
+    if not project_file(".").is_file():
+        return
+    rules = load(".", fallback=False)
+    if rules.delivery is None:
+        return
+    if args == ["install"]:
+        install()
+    elif args[:2] == ["reference-transaction", "prepared"]:
+        for line in sys.stdin:
+            old, new, ref = line.strip().rsplit(" ", 2)
+            if not ref.startswith("refs/heads/") or not new.strip("0"):
+                continue
+            name = ref[len("refs/heads/"):]
+            ok, kind, _ = match_branch(rules, name)
+            if ok and kind not in ("taskFeature", "taskFix"):
+                continue
+            if subprocess.run(["git", "show-ref", "--verify", "--quiet", ref]).returncode == 0:
+                continue
+            if not ok:
+                raise RulesError(f"ветка вне схемы: {name}")
+            parent = name[5:name.rindex("/")]
+            base = subprocess.run(["git", "rev-parse", "--verify", "refs/heads/" + parent],
+                                  text=True, capture_output=True)
+            if base.returncode or base.stdout.strip() != new:
+                raise RulesError(f"создай задачу от текущего SHA {parent}")
+    elif args[0] == "pre-push":
+        for line in sys.stdin:
+            local, sha, ref, old = line.split()
+            if not ref.startswith("refs/heads/"):
+                continue
+            name = ref[len("refs/heads/"):]
+            if (args[1] != rules.delivery.get("remote") or
+                    match_branch(rules, name)[1] not in ("feature", "short") or
+                    os.environ.get("MUAGBA_PUBLISH") != f"{ref}@{sha}"):
+                raise RulesError("публикация только из land или push-branch")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except RulesError as e:
+        sys.exit(str(e))

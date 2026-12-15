@@ -2,12 +2,12 @@ import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied } from "./night"
 import { evaluateBranchPolicy } from "./policy"
-import { BranchRulesError, planDispatch } from "./branches"
+import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
@@ -71,7 +71,8 @@ export default Plugin.define({
     const pluginRoot = PLUGIN_ROOT
     await ctx.rpc.register(Progress, {
       snapshot: async (input) => {
-        const { sessionID } = input as { sessionID: string }
+        const { sessionID, feature } = input as { sessionID: string; feature?: string }
+        if (feature !== undefined && !/^\d{3}$/.test(feature)) return { progress: null }
         let session = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!session || (projectID ? session.projectID !== projectID : session.location?.directory !== root)) {
           return { progress: null }
@@ -84,7 +85,7 @@ export default Plugin.define({
           session = parent
         }
         const directory = session.location?.directory ?? root
-        return { progress: readTaskProgress(directory, session.id) }
+        return { progress: readTaskProgress(directory, session.id, feature) }
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
@@ -181,12 +182,24 @@ export default Plugin.define({
       }
 
       if (event.tool === "shell") {
+        const command = String(input.command ?? "")
+        let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
+        if (workdir !== root) {
+          try {
+            workdir = execFileSync("git", ["-C", workdir, "rev-parse", "--show-toplevel"],
+              { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
+          } catch { /* каталог вне Git */ }
+        }
+        if (/(?:^|[\s;&|])\S*\.opencode\/(?:push-branch|land)(?:\s|$)/.test(command) &&
+            existsSync(join(workdir, ".opencode", "branch-rules.json")) &&
+            loadRules(workdir).rules.delivery && (await ctx.session.get({sessionID: event.sessionID})).parentID)
+          throw new Error("Публикацией и интеграцией управляет координатор")
         const result = await runScript(join(pluginRoot, "scripts", "guard-bash.sh"), {
-          cwd: root,
+          cwd: workdir,
           input: JSON.stringify({
             tool_name: "Bash",
             tool_input: { command: String(input.command ?? "") },
-            cwd: root,
+            cwd: workdir,
           }),
           env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
           timeoutMs: 15_000,
@@ -198,11 +211,11 @@ export default Plugin.define({
         // Имя новой ветки — после разбора опасных команд: запрет на ветку
         // не должен прятать запрет на `reset --hard` в той же строке.
         const branchResult = await runScript(join(pluginRoot, "scripts", "branch_guard.sh"), {
-          cwd: root,
+          cwd: workdir,
           input: JSON.stringify({
             tool_name: "Bash",
             tool_input: { command: String(input.command ?? "") },
-            cwd: root,
+            cwd: workdir,
           }),
           env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
           timeoutMs: 15_000,
@@ -296,7 +309,7 @@ export default Plugin.define({
       }
 
       if (event.effect !== "allow") {
-        logEvent("permission", { action: event.action, resources: event.resources, effect: event.effect })
+        logEvent("permission", { session_id: event.sessionID, action: event.action, resources: event.resources, effect: event.effect })
       }
     })
 
@@ -319,7 +332,10 @@ export default Plugin.define({
           editor.update(id, (agent: any) => {
             agent.description = role.description
             agent.mode = "subagent"
-            agent.system = role.body
+            agent.system = role.body + "\nДля диапазона строк используй read(offset, limit), для поиска grep. " +
+              "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
+              "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
+              "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
             if (READ_ONLY_ROLES.has(id)) {
               agent.permissions = [
                 { action: "read", resource: "*", effect: "allow" },
@@ -546,6 +562,7 @@ export default Plugin.define({
           }
           const feature = plan.feature
           let branch = plan.branch
+          if (plan.base && !useWorktree) throw new Error("Для ветки нужно отдельное дерево")
           if (useWorktree) {
             worktreeName = plan.worktree
             const wt = await ctx.worktree.create({ projectID, name: worktreeName })
@@ -554,8 +571,9 @@ export default Plugin.define({
             // коммит исполнителя некуда вливать.
             if (branch) {
               try {
-                execFileSync("git", ["-C", directory, "switch", "-c", branch], { stdio: "ignore" })
+                execFileSync("git", ["-C", directory, "switch", "-c", branch, ...(plan.base ? [plan.base] : [])], { stdio: "ignore" })
               } catch {
+                if (plan.base) throw new Error(`Не удалось создать ${branch} от ${plan.base}`)
                 try {
                   execFileSync("git", ["-C", directory, "switch", branch], { stdio: "ignore" })
                 } catch {

@@ -9,6 +9,13 @@
 # ./.opencode/land или человек. Без --force: переписывать опубликованное —
 # решение человека.
 set -uo pipefail
+if [ -f .opencode/branch-rules.json ]; then
+  root=$(bash "$(dirname "$0")/plugin-root") || exit 2
+  if [ "$#" -gt 1 ] || { [ "$#" = 1 ] && [ "$1" != --final ]; }; then exit 2; fi
+  python3 "$root/scripts/delivery.py" "$@"
+  code=$?
+  [ "$code" = 3 ] || exit "$code"
+fi
 [ $# -eq 0 ] || { echo "push-branch: аргументов нет — пушится текущая ветка" >&2; exit 2; }
 BR=$(git symbolic-ref -q --short HEAD) || { echo "push-branch: HEAD не на ветке" >&2; exit 2; }
 DEF=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); DEF=${DEF#origin/}

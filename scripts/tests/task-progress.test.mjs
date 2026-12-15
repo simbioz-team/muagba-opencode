@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { projectTaskProgress } from "../../src/task-progress.ts"
+import { projectTaskProgress, readTaskProgress } from "../../src/task-progress.ts"
 
 const root = mkdtempSync(join(tmpdir(), "muagba-progress-"))
 const step = (id, status, role = "implementer", parent) => ({
@@ -53,6 +53,15 @@ try {
   ])
   assert.equal(projectTaskProgress(root, "feature/002-other", "other", [], []).feature, "002")
   assert.equal(projectTaskProgress(root, "main", "unknown", [foreign], []), null)
+  assert.equal(projectTaskProgress(root, "main", "boss", [active], [], "002").feature, "002")
+  assert.equal(projectTaskProgress(root, "main", "boss", [active], [], "003"), null)
+  const logs = join(root, ".opencode", "logs")
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(join(logs, "execution.json"), JSON.stringify({runs: [
+    run("manual", [{...step("build", "running"), title: "Build"}]),
+  ]}))
+  assert.equal(readTaskProgress(root, "boss").tasks[0].title, "Build")
+  assert.equal(readTaskProgress(root, "other"), null)
 } finally {
   rmSync(root, { recursive: true, force: true })
 }
