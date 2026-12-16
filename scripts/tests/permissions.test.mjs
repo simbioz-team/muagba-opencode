@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,16 +19,59 @@ try {
   assert.ok(checkCommand(policy,"reviewer","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"architect","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"reviewer","./.opencode/check.sh --write",root))
+  const withArgs = { ...policy,profiles:[{...profile,checkArgs:true}] }
+  assert.ok(checkCommand(withArgs,"reviewer","./.opencode/check.sh --part frontend",root))
+  assert.ok(!checkCommand(withArgs,"reviewer","./.opencode/check.sh --file=../outside",root))
+  assert.ok(!checkCommand(withArgs,"reviewer","./.opencode/check.sh --part test; id",root))
+  assert.ok(!checkCommand(withArgs,"architect","./.opencode/check.sh --part frontend",root))
   assert.ok(!checkCommand(policy,"reviewer","./.opencode/check.sh",root,tmpdir()))
   verifyInvocation(policy,"./.opencode/check.sh",root,root)
   assert.throws(() => verifyInvocation(policy,"pwd && ./.opencode/check.sh",root,join(root,"sub")))
   assert.throws(() => verifyInvocation(policy,"cd sub && ./.opencode/check.sh",root,root))
   writeFileSync(launcher,"changed")
   assert.ok(!checkCommand(policy,"reviewer","./.opencode/check.sh",root))
+  mkdirSync(join(root,".claude"))
+  writeFileSync(launcher,'exec bash .claude/check.sh "$@"')
+  const delegated = join(root,".claude/check.sh")
+  writeFileSync(delegated,"approved")
+  const nested = loadPolicy(root)
+  assert.ok(checkCommand(nested,"reviewer","./.opencode/check.sh",root))
+  writeFileSync(delegated,"changed")
+  assert.ok(!checkCommand(nested,"reviewer","./.opencode/check.sh",root))
   assert.ok(needsApproval(policy,"implementer","npm publish",root,true))
   assert.ok(nightGrant(policy,"reviewer","narta_get_task",["*"],root))
   assert.ok(!nightGrant(policy,"reviewer","narta_update_task",["*"],root))
   assert.ok(!nightGrant(policy,"reviewer","skill",["docsys-doc-system","other"],root))
+  const main = join(root,"main")
+  const sibling = join(root,"fix-t2534-ege-course")
+  mkdirSync(main)
+  const git = (...args) => execFileSync("git",["-C",main,"-c","user.name=test","-c","user.email=test@example.org",...args])
+  git("init","-q")
+  git("commit","-qm","fixture","--allow-empty")
+  git("worktree","add","-q","-b","fix/T-2534",sibling)
+  writeFileSync(join(sibling,"rung_knowledge.py"),"def example(): pass")
+  symlinkSync(join(root,".opencode/check.sh"),join(sibling,"link"))
+  const rules = {version:1,profiles:[{roles:["build"],docker:["logs","exec"],chmod:true,readBranches:["fix/T-2534"]}]}
+  const ask = (cmd,role="build") => needsApproval(rules,role,cmd,main,true)
+  const sed = "sed -n '37,100p' ../fix-t2534-ege-course/rung_knowledge.py"
+  for (const stage of [sed,"rg -n 'def .*|new_knowledge_per_rung' ../fix-t2534-ege-course/rung_knowledge.py",
+    "date -Is","date -u '+%F %T'","date +%s","tail -n 25","head --lines=14","tail -100",
+    "head -n 20 ../fix-t2534-ege-course/rung_knowledge.py","chmod +x ../fix-t2534-ege-course/rung_knowledge.py",
+    "chmod 755 .","chmod u+x ../fix-t2534-ege-course",
+    "head -14","docker logs --tail 22 s1-t2534-api 2>&1","grep -E 'PATCH|problem type'","cut -c1-170",
+    "docker exec s1-t2534-worker celery -A config inspect ping --timeout 3","grep -E 'pong|nodes online|celery@'",
+    "cut -c1-70","git log --first-parent --pretty=oneline -10"]) assert.equal(ask(stage),false,stage)
+  for (const stage of ["docker logs x 2>file","docker exec x foo; touch file","docker exec x foo | sh",
+    "date -s tomorrow","date --set=now","date 010101012026","tail -5 /etc/passwd","head -n 3 .env",
+    "chmod 777 /tmp","chmod 755 . ../outside","chmod +x ../fix-t2534-ege-course/link",
+    "chmod -R 755 .","chmod 644 .git/config","chmod 755 . && touch file",
+    "grep -E 'foo' >file","cut -c1-2 $(id)","sed -n '1p' ../fix-t2534-ege-course/link",
+    "rg 'x' ../fix-t2534-ege-course/.git","git log --output=bad"]) assert.equal(ask(stage),true,stage)
+  assert.ok(ask(sed,"reviewer"))
+  assert.ok(ask("docker exec x id","reviewer"))
+  assert.ok(ask("chmod +x .","reviewer"))
+  git("-C",sibling,"switch","-q","--detach")
+  assert.ok(ask(sed))
   const exceptions = [{action:"shell",resource:"*",effect:"ask"},
     {action:"shell",resource:"git status",effect:"allow"}]
   assert.deepEqual(mergeRules(policy,"reviewer",root,exceptions).slice(-2),exceptions)
@@ -39,8 +83,10 @@ try {
   writeFileSync(join(root,"test.md"),"test")
   for (const command of ["git status --short", "git -C . diff --stat", "git log --oneline -5",
     "git diff --check d77cec7f9..adafc43bd", "git diff -U0 bb7ee821e^..bb7ee821e -- specs/036-agent-link/spec.md",
+    "git status -sb", "git status -bs", "git status -sb --ignored", "git status -sbuall",
     "git status --short --branch", "git status --porcelain=v1 -uno", "git status --short --untracked-files=all",
     "git show b0b02400a:specs/036-agent-link/spec.md", "git show -s --format=%B HEAD",
+    "git show -s --format=%H 3a6742d71", "git show --stat --oneline 3a6742d71",
     "git ls-files '*openapi*' '*generated*'", "git ls-tree 193b32953^ backend/app",
     "git diff 193b32953^ 193b32953 --unified=0 -- backend/tests", "git log --format='%h %p %s' --stat -n 4 HEAD",
     "git log -8 --oneline -G 'да, весь список|глоссарий.*после' -- docs/product/glossary.md",

@@ -1,19 +1,29 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
 export const readers = new Set(["architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance"])
 export const writers = new Set(["build", "implementer", "implementer-light", "implementer-deep"])
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
-type Profile = { roles: string[]; checks?: string[]; skills?: string[]; tools?: string[] }
+type Profile = {
+  roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
+  docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean
+}
 export type Policy = { version: 1; profiles: Profile[]; launchers?: Record<string,string> }
 
-function digest(root: string, executable: string) {
+function digest(root: string, executable: string): string | undefined {
   const file = resolve(root,executable)
   try {
     if (!file.startsWith(root + "/") || realpathSync(file) !== file) return
-    return createHash("sha256").update(readFileSync(file)).digest("hex")
+    const bytes = readFileSync(file)
+    const hash = createHash("sha256").update(bytes)
+    if (executable === "./.opencode/check.sh" && bytes.includes(".claude/check.sh")) {
+      const delegated = digest(root,"./.claude/check.sh")
+      if (!delegated) return
+      hash.update(delegated)
+    }
+    return hash.digest("hex")
   } catch { return }
 }
 
@@ -44,6 +54,16 @@ export function loadPolicy(main: string): Policy | undefined {
             field === "tools" ? /^[\w-]+_[\w-]+$/ : /^[\w-]+$/).test(s)))
         throw new Error(`Invalid ${field}: use exact names and literal commands`)
     }
+    if (profile.docker !== undefined && (!Array.isArray(profile.docker) ||
+        profile.docker.some((op: string) => !["logs","exec"].includes(op))))
+      throw new Error("docker: expected logs or exec")
+    if (profile.chmod !== undefined && typeof profile.chmod !== "boolean")
+      throw new Error("chmod: expected boolean")
+    if (profile.checkArgs !== undefined && typeof profile.checkArgs !== "boolean")
+      throw new Error("checkArgs: expected boolean")
+    if (profile.readBranches !== undefined && (!Array.isArray(profile.readBranches) ||
+        profile.readBranches.some((b: string) => typeof b !== "string" || !/^[\w][\w./-]*$/.test(b) || b.includes(".."))))
+      throw new Error("readBranches: expected exact Git branch names")
     for (const cmd of profile.checks ?? []) {
       if (cmd.startsWith("./")) {
         const executable = cmd.split(" ")[0]
@@ -57,7 +77,7 @@ export function loadPolicy(main: string): Policy | undefined {
 }
 
 export const inspection = [
-  "date", "date -Is", "date +%F",
+  "date *",
   "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
   "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
   "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
@@ -85,6 +105,56 @@ function inside(root: string, path: string) {
   } catch { return false }
 }
 
+// Only literal files in a registered checkout of the explicitly assigned branch.
+// Recheck on each call: switching/removing the branch revokes its scope.
+function assignedFile(policy: Policy, role: string, root: string, path: string) {
+  const branches = policy.profiles.filter(p => p.roles.includes(role)).flatMap(p => p.readBranches ?? [])
+  if (!branches.length || !/^(?:\.\.\/|\/)/.test(path)) return false
+  try {
+    const file = resolve(root,path)
+    if (realpathSync(file) !== file || !statSync(file).isFile()) return false
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C",cwd,...args],
+      {encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:3000}).trimEnd()
+    const tree = git(dirname(file),"rev-parse","--show-toplevel")
+    if (tree === root || !file.startsWith(tree + "/") ||
+        file.slice(tree.length+1).split("/").some(part => part.startsWith("."))) return false
+    const worktrees = git(root,"worktree","list","--porcelain","-z").split("\0\0")
+    return worktrees.some(record => {
+      const fields = record.split("\0")
+      return fields[0] === `worktree ${tree}` && branches.some(branch => fields.includes(`branch refs/heads/${branch}`))
+    })
+  } catch { return false }
+}
+
+// Only direct invocations with literal paths. Validate all targets against
+// registered checkouts, not the directory containing the checkouts.
+function projectChmod(root: string, command: string, cwd: string) {
+  const match = /^chmod +(?:-[Rvcf]+ +)*(?:-- +)?(?:[0-7]{3,4}|[ugoa]*[+=-][rwxXstugo]+(?:,[ugoa]*[+=-][rwxXstugo]+)*)(?: +--)? +(.+)$/.exec(command)
+  if (!match || /[\r\n]/.test(command)) return false
+  const words = match[1].match(/'[\p{L}\p{N}_. /@+-]+'|"[\p{L}\p{N}_. /@+-]+"|[\p{L}\p{N}_./@+-]+/gu)
+  if (!words || words.join(" ") !== match[1]) return false
+  try {
+    const trees = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
+      {encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:3000}).split("\0\0")
+      .filter(record => !record.includes("\0prunable") && !record.includes("\0bare"))
+      .map(record => record.split("\0")[0]).filter(line => line.startsWith("worktree ")).map(line => line.slice(9))
+    const recursive = /^chmod +(?:-[vcf]+ +)*-[Rvcf]*R/.test(command)
+    return words.every(word => {
+      const path = word.replace(/^['"]|['"]$/g,"")
+      if (path.startsWith("-") || path.split("/").includes(".git")) return false
+      // Resolve before normalizing "..": a symlink can change its meaning.
+      const raw = path.startsWith("/") ? path : `${cwd}/${path}`
+      const actual = realpathSync.native(raw)
+      if (actual !== resolve(cwd,path)) return false
+      const stat = statSync(actual)
+      if (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)) return false
+      if (recursive && trees.some(dir => dir === actual || dir.startsWith(actual+"/"))) return false
+      return trees.some(dir => (actual === dir || actual.startsWith(dir+"/")) &&
+        realpathSync.native(dir) === dir && existsSync(join(dir,".git")))
+    })
+  } catch { return false }
+}
+
 // Revision syntax is not filesystem traversal. Only accept ranges between
 // simple refs and explicitly enumerate read-only options, never Git globals.
 function gitReview(cmd: string): boolean {
@@ -106,9 +176,10 @@ function gitReview(cmd: string): boolean {
     else if (word === "-G" && m[1] === "log") {
       if (!/^'[\p{L}\p{N} .,|*_-]+'$/u.test(tokens[++i] ?? "")) return false
     } else if (word.startsWith("-")) {
+      if (m[1] === "status" && /^(?:-[sbvzu]+(?:no|normal|all)?|--(?:ignored(?:=matching|=traditional|=no)?|ahead-behind|no-ahead-behind|show-stash|no-renames|renames|verbose|long|null|untracked-files|ignore-submodules(?:=all|=none|=dirty|=untracked)?))$/.test(word)) continue
       if (/^(?:--(?:branch|stat|short|cached|staged|name-only|name-status|oneline|check|porcelain(?:=v[12])?|quiet|exit-code|no-patch|no-color|graph|all|decorate|untracked-files=(?:all|normal|no)|unified=\d+)|-uno|-[sbpt]|-n\d*|-\d+|-U\d+)$/.test(word)) continue
-      if (word === "--ancestry-path" && m[1] === "log") continue
-      if (!/^--format=(?:fuller|short|medium|full|oneline|(?:%[HhPpsBbn]| )*|'(?:%[HhPpsBbn]| )+')$/.test(word)) return false
+      if (m[1] === "log" && /^(?:--(?:ancestry-path|first-parent|no-merges|merges|reverse|no-decorate|follow|author-date-order|date-order|topo-order|patch|numstat|summary|left-right|cherry-pick|max-count=\d+|skip=\d+|date=[\w-]+|since=[\w:.-]+|until=[\w:.-]+)|-[pU]\d*)$/.test(word)) continue
+      if (!/^--(?:pretty|format)=(?:fuller|short|medium|full|oneline|[\w%:,.@/-]*|'[\w%:,.@ /()-]*')$/.test(word)) return false
     } else if (!ref.test(word) && !file(word)) {
       const parts = word.split(":")
       if (m[1] !== "show" || parts.length !== 2 || !ref.test(parts[0]) || !file(parts[1])) return false
@@ -117,7 +188,49 @@ function gitReview(cmd: string): boolean {
   return true
 }
 
-// Deliberately small grammar. Anything outside it needs a separate check profile.
+// OpenCode 2.5 sends one resource per pipeline stage. An alternation inside
+// a quoted grep expression is data. Never split the input on bare "|".
+function diagnosticStage(policy: Policy, role: string, cmd: string, root: string) {
+  if (/[\n\r\0]/.test(cmd)) return false
+  const stage = cmd.replace(/ +2>&1$/, "")
+  if (/^date(?: |$)/.test(stage)) {
+    // Plain numeric positional arguments to date can set the system clock.
+    return /^date(?: +(?:-[uR]+|-I(?:s|date|hours|minutes|seconds|ns)?|--(?:utc|universal|rfc-2822|iso-8601(?:=\w+)?|rfc-3339=(?:date|seconds|ns))|(?:-d +|--date=)(?:'[\w .:+/-]+'|[\w.:@+/-]+)))*(?: +(?:'\+[^']*'|"\+[^"$`\\]*"|\+[\w%:.,+/-]+))?$/.test(stage)
+  }
+  if (/^(head|tail)(?: |$)/.test(stage)) {
+    const words = stage.match(/'[^']+'|"[^"$`\\]+"|[^ ]+/g)
+    if (!words || words.join(" ") !== stage) return false
+    for (let i=1;i<words.length;i++) {
+      const word = words[i]
+      if (/^(?:-[nc]|--(?:lines|bytes))$/.test(word)) {
+        if (!/^[+-]?\d+[kMG]?$/.test(words[++i] ?? "")) return false
+      } else if (!/^(?:-|--|-[fqvF]+|-(?:[nc])?[+-]?\d+[kMG]?|--(?:lines|bytes)=[+-]?\d+[kMG]?|--(?:follow|quiet|verbose))$/.test(word)) {
+        const path = word.replace(/^['"]|['"]$/g,"")
+        if (!/^[\p{L}\p{N}_. /@+-]+$/u.test(path) || path.startsWith("-") ||
+            /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path) ||
+            (!inside(root,path) && !assignedFile(policy,role,root,path))) return false
+      }
+    }
+    return true
+  }
+  if (stage.startsWith("chmod ")) return writers.has(role) &&
+    policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
+  const docker = /^docker (logs|exec) (.+)$/.exec(stage)
+  if (docker) {
+    if (docker[1] === "exec" && !writers.has(role)) return false
+    return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
+      /^(?:[\w./:@%+=,-]+|'[^']*')(?: +(?:[\w./:@%+=,-]+|'[^']*'))*$/.test(docker[2])
+  }
+  if (/^grep (?:-[EFivnxw]+ )*'[^']+'$/.test(stage) || /^cut -[cb]\d+(?:-\d*)?$/.test(stage)) return true
+  const read = /^(?:sed -n (?:'\d+(?:,\d+)?p'|\d+(?:,\d+)?p)|rg (?:-n )?'[^']+') (?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
+  if (read) {
+    const file = read[1] ?? read[2]
+    if (file.startsWith("-") || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(file)) return false
+    return inside(root,file) || assignedFile(policy,role,root,file)
+  }
+  return inspectionCommand(stage,root)
+}
+
 export function inspectionCommand(raw: string, root: string): boolean {
   if (/[\n\r\\`$;&<>]|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
   let cmd = raw
@@ -168,6 +281,9 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
     allow("shell", `git -C . ${cmd.slice(4)}`)
   }
   for (const p of policy.profiles.filter(p => p.roles.includes(id))) {
+    if (p.chmod && writers.has(id)) allow("shell","chmod *")
+    if (p.checkArgs && p.checks?.includes("./.opencode/check.sh")) allow("shell","./.opencode/check.sh *")
+    for (const op of p.docker ?? []) if (op === "logs" || writers.has(id)) allow("shell",`docker ${op} *`)
     for (const name of p.skills ?? []) allow("skill",name)
     for (const name of p.tools ?? []) allow(name,"*")
     for (const cmd of p.checks ?? []) allow("shell",cmd)
@@ -176,8 +292,14 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   return rules
 }
 
+function profileCheck(p: Profile, command: string) {
+  return p.checks?.includes(command) || (p.checkArgs && p.checks?.includes("./.opencode/check.sh") &&
+    /^\.\/\.opencode\/check\.sh(?: +[\w./:@=,+-]+)+$/.test(command) &&
+    !/(?:^|[ =])\/|(?:^|[ =/])\.\.(?:\/| |$)/.test(command))
+}
+
 export function checkCommand(policy: Policy, role: string, command: string, root: string, cwd = root) {
-  if (cwd !== root || !policy.profiles.some(p => p.roles.includes(role) && p.checks?.includes(command))) return false
+  if (cwd !== root || !policy.profiles.some(p => p.roles.includes(role) && profileCheck(p,command))) return false
   const executable = command.split(" ")[0]
   if (!executable.startsWith("./")) return true
   const expected = policy.launchers?.[executable]
@@ -187,9 +309,15 @@ export function checkCommand(policy: Policy, role: string, command: string, root
 // OpenCode can split compound commands into multiple permission resources.
 // Check the original invocation too: a previous `cd` changes the executable.
 export function verifyInvocation(policy: Policy, command: string, root: string, cwd: string) {
+  if (policy.profiles.some(p => p.chmod) && /(?:^|[;&|])\s*chmod\s/.test(command) &&
+      !projectChmod(root,command,cwd))
+    throw new Error("muagba: запускайте chmod отдельно для обычных файлов и каталогов зарегистрированного дерева проекта")
+  if (cwd !== root && policy.profiles.some(p => p.readBranches?.length) &&
+      /(?:^|[|;&]\s*)(?:sed -n|rg) .*?\.\.\//.test(command))
+    throw new Error("muagba: для чтения соседнего дерева используйте путь от корня Location")
   for (const executable of Object.keys(policy.launchers ?? {})) {
     if (!command.includes(executable)) continue
-    if (cwd !== root || !policy.profiles.some(p => p.checks?.includes(command)) ||
+    if (cwd !== root || !policy.profiles.some(p => profileCheck(p,command)) ||
         !policy.launchers?.[executable] || digest(root,executable) !== policy.launchers[executable])
       throw new Error("muagba: запускайте проверку отдельно из корня назначенного дерева, сверьте её содержимое")
   }
@@ -203,10 +331,10 @@ export function mergeRules(policy: Policy, role: string, root: string, existing:
 }
 
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
-  const fromBase = cmd.startsWith("git -C ") ||
+  const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || /^docker (logs|exec) /.test(cmd) ||
     inspection.some(p => p.endsWith(" *") && cmd.startsWith(p.slice(0,-1)))
   return (night || readers.has(role) || fromBase || cmd.startsWith("./")) &&
-    !inspectionCommand(cmd,root) && !checkCommand(policy,role,cmd,root)
+    !diagnosticStage(policy,role,cmd,root) && !checkCommand(policy,role,cmd,root)
 }
 
 // Saved personal approvals have no provenance in permission.evaluate.

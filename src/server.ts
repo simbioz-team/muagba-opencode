@@ -199,7 +199,8 @@ export default Plugin.define({
         const command = String(input.command ?? "")
         let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
         if (permissions) verifyInvocation(permissions,command,root,workdir)
-        if (permissions && permissions.profiles.some(p => p.checks?.includes(command))) {
+        if (permissions && permissions.profiles.some(p => p.checks?.includes(command) ||
+            (p.checkArgs && command.startsWith("./.opencode/check.sh ")))) {
           const role = event.agent ?? (await ctx.session.get({sessionID:event.sessionID})).agent
           if (!role || !checkCommand(permissions, role, command, root, workdir))
             throw new Error("muagba: не совпала роль, каталог или содержимое запускателя")
