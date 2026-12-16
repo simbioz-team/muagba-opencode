@@ -82,10 +82,14 @@ export function loadPolicy(main: string): Policy | undefined {
 export const inspection = [
   "date *", "timeout *", "git -c *", "git -C *", "git ls-remote *", "set -o pipefail", "setopt pipefail",
   "docker image inspect *", "uv *", "PYTHONDONTWRITEBYTECODE=1 uv run *", "printenv *", "gh run watch *",
+  "free *", "vmstat *", "swapon --show", "zramctl", "ps -eo *", "pstree -p *", "systemd-cgtop -b *",
+  "env PYTHONDONTWRITEBYTECODE=1 *", "env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 *",
+  "git merge-tree --write-tree --name-only *", "git branch -a", "git branch -r", "git tag -l *",
+  "uniq *", "set -o noclobber", "umask 077",
   "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
   "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
   "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
-  "node --version", "npm --version", "python3 --version", "git --version",
+  "node --version", "npm --version", "python3 --version", "git --version", "opencode *", "which *",
   ...["status", "diff", "show", "log", "rev-parse", "rev-list", "ls-files", "ls-tree", "grep",
       "merge-base", "cat-file -t", "blame", "worktree list", "branch --list", "branch --contains",
       "branch -a --contains", "tag --list"].map(s => `git ${s} *`),
@@ -223,7 +227,7 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
   let pattern = false
   for (let i=1;i<words.length;i++) {
     const word = words[i]
-    if (/^-[EFivnxwlo]+$/.test(word)) continue
+    if (/^(?:-[EFivnxwlo]+|-m\d+|--max-count=\d+)$/.test(word)) continue
     if (/^(?:-[EFivnxw]*[ABC]\d+|--(?:after-context|before-context|context)=\d+)$/.test(word)) continue
     if (/^(?:-[EFivnxw]*[ABC]|--(?:after-context|before-context|context))$/.test(word)) {
       if (!/^\d+$/.test(words[++i] ?? "")) return false
@@ -248,8 +252,8 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
 // ls -d reports the entry itself, including a Python symlink. Restrict
 // brace expansion to literal venv names under registered Git roots.
 function venvMetadata(root:string, stage:string) {
-  const m = /^ls -(?:ld|dl) ([\w./{},-]+(?: [\w./{},-]+)*)$/.exec(stage)
-  if (!m || !stage.includes(".venv")) return false
+  const m = /^ls -(?:ld|dl|d) ([\w./{},-]+(?: [\w./{},-]+)*)$/.exec(stage)
+  if (!m || !/(?:\.venv|node_modules)/.test(stage)) return false
   try {
     const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
       {encoding:"utf8",timeout:3000}).split("\0\0")
@@ -262,7 +266,7 @@ function venvMetadata(root:string, stage:string) {
       return paths.every(value => {
         const target = resolve(root,value)
         if (!roots.some(dir=>target.startsWith(dir+"/") &&
-            /^(?:[\w-]+\/)*\.venv(?:\/bin\/python[\d.]*)?$/.test(target.slice(dir.length+1)))) return false
+            /^(?:[\w-]+\/)*(?:node_modules|\.venv(?:\/bin\/python[\d.]*)?)$/.test(target.slice(dir.length+1)))) return false
         let parent = dirname(target)
         while (!existsSync(parent)) parent = dirname(parent)
         return realpathSync.native(parent) === parent
@@ -271,11 +275,41 @@ function venvMetadata(root:string, stage:string) {
   } catch { return false }
 }
 
+// Resource counters only, never process environments or full argv.
+function counters(cmd:string) {
+  if (/^(?:free(?: -[hmgkw]+)*|vmstat(?: [1-9]\d? [1-9]\d?)?|swapon --show|zramctl|pstree -p \d+)$/.test(cmd)) return true
+  if (/^systemd-cgtop -b -n [1-9]\d?(?: --depth=\d+)?(?: --order=(?:memory|cpu|tasks|io))?$/.test(cmd)) return true
+  const ps = /^ps -eo ([a-z=,]+)(?: --sort=-?([a-z]+))?$/.exec(cmd)
+  return !!ps && [...ps[1].split(","),ps[2] ?? "pid"].every(field =>
+    /^(?:pid|ppid|pgid|user|uid|stat|etimes|rss|vsz|comm|pcpu|pmem|time|nlwp)=?$/.test(field))
+}
+
 // OpenCode 2.5 sends one resource per pipeline stage. An alternation inside
 // a quoted grep expression is data. Never split the input on bare "|".
 function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
   const stage = cmd.replace(/ +2>&1$/, "").replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
+  if (/^which(?: [a-zA-Z][\w.-]*)+$/.test(stage)) return true
+  if (/^opencode(?: |$)/.test(stage)) {
+    if (/^opencode (?:(?:[a-z][\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\w-]+)?)$/.test(stage)) return true
+    return role === "build" && /^opencode api get \/(?:openapi\.json|api\/(?:info|agent|plugin|mcp|location|debug\/location))$/.test(stage)
+  }
+  if (/^git grep /.test(stage)) {
+    const m = /^git grep (?:-[nliEFw]+ )*(?:[\w.]+|'(?!-)[\p{L}\p{N}_ ."|:()\\*-]+')(?: [\w][\w./-]*)?(?: --(?: (?:[\w.][\w./-]*|'[\w][\w./*-]*'))+)?$/u.test(stage)
+    return m && !stage.includes("..") && !/\.(?:env|ssh|aws|git)(?:[./ ]|$)/.test(stage)
+  }
+  if (/^git ls-files(?: '[\w.*-]+')+$/.test(stage)) return !stage.includes("..")
+  if (counters(stage)) return true
+  if (/^git rev-parse (?:--verify )?'(?:HEAD|[\da-f]{7,64})\^\{(?:tree|commit|object)\}'$/.test(stage)) return true
+  if (/^git merge-tree --write-tree --name-only (?:HEAD|[\da-f]{7,64}) (?:[\da-f]{7,64}|(?:feature|fix)\/[\w.-]+)$/.test(stage))
+    return writers.has(role)
+  if (/^git (?:branch (?:-a|-r|--list)|tag (?:-l|--list))(?: '(?!-)[\w*./-]+')*$/.test(stage)) return true
+  if (/^(?:set -o noclobber|umask 077|uniq(?: -[cdu]+)?|cut -d'[^']' -f\d+(?:-\d*)?)$/.test(stage)) return true
+  if (stage.startsWith("env ")) {
+    const env = /^env (?:PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 )?PYTHONDONTWRITEBYTECODE=1 (python3|\/[\w./-]+\/\.venv\/bin\/python) -m pytest (.+)$/.exec(stage)
+    if (!env || (env[1] !== "python3" && env[1] !== join(projectRoot(root),".venv/bin/python"))) return false
+    return diagnosticStage(policy,role,"uv run --no-sync pytest "+env[2],root)
+  }
   if (stage.startsWith("ls ") && venvMetadata(root,stage)) return true
   if (/^git rev-parse --(?:absolute-git-dir|git-dir|git-common-dir|show-prefix|show-superproject-working-tree)$/.test(stage)) return true
   if (/^gh run watch \d+(?: --exit-status)?(?: --interval [1-9]\d*)?$/.test(stage)) return true
@@ -291,8 +325,14 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     const args = run[4]?.split(" ") ?? []
     for (let i=0;i<args.length;i++) {
       const arg = args[i]
-      if (arg === "--show-traceback" && run[3] === "mypy") continue
-      if (arg === "-p" && args[i+1] === "no:cacheprovider") { i++; continue }
+      if (run[3] === "mypy" && /^--(?:no-incremental|show-traceback|show-error-codes|pretty|strict)$/.test(arg)) continue
+      if (run[3].endsWith("pytest")) {
+        if (arg === "-p" && args[i+1] === "no:cacheprovider" ||
+            arg === "-c" && args[i+1] === "/dev/null" ||
+            arg === "-o" && ["addopts=","addopts=''"].includes(args[i+1])) { i++; continue }
+        if (arg === "--noconftest") continue
+        if (writers.has(role) && /^--(?:cov=[\w.]+|cov-report=term(?:-missing)?)$/.test(arg)) continue
+      }
       if (/^(?:-[qsvx]+|--(?:no-cache|no-cov|disable-warnings|collect-only|tb=[a-z]+|maxfail=\d+))$/.test(arg)) continue
       if (!/^[\w.][\w./-]*(?:::\w+)*$/.test(arg) || arg.includes("..") ||
           !inside(root,resolve(root,dir,arg.split("::")[0]))) return false
@@ -378,7 +418,11 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
     const main = projectRoot(root)
     if (projectRoot(dir) !== main) {
       if (role !== "build" || dirname(dir) !== dirname(main) || !existsSync(join(dir,".git")) ||
-          !/^worktree list(?: --porcelain)?$/.test(match[3])) return
+          !/^(?:worktree list(?: --porcelain)?|status(?: -sb| --short(?: --branch)?)?|diff (?:--stat|--check|[\w-]+(?:\/[\w-]+)*\.[\w-]+)|(?:grep|ls-files|tag --list|ls-remote) .+)$/.test(match[3])) return
+      // Only a sibling checkout, with a second check of the actual subcommand.
+      if (execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
+          {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).trimEnd() !== dir ||
+          !diagnosticStage(policy,role,"git "+match[3],dir)) return
       return {dir,command:"git "+match[3]}
     }
     const tree = execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
@@ -395,7 +439,8 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
 }
 
 export function inspectionCommand(raw: string, root: string): boolean {
-  if (/^(?:uv|printenv|docker image inspect)\b/.test(raw)) return false
+  if (/^(?:opencode|which|git grep)\b/.test(raw)) return false
+  if (/^(?:uv|env|printenv|docker image inspect|git merge-tree|free|vmstat|ps|pstree|systemd-cgtop|uniq)\b/.test(raw)) return false
   if (/^timeout\b/.test(raw)) return false // evaluated only after unwrapping
   if (/[\n\r\\`$;&<>]|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
   let cmd = gitConfigured(raw) ?? raw

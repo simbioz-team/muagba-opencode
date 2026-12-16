@@ -8,6 +8,9 @@ unset MUAGBA_PROJECT_DIR
 # Корень плагина из живой сессии: plugin-root отвечает им первым, и проба
 # «пустой проект ничего не нашёл» видела бы сессию, а не песочницу.
 unset MUAGBA_PLUGIN_ROOT
+# Вложенные гейты задают свой режим и базу в каждой песочнице.
+# Родительский Stop с режимом commit иначе пропускает проверки правок.
+unset "${!MUAGBA_GATE_@}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(dirname "$HERE")"
 FAILED=0

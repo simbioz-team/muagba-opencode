@@ -101,6 +101,20 @@ try {
   assert.equal(gitDirectory(rules,"reviewer",main,listing),undefined)
   assert.equal(gitDirectory(rules,"build",main,"git -C ../narta worktree remove target"),undefined)
   assert.equal(gitDirectory(rules,"build",main,"git -C ../narta diff"),undefined)
+  for (const cmd of ["status -sb","grep -nE 'acceptance|девять рол' -- README.md src",
+    "grep -n 'select(\\|route(' -- src/managed.ts", "grep -n -E 'node .*test' scripts/tests/run.sh",
+    "grep -n -i 'задачи экзамена\\|задачи из банка' -- 'specs/*/spec.md'",
+    "diff --stat","diff --check","diff sync/history.json","ls-files '*routing*' '*test*.ts'", "tag --list 'v0.5*'"]) {
+    assert.equal(gitDirectory(rules,"build",main,"git -C ../narta "+cmd)?.command,"git "+cmd)
+    assert.equal(gitDirectory(rules,"reviewer",main,"git -C ../narta "+cmd),undefined)
+  }
+  for (const cmd of ["grep --open-files-in-pager=sh foo","grep -f /etc/passwd","status --ignored","push origin main"])
+    assert.equal(gitDirectory(rules,"build",main,"git -C ../narta "+cmd),undefined)
+  for (const cmd of ["opencode agent --help","opencode api get /openapi.json","opencode service status","which opencode bun"])
+    assert.equal(needsApproval(rules,"build",cmd,main,false),false,cmd)
+  for (const cmd of ["opencode run test","opencode service restart","opencode api post /api/session",
+    "opencode api get /api/config","opencode agent --help; id","which --read-alias"])
+    assert.equal(needsApproval(rules,"build",cmd,main,false),true,cmd)
   const tmpRules = {...rules,profiles:[{...rules.profiles[0],tmpFiles:true}]}
   const stdin = "docker exec -i app python manage.py shell < "
   const tmpPath = join(root,"example.py")
