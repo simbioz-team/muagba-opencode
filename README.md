@@ -225,6 +225,9 @@ task/feature/001-api/t001@<полный-SHA>`; можно перечислить
 
 ## Базовые разрешения оболочки
 
+[Проект политики разрешений MUAGBA](docs/permissions.md) описывает общие
+правила для расширений, личные подтверждения и обновление рабочих деревьев.
+
 Каркас [`template/opencode.jsonc`](template/opencode.jsonc) разрешает обычные
 запросы к Git, GitHub, Docker и OpenCode, а также чтение файлов и поиск:
 `cd`, `cat`, `nl`, `find`, `grep`, `rg`, `cut`, `sort` и другие. Для `cat`
