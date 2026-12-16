@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "docs_dir": "docs/reference",
+  "registries": { "index": "docs/INDEX.md", "tags": "docs/TAGS.md", "index_limit": 0 },
+  "statuses": ["active", "draft", "deprecated", "superseded", "archived"],
+  "tiers": ["foundation", "feature", "feature-derived"],
+  "types": [
+    { "name": "spec", "template": "spec.md", "path": "docs/{slug}.md" },
+    { "name": "reference", "template": "reference.md", "path": "docs/reference/{slug}.md" }
+  ],
+  "extra_roots": ["docs/permissions.md"],
+  "exclude": ["docs/INDEX.md", "docs/TAGS.md"]
+}

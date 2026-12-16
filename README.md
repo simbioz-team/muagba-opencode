@@ -227,6 +227,9 @@ task/feature/001-api/t001@<полный-SHA>`; можно перечислить
 
 [Проект политики разрешений MUAGBA](docs/permissions.md) описывает общие
 правила для расширений, личные подтверждения и обновление рабочих деревьев.
+Реестр [docsys](docs/INDEX.md) охватывает эту спецификацию и `docs/reference/`.
+При изменении `.opencode/doc-config.json` обнови его копию `.claude/doc-config.json`
+для адаптера Narta и пересобери реестры через `/doc-sync`.
 
 Каркас [`template/opencode.jsonc`](template/opencode.jsonc) разрешает обычные
 запросы к Git, GitHub, Docker и OpenCode, а также чтение файлов и поиск:

@@ -19,6 +19,7 @@ SANDBOX=$(mktemp -d)
 export CLAUDE_PROJECT_DIR="$SANDBOX"
 
 bash "$HERE/paths.sh" || FAILED=1
+cmp "$SCRIPTS/../.opencode/doc-config.json" "$SCRIPTS/../.claude/doc-config.json" || FAILED=1
 python3 "$HERE/test_delivery.py" || FAILED=1
 
 fail() { printf 'СБОЙ  %s\n      %s\n' "$1" "$2"; FAILED=1; }
