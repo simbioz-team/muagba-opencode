@@ -1,0 +1,87 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { prepareLocation } from "../../src/location-policy.ts"
+
+function fixture(t, nested = true) {
+  const tmp = mkdtempSync(join(tmpdir(), "location-"))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const root = join(tmp, "main")
+  const dir = nested ? join(root, ".opencode/worktrees/task") : join(tmp, "task")
+  mkdirSync(join(root, ".opencode"), { recursive: true })
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=test", "-c", "user.email=t@example.org", ...args])
+  git("init", "-q")
+  git("commit", "-qm", "base", "--allow-empty")
+  git("worktree", "add", "-q", "--detach", dir)
+  const put = (path, data) => writeFileSync(path, JSON.stringify(data))
+  const policy = join(root, ".opencode/permissions.json")
+  put(policy, { version: 1 })
+  put(join(root, ".opencode/routing.json"), { version: 1, profiles: { fast: { minimal: ["test/model"] } }, token: "secret" })
+  const role = { id: "reviewer", mode: "subagent", model: {providerID:"test", id:"model"},
+    permissions: [{action:"edit", resource:"*", effect:"deny"}] }
+  const child = {id:"child", projectID:"p", agent:"reviewer", model:role.model, parentID:"boss", location:{directory:dir}}
+  const ctx = { location:{project:{id:"p"}}, session:{get:async()=>child} }
+  const target = structuredClone(role)
+  const source = {type:"package", target:"git+https://github.com/simbioz-team/muagba-opencode.git#main", version:"sha"}
+  const api = async (endpoint, directory) => {
+    assert.ok([root, dir].includes(directory))
+    if (endpoint === "config") return [{type:"document", info:{plugins:[source.target], mcp:{token:"secret"}}}]
+    if (endpoint === "location") return {directory, project:{id:"p", canonical:root}}
+    if (endpoint === "plugin") return {location:{directory}, data:[{id:"muagba.base", source, state:{status:"active"}}]}
+    assert.equal(endpoint, "agent")
+    return {location:{directory}, data:[directory === root ? role : target]}
+  }
+  const prepare = () => prepareLocation(ctx, root, dir, "reviewer", api)
+  return {root, dir, policy, put, child, target, prepare, api, ctx}
+}
+
+test("nested tree inherits plugin, routing only; missing role before and lost deny after move block", async t => {
+  const {dir, prepare, child, target} = fixture(t)
+  const verify = await prepare()
+  assert.equal(existsSync(join(dir, "opencode.jsonc")), false)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, ".opencode/routing.json"))), {version:1, profiles:{fast:{minimal:["test/model"]}}})
+  await verify(child, "boss")
+  target.permissions.push({action:"edit", resource:"*", effect:"allow"})
+  await assert.rejects(verify(child, "boss"), /reviewer/)
+  target.id = "build"
+  await assert.rejects(prepare(), /reviewer/)
+})
+
+test("sibling gets minimal plugin and model, never MCP or credentials; checks moved session", async t => {
+  const {dir, prepare, child} = fixture(t, false)
+  const verify = await prepare()
+  const config = JSON.parse(readFileSync(join(dir, "opencode.jsonc")))
+  assert.deepEqual(config, {plugins:["git+https://github.com/simbioz-team/muagba-opencode.git#main"], agents:{reviewer:{model:"test/model"}}})
+  await prepare()
+  const original = structuredClone(child)
+  child.model = {providerID:"other", id:"model"}
+  await assert.rejects(verify(original, "boss"), /session/)
+})
+
+test("foreign directory, symlink and conflicting routing refuse without overwrite", async t => {
+  const {root, dir, ctx, api, put, prepare} = fixture(t)
+  await assert.rejects(prepareLocation(ctx, root, tmpdir(), "reviewer", api), /worktree/)
+  symlinkSync(join(root, ".opencode"), join(dir, ".opencode"))
+  await assert.rejects(prepare(), /symlink/)
+  rmSync(join(dir, ".opencode"))
+  mkdirSync(join(dir, ".opencode"))
+  const path = join(dir, ".opencode/routing.json")
+  put(path, {version:2})
+  await assert.rejects(prepare(), /routing/)
+  assert.equal(readFileSync(path,"utf8"), '{"version":2}')
+})
+
+test("only main checkout version 1 enables verification", async t => {
+  const {root, dir, ctx, policy, put} = fixture(t)
+  mkdirSync(join(dir, ".opencode"))
+  put(join(dir, ".opencode/permissions.json"), {version:1})
+  rmSync(policy)
+  for (const version of [undefined, 2, "1"]) {
+    if (version) put(policy, {version})
+    const verify = await prepareLocation(ctx, dir, root, "reviewer", async()=>assert.fail())
+    await verify({}, "boss")
+  }
+})

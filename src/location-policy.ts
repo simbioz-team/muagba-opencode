@@ -1,0 +1,150 @@
+import { execFile, execFileSync } from "node:child_process"
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join, relative } from "node:path"
+import { isDeepStrictEqual, promisify } from "node:util"
+import { modelName } from "./routing.ts"
+
+const git = (root: string, ...args: string[]) =>
+  execFileSync("git", ["-C", root, ...args], {encoding:"utf8", stdio:["ignore","pipe","ignore"]}).trimEnd()
+
+// ctx.agent.list() is bound to the calling Location. Never include API output
+// (in particular /config or execFile's stderr) in an attempt or error message.
+async function query(endpoint: string, directory: string) {
+  try {
+    const path = `/api/${endpoint}?location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+    const {stdout} = await promisify(execFile)("opencode", ["api", "get", path],
+      {timeout: 20000, maxBuffer: 8 * 1024 * 1024, encoding:"utf8"})
+    return JSON.parse(stdout)
+  } catch {
+    throw new Error(`Cannot verify /api/${endpoint} for ${directory}`)
+  }
+}
+
+function exists(path: string) {
+  const stat = lstatSync(path, {throwIfNoEntry:false})
+  if (stat?.isSymbolicLink()) throw new Error(`Unexpected symlink: ${path}`)
+  return !!stat
+}
+
+function read(path: string) {
+  if (!exists(path)) return
+  try { return JSON.parse(readFileSync(path, "utf8")) }
+  catch { throw new Error(`Invalid JSON: ${path}`) }
+}
+
+function create(path: string, data: object) {
+  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", {flag:"wx", mode:0o600})
+}
+
+const modelPattern = /^[\w.-]+\/[\w./:-]+(?:#[\w.-]+)?$/
+function routing(main: string) {
+  const data = read(join(main, ".opencode/routing.json"))
+  if (data === undefined) return
+  if (data?.version !== 1 || !data.profiles) throw new Error("Invalid routing policy")
+  const profiles: Record<string, Record<string, string[]>> = {}
+  for (const profile of ["fast","standard","advanced","expert"]) {
+    if (!data.profiles[profile]) continue
+    const group = profiles[profile] = {} as Record<string, string[]>
+    for (const effort of ["minimal","low","normal","high","maximum"]) {
+      const refs = data.profiles[profile][effort]
+      if (refs === undefined) continue
+      if (!Array.isArray(refs) || refs.some(ref => typeof ref !== "string" || !modelPattern.test(ref)))
+        throw new Error("Invalid routing model")
+      group[effort] = refs
+    }
+  }
+  const limits = Object.fromEntries(["workers","writers","experts","attempts"]
+    .filter(key => Number.isSafeInteger(data.limits?.[key])).map(key => [key, data.limits[key]]))
+  return {version:1, profiles, ...(data.limits ? {limits} : {})}
+}
+
+const readOnly = /^(architect|researcher(-light)?|reviewer(-deep)?|acceptance)$/
+
+/** Call before creating a worker, then call the returned guard after move, before prompt. */
+export async function prepareLocation(ctx: any, root: string, directory: string, agent: string, api = query,
+    assignedModel?: string | null) {
+  const noop = async (_child: any, _parentID: string) => {}
+  let main: string
+  try { main = dirname(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) }
+  catch { return noop }
+  const policyFile = join(main, ".opencode/permissions.json")
+  if (!lstatSync(policyFile, {throwIfNoEntry:false})) return noop
+  exists(join(main, ".opencode"))
+  const policy = read(policyFile)
+  if (policy?.version !== 1) return noop
+  const projectID = ctx.location.project?.id
+  const dir = join(directory, ".opencode")
+  const path = join(dir, "routing.json")
+  const routes = routing(main)
+
+  function checkTree() {
+    if (!projectID || realpathSync(directory) !== directory ||
+        !git(main, "worktree", "list", "--porcelain", "-z").split("\0").includes(`worktree ${directory}`) ||
+        git(directory, "rev-parse", "--show-toplevel") !== directory ||
+        git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir") !== join(main, ".git"))
+      throw new Error(`Unexpected worktree: ${directory}`)
+    exists(dir)
+    for (const base of [directory, dir]) for (const file of ["opencode.json","opencode.jsonc"]) exists(join(base, file))
+  }
+  checkTree()
+  async function snapshot(location: string) {
+    const [where, config, plugins, agents] = await Promise.all(
+      ["location","config","plugin","agent"].map(name => api(name, location)))
+    if (where?.directory !== location || where.project?.id !== projectID || where.project.canonical !== main ||
+        plugins?.location?.directory !== location || agents?.location?.directory !== location || !Array.isArray(config))
+      throw new Error(`Unexpected project or Location: ${location}`)
+    const plugin = plugins.data.find((p: any) => p.id === "muagba.base")
+    if (plugin?.state?.status !== "active" || !(plugin.source?.version ||
+        (plugin.source?.type === "local" && isAbsolute(plugin.source.path ?? ""))))
+      throw new Error(`MUAGBA inactive or unversioned in ${location}; check /reload`)
+    const role = agents.data.find((r: any) => r.id === agent)
+    if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
+      throw new Error(`Missing role ${agent} in ${location}`)
+    if (readOnly.test(agent)) {
+      const last = role.permissions.findLast((rule: any) => rule.action === "edit" || rule.action === "*")
+      if (last?.resource !== "*" || last.effect !== "deny") throw new Error(`Missing edit deny for ${agent}`)
+    }
+    const restrictions = config.flatMap(doc => doc.info?.permissions || doc.info?.policies
+      ? [[doc.info.permissions, doc.info.policies]] : [])
+    return {source:plugin.source, role, restrictions}
+  }
+
+  const expected = await snapshot(main)
+  checkTree()
+  if (directory !== main) {
+    if (routes && !exists(path)) {
+      if (!exists(dir)) mkdirSync(dir)
+      create(path, routes)
+    }
+    // Nested trees inherit main's JSONC. For siblings, never duplicate the
+    // whole config (providers, MCP credentials, personal permissions, etc).
+    if (relative(main, directory).startsWith("../") &&
+        ![directory, dir].some(base => ["opencode.json","opencode.jsonc"].some(f => exists(join(base,f))))) {
+      const target = expected.source.target ?? expected.source.path
+      if (typeof target !== "string" || !(isAbsolute(target) ||
+          /^(git\+https:\/\/github\.com\/|github:)simbioz-team\/muagba-opencode(?:\.git)?(?:#[\w./-]+)?$/.test(target)))
+        throw new Error("Cannot safely install MUAGBA; configure plugin in target Location")
+      const model = modelName(expected.role.model)
+      if (model && !modelPattern.test(model)) throw new Error("Invalid role model")
+      create(join(directory, "opencode.jsonc"), {plugins:[target], ...(model ? {agents:{[agent]:{model}}} : {})})
+    }
+  }
+  async function check() {
+    checkTree()
+    if (!isDeepStrictEqual(policy, read(policyFile)) || !isDeepStrictEqual(routes, routing(main)) ||
+        (directory !== main && !isDeepStrictEqual(routes, read(path))))
+      throw new Error("Changed permissions or routing policy; check /reload")
+    if (!isDeepStrictEqual(expected, await snapshot(directory)))
+      throw new Error(`MUAGBA plugin, restrictions or role ${agent} differ in ${directory}; check /reload`)
+  }
+  await check()
+  return async (child: any, parentID: string) => {
+    await check()
+    const actual = await ctx.session.get({sessionID:child.id})
+    if (actual.id !== child.id || actual.projectID !== projectID || actual.parentID !== parentID || actual.agent !== agent ||
+        actual.location?.directory !== directory || !modelName(actual.model) ||
+        modelName(actual.model) !== (assignedModel ?? modelName(expected.role.model) ?? modelName(child.model)) ||
+        !isDeepStrictEqual(actual.permissions, child.permissions))
+      throw new Error(`Unexpected session after move for ${agent}`)
+  }
+}

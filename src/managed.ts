@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
 import { planDispatch } from "./branches.ts"
+import { prepareLocation } from "./location-policy.ts"
 import { orchestration } from "./orchestration.ts"
 import { kinds, modelName, route, type Policy } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
@@ -65,6 +66,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
       else git(directory, "switch", "--detach", base)
       if (git(directory, "rev-parse", "HEAD") !== base || git(directory, "branch", "--show-current") !== (branch ?? ""))
         throw new Error("Wrong dispatch branch or base")
+      const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model))
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
         title: `muagba: ${input.task}/${input.step} #${attempt.number}`,
@@ -74,6 +76,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
       const sessionID = child.id
       patch({sessionID})
       await ctx.session.move({sessionID, directory})
+      await verify(child, coordinator)
       const actual = await getSession(sessionID)
       if (actual.parentID !== coordinator || actual.agent !== choice.agent ||
           actual.location.directory !== directory || modelName(actual.model) !== modelName(choice.model))
