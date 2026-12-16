@@ -81,7 +81,7 @@ export function loadPolicy(main: string): Policy | undefined {
 
 export const inspection = [
   "date *", "timeout *", "git -c *", "git -C *", "git ls-remote *", "set -o pipefail", "setopt pipefail",
-  "docker image inspect *", "uv *", "printenv *",
+  "docker image inspect *", "uv *", "PYTHONDONTWRITEBYTECODE=1 uv run *", "printenv *", "gh run watch *",
   "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
   "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
   "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
@@ -245,22 +245,53 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
   return pattern
 }
 
+// ls -d reports the entry itself, including a Python symlink. Restrict
+// brace expansion to literal venv names under registered Git roots.
+function venvMetadata(root:string, stage:string) {
+  const m = /^ls -(?:ld|dl) ([\w./{},-]+(?: [\w./{},-]+)*)$/.exec(stage)
+  if (!m || !stage.includes(".venv")) return false
+  try {
+    const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
+      {encoding:"utf8",timeout:3000}).split("\0\0")
+    const roots = records.filter(r=>r.startsWith("worktree ") && !r.includes("\0prunable"))
+      .map(r=>r.split("\0")[0].slice(9))
+    return m[1].split(" ").every(path => {
+      if (path.startsWith("-") || path.includes("..")) return false
+      const brace = /^([^{}]*)\{([\w./-]+(?:,[\w./-]+)+)\}([^{}]*)$/.exec(path)
+      const paths = brace ? brace[2].split(",").map(item=>brace[1]+item+brace[3]) : [path]
+      return paths.every(value => {
+        const target = resolve(root,value)
+        if (!roots.some(dir=>target.startsWith(dir+"/") &&
+            /^(?:[\w-]+\/)*\.venv(?:\/bin\/python[\d.]*)?$/.test(target.slice(dir.length+1)))) return false
+        let parent = dirname(target)
+        while (!existsSync(parent)) parent = dirname(parent)
+        return realpathSync.native(parent) === parent
+      })
+    })
+  } catch { return false }
+}
+
 // OpenCode 2.5 sends one resource per pipeline stage. An alternation inside
 // a quoted grep expression is data. Never split the input on bare "|".
 function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
-  const stage = cmd.replace(/ +2>&1$/, "")
+  const stage = cmd.replace(/ +2>&1$/, "").replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
+  if (stage.startsWith("ls ") && venvMetadata(root,stage)) return true
+  if (/^git rev-parse --(?:absolute-git-dir|git-dir|git-common-dir|show-prefix|show-superproject-working-tree)$/.test(stage)) return true
+  if (/^gh run watch \d+(?: --exit-status)?(?: --interval [1-9]\d*)?$/.test(stage)) return true
   if (/^printenv(?: |$)/.test(stage))
     return /^printenv(?: (?:UV_PROJECT_ENVIRONMENT|UV_CACHE_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|VIRTUAL_ENV|PYTHONPATH|PYTHONHOME|PATH|HOME|PWD|SHELL|LANG|LC_ALL|TMPDIR|XDG_(?:CACHE|DATA|CONFIG)_HOME))+$/.test(stage)
   if (/^uv(?: |$)/.test(stage)) {
     if (/^uv (?:--version|version|python (?:find|list)|cache dir|pip list|pip check)$/.test(stage)) return true
-    const run = /^uv run (?:--no-sync(?: --directory ([\w./-]+))?|--directory ([\w./-]+) --no-sync) ((?:python3? (?:-B )?-m )?pytest|ruff check)(?: (.+))?$/.exec(stage)
+    if (stage.includes(" --locked") && !writers.has(role)) return false
+    const run = /^uv run (?:--(?:no-sync|locked)(?: --directory ([\w./-]+))?|--directory ([\w./-]+) --(?:no-sync|locked)) ((?:python3? (?:-B )?-m )?pytest|ruff check|mypy)(?: (.+))?$/.exec(stage)
     if (!run) return false
     const dir = run[1] ?? run[2] ?? "."
     if (dir.startsWith("-") || dir.includes("..") || !inside(root,dir)) return false
     const args = run[4]?.split(" ") ?? []
     for (let i=0;i<args.length;i++) {
       const arg = args[i]
+      if (arg === "--show-traceback" && run[3] === "mypy") continue
       if (arg === "-p" && args[i+1] === "no:cacheprovider") { i++; continue }
       if (/^(?:-[qsvx]+|--(?:no-cache|no-cov|disable-warnings|collect-only|tb=[a-z]+|maxfail=\d+))$/.test(arg)) continue
       if (!/^[\w.][\w./-]*(?:::\w+)*$/.test(arg) || arg.includes("..") ||
@@ -275,6 +306,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     return diagnosticStage(policy,role,"docker exec "+tmp[1],root)
   }
   if (stage === "set -o pipefail" || stage === "setopt pipefail") return true
+  if (/^gh (?:pr|run) (?:view(?: \d+)?|list(?: --branch [\w][\w./-]*)?(?: --limit \d+)?) --json(?: |=)[a-zA-Z]\w*(?:,[a-zA-Z]\w*)*$/.test(stage)) return true
   const list = /^ls (?:-[alhdtrS]+ )?([~\w./-]+)$/.exec(stage)
   if (list && openCodePath(role,list[1],false)) return true
   if (/^gh pr checks \d+ --watch(?: --interval [1-9]\d*)?(?: --fail-fast)?$/.test(stage)) return true
@@ -342,15 +374,21 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
   const path = match[1] ?? match[2]
   try {
     const dir = realpathSync.native(path.startsWith("/") ? path : `${root}/${path}`)
-    if (dir !== resolve(root,path) || projectRoot(dir) !== projectRoot(root)) return
+    if (dir !== resolve(root,path)) return
+    const main = projectRoot(root)
+    if (projectRoot(dir) !== main) {
+      if (role !== "build" || dirname(dir) !== dirname(main) || !existsSync(join(dir,".git")) ||
+          !/^worktree list(?: --porcelain)?$/.test(match[3])) return
+      return {dir,command:"git "+match[3]}
+    }
     const tree = execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
       {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).trimEnd()
     if (tree !== root) {
       const branches = policy.profiles.filter(p => p.roles.includes(role)).flatMap(p=>p.readBranches ?? [])
       const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
         {encoding:"utf8",timeout:3000}).split("\0\0")
-      if (!records.some(r => r.startsWith(`worktree ${tree}\0`) &&
-          branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`)))) return
+      if (!records.some(r => r.startsWith(`worktree ${tree}\0`) && !r.includes("\0prunable") &&
+          (role === "build" || branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`))))) return
     }
     return {dir,command:"git "+match[3]}
   } catch { return }

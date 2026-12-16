@@ -93,6 +93,14 @@ try {
   assert.equal(gitDirectory(rules,"build",main,"git -C ../fix-t2534-ege-course status -sb")?.command,"git status -sb")
   assert.equal(gitDirectory(rules,"reviewer",main,"git -C ../fix-t2534-ege-course status"),undefined)
   assert.equal(gitDirectory(rules,"build",main,"git -C /etc status"),undefined)
+  const neighbor = join(root,"narta")
+  mkdirSync(neighbor)
+  execFileSync("git",["init","-q",neighbor])
+  const listing = "git -C ../narta worktree list --porcelain"
+  assert.equal(gitDirectory(rules,"build",main,listing)?.command,"git worktree list --porcelain")
+  assert.equal(gitDirectory(rules,"reviewer",main,listing),undefined)
+  assert.equal(gitDirectory(rules,"build",main,"git -C ../narta worktree remove target"),undefined)
+  assert.equal(gitDirectory(rules,"build",main,"git -C ../narta diff"),undefined)
   const tmpRules = {...rules,profiles:[{...rules.profiles[0],tmpFiles:true}]}
   const stdin = "docker exec -i app python manage.py shell < "
   const tmpPath = join(root,"example.py")
@@ -106,11 +114,22 @@ try {
       assert.ok(needsApproval(tmpRules,"build",stdin+bad,main,true),bad)
   }
   writeFileSync(join(main,"stream_action.py"),"class PreparedStreamAction: pass")
+  assert.equal(ask(`ls -ld .venv ${main}/{.venv,backend/.venv}/bin/python ${sibling}/{.venv,backend/.venv}/bin/python`,"reviewer"),false)
+  assert.ok(ask(`ls -ld .venv ${root}/{.venv,backend/.venv}/bin/python`,"reviewer"))
+  assert.ok(ask("ls -ld .venv {.venv,../outside}/bin/python","reviewer"))
+  assert.ok(!ask("uv run --locked --directory . mypy --show-traceback"))
+  assert.ok(ask("uv run --locked --directory . mypy --show-traceback","reviewer"))
   for (const cmd of ["uv python find","printenv UV_PROJECT_ENVIRONMENT",
+    "uv run --no-sync --directory . mypy --show-traceback",
+    "PYTHONDONTWRITEBYTECODE=1 uv run --directory . --no-sync pytest -p no:cacheprovider stream_action.py",
+    "gh run watch 49817349984 --exit-status --interval 90 2>&1","git rev-parse --absolute-git-dir",
+    "gh run list --branch develop --limit 1 --json databaseId,headSha,status",
     "uv run --no-sync --directory . python -B -m pytest -p no:cacheprovider --no-cov -q stream_action.py",
     "uv run --no-sync ruff check --no-cache stream_action.py"])
     assert.equal(ask(cmd,"reviewer-deep"),false,cmd)
   for (const cmd of ["uv run --no-sync python -c 'print(1)'","uv run --no-sync pytest -p plugin",
+    "gh run watch 123 --exit-status >out","git rev-parse --absolute-git-dir >out",
+    "PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -c 'print(1)'",
     "uv run --no-sync ruff check --fix","printenv","printenv API_TOKEN","printenv PATH SECRET"])
     assert.equal(ask(cmd,"reviewer-deep"),true,cmd)
   for (const cmd of ["sed -n '105,131p;216,237p' stream_action.py","stat -c '%F %U %a %n' stream_action.py",
@@ -130,6 +149,8 @@ try {
   for (const stage of [sed,"rg -n 'def .*|new_knowledge_per_rung' ../fix-t2534-ege-course/rung_knowledge.py",
     "date -Is","date -u '+%F %T'","date +%s","tail -n 25","head --lines=14","tail -100",
     "gh run view 49801323469 --log-failed","gh run view --log-failed 123 --attempt 2",
+    "gh pr view 768 --json state,mergeCommit","gh pr view --json=number,title,headRefOid",
+    "gh run view 123 --json headSha,status,conclusion,event","gh pr list --limit 5 --json number,state",
     "grep -A13 'ERROR: test_ready_item'","grep -B 5 'Traceback'","grep -iC42 'error'",
     "grep --after-context=3 'failure'","cut -c76-290","tail -27",
     "head -n 20 ../fix-t2534-ege-course/rung_knowledge.py","chmod +x ../fix-t2534-ege-course/rung_knowledge.py",
@@ -141,6 +162,8 @@ try {
   for (const stage of ["docker logs x 2>file","docker exec x foo; touch file","docker exec x foo | sh",
     'docker exec db echo "$(id)"','docker exec db echo "arg" >file',
     "gh run view 123 --log-failed -R other/repo","gh run view 123 --log-failed >out",
+    "gh pr view 768 --json state,mergeCommit >out","gh pr view 768 --json state,$(id)",
+    "gh pr merge 768 --json state,mergeCommit","gh pr view 768 --json state,mergeCommit -R other/repo",
     "grep -A13 'error' /etc/passwd","grep -B1 '-f/etc/passwd'","grep -C2 'error' | sh",
     "date -s tomorrow","date --set=now","date 010101012026","tail -5 /etc/passwd","head -n 3 .env",
     "chmod 777 /tmp","chmod 755 . ../outside","chmod +x ../fix-t2534-ege-course/link",
