@@ -12,7 +12,7 @@ type Profile = {
   roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
   docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
 }
-export type Policy = { version: 1; profiles: Profile[]; launchers?: Record<string,string> }
+export type Policy = { version: 1; profiles: Profile[]; launchers?: Record<string,string>; auditShellRechecks?: boolean }
 
 function digest(root: string, executable: string): string | undefined {
   const file = resolve(root,executable)
@@ -44,6 +44,8 @@ export function loadPolicy(main: string): Policy | undefined {
   if (realpathSync(file) !== file) throw new Error("permissions.json: symlink")
   const p = JSON.parse(readFileSync(file, "utf8"))
   if (p.version !== 1 || !Array.isArray(p.profiles)) throw new Error("Expected permissions v1 profiles")
+  if (p.auditShellRechecks !== undefined && typeof p.auditShellRechecks !== "boolean")
+    throw new Error("auditShellRechecks: expected boolean")
   p.launchers = Object.create(null)
   for (const profile of p.profiles) {
     if (profile.ownerShell !== undefined && (!Array.isArray(profile.ownerShell) ||
@@ -601,6 +603,16 @@ export function mergeRules(policy: Policy, role: string, root: string, existing:
   const first = existing[0]
   const offset = first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
   return [...existing.slice(0,offset), ...roleRules(policy,role,root), ...existing.slice(offset)]
+}
+
+// Only the extra shell heuristic can be advisory. OpenCode and the project's
+// branch policy own their respective decisions.
+export function shellRecheck(policy:Policy | undefined, night:boolean, initial:string, current:string,
+                             reason:string, record:(reason:string)=>void) {
+  if (current === "deny" || initial === "deny") return "deny"
+  if (night || !policy?.auditShellRechecks || initial !== "allow" || current !== "allow") return "ask"
+  record(reason)
+  return "allow"
 }
 
 export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolean) {

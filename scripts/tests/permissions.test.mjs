@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gitDirectory, loadPolicy, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, verifyInvocation } from "../../src/permissions.ts"
+import { gitDirectory, loadPolicy, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -16,6 +16,21 @@ try {
   const launcher = join(root,".opencode/check.sh")
   writeFileSync(launcher,"approved")
   const policy = loadPolicy(root)
+  writeFileSync(file,JSON.stringify({version:1,profiles:[],auditShellRechecks:"false"}))
+  assert.throws(()=>loadPolicy(root),/auditShellRechecks/)
+  writeFileSync(file,JSON.stringify({version:1,profiles:[],auditShellRechecks:true}))
+  const audit=loadPolicy(root)
+  save()
+  const notes=[]
+  const record=code=>notes.push(code)
+  assert.equal(needsApproval(audit,"build","docker exec worker python -c 'print(1)\nprint(2)'",root,false),true)
+  assert.equal(shellRecheck(audit,false,"allow","allow","arguments",record),"allow")
+  assert.equal(shellRecheck(policy,false,"allow","allow","arguments",record),"ask")
+  assert.equal(shellRecheck(audit,true,"allow","allow","arguments",record),"ask")
+  assert.equal(shellRecheck(audit,false,"ask","ask","wrapper",record),"ask")
+  assert.equal(shellRecheck(audit,false,"allow","ask","wrapper",record),"ask")
+  assert.equal(shellRecheck(audit,false,"allow","deny","wrapper",record),"deny")
+  assert.deepEqual(notes,["arguments"])
   assert.ok(checkCommand(policy,"reviewer","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"architect","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"reviewer","./.opencode/check.sh --write",root))

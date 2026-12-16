@@ -6,7 +6,7 @@ import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
-import { baseShell, gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, verifyInvocation } from "./permissions"
+import { baseShell, gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
 import { branchStage, evaluateBranchPolicy, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
@@ -96,7 +96,8 @@ export default Plugin.define({
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
-      if (!hasLogs(root)) return
+      const logRoot = event === "shell_recheck" ? main : root
+      if (!hasLogs(logRoot)) return
       const record = {
         ts: new Date().toISOString(),
         event,
@@ -104,7 +105,7 @@ export default Plugin.define({
         ...extra,
       }
       try {
-        appendFileSync(join(agentDir(root), "logs", "agents.jsonl"), JSON.stringify(record) + "\n")
+        appendFileSync(join(agentDir(logRoot), "logs", "agents.jsonl"), JSON.stringify(record) + "\n")
       } catch {
         // Logging must never break a tool call.
       }
@@ -302,6 +303,15 @@ export default Plugin.define({
       const role = event.agent ?? sessions.get(event.sessionID)?.agent ??
         ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
       const raw: string[] = (event.resources ?? []).map(String)
+      const initial = event.effect
+      const recheck = (reason:string) => {
+        event.effect = shellRecheck(permissions,night,initial,event.effect,reason,code => {
+          logEvent("shell_recheck", {
+            session_id:event.sessionID, call_id:event.source?.id, role, reason:code,
+            proposed:"ask", effect:"allow", stages:raw.length,
+          })
+        })
+      }
       const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
       const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
       const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
@@ -311,8 +321,8 @@ export default Plugin.define({
       const original = aligned ? parts : raw
       const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
       const granted = original.map(cmd=>!!permissions && ownerAllows(permissions,role,cmd,night))
-      if (permissions && event.effect === "allow" && original.some((cmd,i) => !granted[i] && /^git (?:worktree add|add) /.test(cmd)) &&
-          (!aligned || call?.cwd !== root || original.length !== 1)) event.effect = "ask"
+      if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && /^git (?:worktree add|add) /.test(cmd)) &&
+          (!aligned || call?.cwd !== root || original.length !== 1)) recheck("git_context")
       const directories = inner.map((r,i) => {
         if (!wrapped || !r.startsWith("git -C ")) return
         const explicit = granted[i] && /^git -C (?:'([^']+)'|"([^"]+)"|([^ ]+)) ([a-z][\w-]*(?: .*)?)$/.exec(r)
@@ -335,8 +345,12 @@ export default Plugin.define({
           const rule = shellRule(cmd,rules)
           if (rule?.effect === "deny") { event.effect = "deny"; return }
           const fallback = granted[i] && cmd === resources[i] && rule?.action === "*" && rule.effect === "ask"
+          if (!fallback && rule?.effect === "ask" && rule.action === "shell") {
+            if (event.effect !== "deny") event.effect = "ask"
+            continue
+          }
           if (!trusted || (!fallback && rule?.effect !== "allow") || (/^timeout\b/.test(cmd) && !timeoutCommand(cmd)) ||
-              (cmd.startsWith("git -c ") && !gitConfigured(cmd))) event.effect = "ask"
+              (cmd.startsWith("git -c ") && !gitConfigured(cmd))) recheck("wrapper")
         }
       }
       if (permissions || night) {
@@ -348,7 +362,7 @@ export default Plugin.define({
               !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
                 needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
                   directories[i]?.dir ?? (cmd.startsWith("ruff ") ? call?.cwd : undefined) ?? root,night))))) {
-          event.effect = "ask"
+          recheck("arguments")
         }
       }
 
