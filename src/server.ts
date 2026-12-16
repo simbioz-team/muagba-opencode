@@ -6,7 +6,7 @@ import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
-import { gitConfigured, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, verifyInvocation } from "./permissions"
+import { gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, verifyInvocation } from "./permissions"
 import { branchStage, evaluateBranchPolicy, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
@@ -248,7 +248,7 @@ export default Plugin.define({
           logEvent("guard", { hook: "branch-guard", tool: "shell" })
           throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
-        if (event.id && event.messageID && (/\btimeout\b|git -c /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
+        if (event.id && event.messageID && (/\btimeout\b|git -[cC] /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
           if (calls.size >= 512) calls.delete(calls.keys().next().value!)
           calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
         }
@@ -288,19 +288,22 @@ export default Plugin.define({
       const raw: string[] = (event.resources ?? []).map(String)
       const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
       const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
-      const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -c) /.test(r))
+      const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
       const parts = (publication || wrapped) && call ? shellParts(call.command) : null
       const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
         parts.length === raw.length && parts.every((p,i) => p === raw[i]))
       const original = aligned ? parts : raw
       const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
-      const resources = wrapped ? inner.map(r => gitConfigured(r) ?? r) : inner
+      const directories = inner.map(r => wrapped && r.startsWith("git -C ") ? gitDirectory(permissions!,role,root,r) : undefined)
+      const resources = wrapped ? inner.map((r,i) => directories[i]?.command ?? gitConfigured(r) ?? r) : inner
       const path = join(agentDir(root), "hooks", "branch_policy.py")
       const scoped = !!permissions && event.action === "shell" && publication && existsSync(path)
       const rules = (scoped || wrapped) && permissions && role
         ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
       const trusted = !!(aligned && call?.cwd === root && rules.length &&
-        original.every(cmd => !/^(?:timeout|git -c) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow"))
+        original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
+        inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && !publication &&
+          !needsApproval(permissions!,role,resources[i],directories[i]!.dir,true))))
       if (wrapped) {
         for (const cmd of new Set([...original,...inner,...resources])) {
           const rule = shellRule(cmd,rules)

@@ -2,13 +2,14 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { homedir } from "node:os"
 
 export const readers = new Set(["architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance"])
 export const writers = new Set(["build", "implementer", "implementer-light", "implementer-deep"])
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
 type Profile = {
   roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
-  docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean
+  docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
 }
 export type Policy = { version: 1; profiles: Profile[]; launchers?: Record<string,string> }
 
@@ -59,6 +60,8 @@ export function loadPolicy(main: string): Policy | undefined {
       throw new Error("docker: expected logs or exec")
     if (profile.chmod !== undefined && typeof profile.chmod !== "boolean")
       throw new Error("chmod: expected boolean")
+    if (profile.tmpFiles !== undefined && typeof profile.tmpFiles !== "boolean")
+      throw new Error("tmpFiles: expected boolean")
     if (profile.checkArgs !== undefined && typeof profile.checkArgs !== "boolean")
       throw new Error("checkArgs: expected boolean")
     if (profile.readBranches !== undefined && (!Array.isArray(profile.readBranches) ||
@@ -77,7 +80,8 @@ export function loadPolicy(main: string): Policy | undefined {
 }
 
 export const inspection = [
-  "date *", "timeout *", "git -c *", "git ls-remote *",
+  "date *", "timeout *", "git -c *", "git -C *", "git ls-remote *", "set -o pipefail", "setopt pipefail",
+  "docker image inspect *", "uv *", "printenv *",
   "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
   "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
   "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
@@ -107,15 +111,17 @@ function inside(root: string, path: string) {
 
 // Only literal files in a registered checkout of the explicitly assigned branch.
 // Recheck on each call: switching/removing the branch revokes its scope.
-function assignedFile(policy: Policy, role: string, root: string, path: string) {
+function assignedFile(policy: Policy, role: string, root: string, path: string, search = false) {
   const branches = policy.profiles.filter(p => p.roles.includes(role)).flatMap(p => p.readBranches ?? [])
   if (!branches.length || !/^(?:\.\.\/|\/)/.test(path)) return false
   try {
     const file = resolve(root,path)
-    if (realpathSync(file) !== file || !statSync(file).isFile()) return false
+    if (realpathSync.native(path.startsWith("/") ? path : `${root}/${path}`) !== file) return false
+    const stat = statSync(file)
+    if (!stat.isFile() && !(search && stat.isDirectory())) return false
     const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C",cwd,...args],
       {encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:3000}).trimEnd()
-    const tree = git(dirname(file),"rev-parse","--show-toplevel")
+    const tree = git(stat.isDirectory() ? file : dirname(file),"rev-parse","--show-toplevel")
     if (tree === root || !file.startsWith(tree + "/") ||
         file.slice(tree.length+1).split("/").some(part => part.startsWith("."))) return false
     const worktrees = git(root,"worktree","list","--porcelain","-z").split("\0\0")
@@ -173,7 +179,7 @@ function gitReview(cmd: string): boolean {
     } else if (word === "--") paths = true
     else if (m[1] === "ls-files" && /^'[\w*./-]+'$/.test(word) && !word.includes("..") &&
         !word.startsWith("'-") && !word.startsWith("'/")) continue
-    else if (word === "-G" && m[1] === "log") {
+    else if ((word === "-G" || word === "-S") && m[1] === "log") {
       if (!/^'[\p{L}\p{N} .,|*_-]+'$/u.test(tokens[++i] ?? "")) return false
     } else if (word.startsWith("-")) {
       if (m[1] === "status" && /^(?:-[sbvzu]+(?:no|normal|all)?|--(?:ignored(?:=matching|=traditional|=no)?|ahead-behind|no-ahead-behind|show-stash|no-renames|renames|verbose|long|null|untracked-files|ignore-submodules(?:=all|=none|=dirty|=untracked)?))$/.test(word)) continue
@@ -188,11 +194,103 @@ function gitReview(cmd: string): boolean {
   return true
 }
 
+function tmpFile(policy:Policy, role:string, path:string, metadata = false) {
+  if (!writers.has(role) || !path.startsWith("/tmp/") || !/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(path) ||
+      /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path) ||
+      (!metadata && !policy.profiles.some(p=>p.roles.includes(role) && p.tmpFiles))) return false
+  try {
+    if (realpathSync.native(path) !== path) return false
+    const stat = statSync(path)
+    return (metadata && stat.isDirectory()) || (stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid?.())
+  } catch { return false }
+}
+
+// Context options may precede the pattern or follow a path. Keep quotes
+// until after option classification: a quoted "--pre" is still an option.
+function openCodePath(role:string, path:string, logs:boolean) {
+  if (role !== "build") return false
+  const base = join(homedir(),".local/share/opencode")
+  const file = path.replace(/^~\//,homedir()+"/")
+  if (file !== base+"/log" && !(logs ? /^\/log\/[\w.-]+\.log(?:\.\d+)?$/.test(file.slice(base.length)) &&
+      file.startsWith(base+"/log/") : file === base)) return false
+  try { return realpathSync.native(file) === file } catch { return false }
+}
+
+function searchStage(policy: Policy, role:string, root:string, stage:string) {
+  const words = stage.match(/'[^']*'|"[^"$`\\]*"|[\p{L}\p{N}_./:@+=,~-]+/gu)
+  if (!words || words.join(" ") !== stage) return false
+  const rg = words[0] === "rg"
+  let pattern = false
+  for (let i=1;i<words.length;i++) {
+    const word = words[i]
+    if (/^-[EFivnxwlo]+$/.test(word)) continue
+    if (/^(?:-[EFivnxw]*[ABC]\d+|--(?:after-context|before-context|context)=\d+)$/.test(word)) continue
+    if (/^(?:-[EFivnxw]*[ABC]|--(?:after-context|before-context|context))$/.test(word)) {
+      if (!/^\d+$/.test(words[++i] ?? "")) return false
+      continue
+    }
+    if (rg && (word === "-g" || word === "--glob")) {
+      if (!/^'!?[\w*.-]+'$/.test(words[++i] ?? "")) return false
+      continue
+    }
+    const value = word.replace(/^['"]|['"]$/g,"")
+    if (!value || value.startsWith("-")) return false
+    if (!pattern) { pattern = true; continue }
+    if (rg && !word.startsWith("'") && !word.startsWith('"') && openCodePath(role,value,true)) continue
+    if (!/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(value) || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(value)) return false
+    if (value.split("/").includes("..") || !inside(root,value)) {
+      if (!tmpFile(policy,role,value) && !assignedFile(policy,role,root,value,rg)) return false
+    }
+  }
+  return pattern
+}
+
 // OpenCode 2.5 sends one resource per pipeline stage. An alternation inside
 // a quoted grep expression is data. Never split the input on bare "|".
-function diagnosticStage(policy: Policy, role: string, cmd: string, root: string) {
+function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
   const stage = cmd.replace(/ +2>&1$/, "")
+  if (/^printenv(?: |$)/.test(stage))
+    return /^printenv(?: (?:UV_PROJECT_ENVIRONMENT|UV_CACHE_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|VIRTUAL_ENV|PYTHONPATH|PYTHONHOME|PATH|HOME|PWD|SHELL|LANG|LC_ALL|TMPDIR|XDG_(?:CACHE|DATA|CONFIG)_HOME))+$/.test(stage)
+  if (/^uv(?: |$)/.test(stage)) {
+    if (/^uv (?:--version|version|python (?:find|list)|cache dir|pip list|pip check)$/.test(stage)) return true
+    const run = /^uv run (?:--no-sync(?: --directory ([\w./-]+))?|--directory ([\w./-]+) --no-sync) ((?:python3? (?:-B )?-m )?pytest|ruff check)(?: (.+))?$/.exec(stage)
+    if (!run) return false
+    const dir = run[1] ?? run[2] ?? "."
+    if (dir.startsWith("-") || dir.includes("..") || !inside(root,dir)) return false
+    const args = run[4]?.split(" ") ?? []
+    for (let i=0;i<args.length;i++) {
+      const arg = args[i]
+      if (arg === "-p" && args[i+1] === "no:cacheprovider") { i++; continue }
+      if (/^(?:-[qsvx]+|--(?:no-cache|no-cov|disable-warnings|collect-only|tb=[a-z]+|maxfail=\d+))$/.test(arg)) continue
+      if (!/^[\w.][\w./-]*(?:::\w+)*$/.test(arg) || arg.includes("..") ||
+          !inside(root,resolve(root,dir,arg.split("::")[0]))) return false
+    }
+    return true
+  }
+  const tmp = /^(?:cat (?:-- )?|docker exec (.+?) +< *)(?:'([^']+)'|([\p{L}\p{N}_./@+-]+))$/u.exec(stage)
+  if (tmp && tmpFile(policy,role,tmp[2] ?? tmp[3])) {
+    if (!tmp[1]) return true
+    if (!/^(?:-i|--interactive) /.test(tmp[1]) || tmp[1].includes("<")) return false
+    return diagnosticStage(policy,role,"docker exec "+tmp[1],root)
+  }
+  if (stage === "set -o pipefail" || stage === "setopt pipefail") return true
+  const list = /^ls (?:-[alhdtrS]+ )?([~\w./-]+)$/.exec(stage)
+  if (list && openCodePath(role,list[1],false)) return true
+  if (/^gh pr checks \d+ --watch(?: --interval [1-9]\d*)?(?: --fail-fast)?$/.test(stage)) return true
+  if (/^docker image inspect [\w./:-]+ --format '\{\{(?:json )?\.Config\.(?:WorkingDir|Entrypoint|User)\}\}(?: \{\{(?:json )?\.Config\.(?:WorkingDir|Entrypoint|User)\}\})*'$/.test(stage)) return true
+  if (/^gh run list --commit [\da-f]{7,64}(?: --limit \d+)?$/i.test(stage)) return true
+  if (/^docker ps --format '\{\{\.(?:Names|Image|Status|ID)\}\}(?: \{\{\.(?:Names|Image|Status|ID)\}\})*'$/.test(stage)) return true
+  if (stage.startsWith("stat ")) {
+    const m = /^stat (?:-c '[%a-zA-Z0-9 .:_/-]+' )?(?:-- )?([\w./-]+(?: [\w./-]+)*)$/.exec(stage)
+    if (!m) return false
+    return m[1].split(" ").every(path => {
+      if (path.startsWith("-") || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path)) return false
+      if (!path.split("/").includes("..") && inside(root,path)) return true
+      if (assignedFile(policy,role,root,path,true)) return true
+      return tmpFile(policy,role,path,true)
+    })
+  }
   if (/^date(?: |$)/.test(stage)) {
     // Plain numeric positional arguments to date can set the system clock.
     return /^date(?: +(?:-[uR]+|-I(?:s|date|hours|minutes|seconds|ns)?|--(?:utc|universal|rfc-2822|iso-8601(?:=\w+)?|rfc-3339=(?:date|seconds|ns))|(?:-d +|--date=)(?:'[\w .:+/-]+'|[\w.:@+/-]+)))*(?: +(?:'\+[^']*'|"\+[^"$`\\]*"|\+[\w%:.,+/-]+))?$/.test(stage)
@@ -208,7 +306,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
         const path = word.replace(/^['"]|['"]$/g,"")
         if (!/^[\p{L}\p{N}_. /@+-]+$/u.test(path) || path.startsWith("-") ||
             /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path) ||
-            (!inside(root,path) && !assignedFile(policy,role,root,path))) return false
+            (!inside(root,path) && !tmpFile(policy,role,path) && !assignedFile(policy,role,root,path))) return false
       }
     }
     return true
@@ -221,12 +319,14 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
       /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
   }
-  if (/^grep (?:-[EFivnxw]+ )*'[^']+'$/.test(stage) || /^cut -[cb]\d+(?:-\d*)?$/.test(stage)) return true
-  const read = /^(?:sed -n (?:'\d+(?:,\d+)?p'|\d+(?:,\d+)?p)|rg (?:-n )?'[^']+') (?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
+  if (/^(?:grep|rg) /.test(stage)) return searchStage(policy,role,root,stage)
+  if (/^cut -[cb]\d+(?:-\d*)?$/.test(stage)) return true
+  if (/^gh run view (?:\d+ --log-failed|--log-failed \d+)(?: --attempt [1-9]\d*)?$/.test(stage)) return true
+  const read = /^sed -n (?:'\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*'|\d+(?:,\d+)?p) (?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
   if (read) {
     const file = read[1] ?? read[2]
     if (file.startsWith("-") || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(file)) return false
-    return inside(root,file) || assignedFile(policy,role,root,file)
+    return (!file.split("/").includes("..") && inside(root,file)) || tmpFile(policy,role,file) || assignedFile(policy,role,root,file)
   }
   return inspectionCommand(stage,root)
 }
@@ -236,7 +336,28 @@ export function gitConfigured(cmd: string) {
   return m ? "git "+m[1] : undefined
 }
 
+export function gitDirectory(policy:Policy, role:string, root:string, cmd:string) {
+  const match = /^git -C (?:'([\w./ -]+)'|([\w./-]+)) ([a-z][a-z-]*(?: .*)?)$/.exec(cmd)
+  if (!match) return
+  const path = match[1] ?? match[2]
+  try {
+    const dir = realpathSync.native(path.startsWith("/") ? path : `${root}/${path}`)
+    if (dir !== resolve(root,path) || projectRoot(dir) !== projectRoot(root)) return
+    const tree = execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
+      {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).trimEnd()
+    if (tree !== root) {
+      const branches = policy.profiles.filter(p => p.roles.includes(role)).flatMap(p=>p.readBranches ?? [])
+      const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
+        {encoding:"utf8",timeout:3000}).split("\0\0")
+      if (!records.some(r => r.startsWith(`worktree ${tree}\0`) &&
+          branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`)))) return
+    }
+    return {dir,command:"git "+match[3]}
+  } catch { return }
+}
+
 export function inspectionCommand(raw: string, root: string): boolean {
+  if (/^(?:uv|printenv|docker image inspect)\b/.test(raw)) return false
   if (/^timeout\b/.test(raw)) return false // evaluated only after unwrapping
   if (/[\n\r\\`$;&<>]|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
   let cmd = gitConfigured(raw) ?? raw
@@ -291,7 +412,7 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
     if (cmd.endsWith(" *")) allow("shell",cmd)
   }
   // Only for the current Location. A sibling is reached by moving to its Location.
-  for (const cmd of inspection.filter(s => s.startsWith("git "))) {
+  for (const cmd of inspection.filter(s => s.startsWith("git ") && !s.startsWith("git -"))) {
     allow("shell", `git -C ${root} ${cmd.slice(4)}`)
     allow("shell", `git -C . ${cmd.slice(4)}`)
   }
@@ -356,6 +477,14 @@ export function mergeRules(policy: Policy, role: string, root: string, existing:
 }
 
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
+  // OpenCode already evaluated this individual resource and the project's
+  // exceptions. Don't turn its daytime rg allow back into ask for new flags,
+  // path globs, brace expansion or regex syntax. Keep executable options out.
+  if (!night && role === "build" && cmd.startsWith("rg ") &&
+      !/[\n\r\0]|--pre|--hostname-bin|--search-zip|--follow|\.env\b|\.ssh\b|\.aws\b/.test(cmd)) {
+    const literal = cmd.replace(/'[^']*'|"[^"$`\\]*"/g,"")
+    if (!/['"$`\\;&|<>]|(?:^|\s)-[a-zA-Z]*[zL]/.test(literal)) return false
+  }
   const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || /^docker (logs|exec) /.test(cmd) ||
     inspection.some(p => p.endsWith(" *") && cmd.startsWith(p.slice(0,-1)))
   return (night || readers.has(role) || fromBase || cmd.startsWith("./")) &&

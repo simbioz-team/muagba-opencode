@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { loadPolicy, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, verifyInvocation } from "../../src/permissions.ts"
+import { gitDirectory, loadPolicy, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, verifyInvocation } from "../../src/permissions.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -43,6 +43,20 @@ try {
   assert.ok(!nightGrant(policy,"reviewer","narta_update_task",["*"],root))
   assert.ok(!nightGrant(policy,"reviewer","skill",["docsys-doc-system","other"],root))
   const main = join(root,"main")
+  const home = process.env.HOME
+  try {
+    process.env.HOME = root
+    const logs = join(root,".local/share/opencode/log")
+    mkdirSync(logs,{recursive:true})
+    writeFileSync(join(logs,"opencode.log"),"fixture")
+    for (const cmd of ["ls -lh ~/.local/share/opencode","rg -l 'permission.replied|permission.reply' ~/.local/share/opencode/log",
+        "rg 'permission.replied|permission.reply' ~/.local/share/opencode/log/opencode.log",
+        "gh pr checks 768 --watch --interval 45 --fail-fast 2>&1",
+        "docker image inspect image --format '{{.Config.WorkingDir}} {{json .Config.Entrypoint}} {{.Config.User}}'"])
+      assert.equal(needsApproval(policy,"build",cmd,root,true),false,cmd)
+    for (const cmd of ["rg 'x' ~/.local/share/opencode/opencode.db","ls -lh ~/.ssh","docker image inspect image --format '{{.Config.Env}}'"])
+      assert.equal(needsApproval(policy,"build",cmd,root,true),true,cmd)
+  } finally { process.env.HOME = home }
   const sibling = join(root,"fix-t2534-ege-course")
   mkdirSync(main)
   const git = (...args) => execFileSync("git",["-C",main,"-c","user.name=test","-c","user.email=test@example.org",...args])
@@ -70,8 +84,54 @@ try {
   const rules = {version:1,profiles:[{roles:["build"],docker:["logs","exec"],chmod:true,readBranches:["fix/T-2534"]}]}
   const ask = (cmd,role="build") => needsApproval(rules,role,cmd,main,true)
   const sed = "sed -n '37,100p' ../fix-t2534-ege-course/rung_knowledge.py"
+  for (const cmd of ["rg -n 'map|пачк|batch' ../fix-t2534-ege-course/courses/*views*.py",
+      "rg 'a|b' ../tree/{first,second} -g '*.py'", "rg --files --hidden -g '!node_modules' ../tree",
+      "rg --type ts -l 'permission.reply' ~/.local/share/opencode/log"])
+    assert.equal(needsApproval(rules,"build",cmd,main,false),false,cmd)
+  for (const cmd of ["rg --pre sh foo", "rg --hostname-bin=foo bar","rg foo | sh","rg foo >file","rg foo $(id)","rg foo .env"])
+    assert.equal(needsApproval(rules,"build",cmd,main,false),true,cmd)
+  assert.equal(gitDirectory(rules,"build",main,"git -C ../fix-t2534-ege-course status -sb")?.command,"git status -sb")
+  assert.equal(gitDirectory(rules,"reviewer",main,"git -C ../fix-t2534-ege-course status"),undefined)
+  assert.equal(gitDirectory(rules,"build",main,"git -C /etc status"),undefined)
+  const tmpRules = {...rules,profiles:[{...rules.profiles[0],tmpFiles:true}]}
+  const stdin = "docker exec -i app python manage.py shell < "
+  const tmpPath = join(root,"example.py")
+  writeFileSync(tmpPath,"fixture")
+  if (tmpPath.startsWith("/tmp/")) {
+    assert.ok(!needsApproval(tmpRules,"build",stdin+tmpPath,main,true))
+    assert.ok(!needsApproval(tmpRules,"build","head -1 "+tmpPath,main,true))
+    assert.ok(ask(stdin+tmpPath))
+    assert.ok(needsApproval(tmpRules,"reviewer",stdin+tmpPath,main,true))
+    for (const bad of [join(sibling,"link"),"/tmp/../etc/passwd","/etc/passwd",tmpPath+"; id",tmpPath+" >out"])
+      assert.ok(needsApproval(tmpRules,"build",stdin+bad,main,true),bad)
+  }
+  writeFileSync(join(main,"stream_action.py"),"class PreparedStreamAction: pass")
+  for (const cmd of ["uv python find","printenv UV_PROJECT_ENVIRONMENT",
+    "uv run --no-sync --directory . python -B -m pytest -p no:cacheprovider --no-cov -q stream_action.py",
+    "uv run --no-sync ruff check --no-cache stream_action.py"])
+    assert.equal(ask(cmd,"reviewer-deep"),false,cmd)
+  for (const cmd of ["uv run --no-sync python -c 'print(1)'","uv run --no-sync pytest -p plugin",
+    "uv run --no-sync ruff check --fix","printenv","printenv API_TOKEN","printenv PATH SECRET"])
+    assert.equal(ask(cmd,"reviewer-deep"),true,cmd)
+  for (const cmd of ["sed -n '105,131p;216,237p' stream_action.py","stat -c '%F %U %a %n' stream_action.py",
+    "gh run list --commit 73b0041c394ba5610a719f8b508b6e7d75741bef --limit 8","set -o pipefail",
+    "git log -3 --format='%h %s' -S 'feedback_prefix' HEAD -- src","docker ps --format '{{.Names}} {{.Image}}'"])
+    assert.equal(ask(cmd),false,cmd)
+  for (const cmd of ["sed -n '1p;2w out' stream_action.py","stat -c '%n' /etc/passwd","set +o pipefail"])
+    assert.equal(ask(cmd),true,cmd)
+  mkdirSync(join(sibling,"courses"))
+  for (const stage of ["rg 'class PreparedStreamAction' stream_action.py -A42",
+    "rg -B 5 'class PreparedStreamAction' stream_action.py", "grep 'class' stream_action.py -C2",
+    "rg 'rung.*theory|missing' ../fix-t2534-ege-course/courses -g '*.py'","grep -v tests"])
+    assert.equal(ask(stage),false,stage)
+  for (const stage of ["rg 'class' stream_action.py --pre sh","rg '--pre=sh' stream_action.py",
+    "rg 'class' stream_action.py -A42 /etc/passwd","rg 'class' .env -B3","rg 'class' stream_action.py >out"])
+    assert.equal(ask(stage),true,stage)
   for (const stage of [sed,"rg -n 'def .*|new_knowledge_per_rung' ../fix-t2534-ege-course/rung_knowledge.py",
     "date -Is","date -u '+%F %T'","date +%s","tail -n 25","head --lines=14","tail -100",
+    "gh run view 49801323469 --log-failed","gh run view --log-failed 123 --attempt 2",
+    "grep -A13 'ERROR: test_ready_item'","grep -B 5 'Traceback'","grep -iC42 'error'",
+    "grep --after-context=3 'failure'","cut -c76-290","tail -27",
     "head -n 20 ../fix-t2534-ege-course/rung_knowledge.py","chmod +x ../fix-t2534-ege-course/rung_knowledge.py",
     "chmod 755 .","chmod u+x ../fix-t2534-ege-course",
     "head -14","docker logs --tail 22 s1-t2534-api 2>&1","grep -E 'PATCH|problem type'","cut -c1-170",
@@ -80,6 +140,8 @@ try {
     "cut -c1-70","git log --first-parent --pretty=oneline -10"]) assert.equal(ask(stage),false,stage)
   for (const stage of ["docker logs x 2>file","docker exec x foo; touch file","docker exec x foo | sh",
     'docker exec db echo "$(id)"','docker exec db echo "arg" >file',
+    "gh run view 123 --log-failed -R other/repo","gh run view 123 --log-failed >out",
+    "grep -A13 'error' /etc/passwd","grep -B1 '-f/etc/passwd'","grep -C2 'error' | sh",
     "date -s tomorrow","date --set=now","date 010101012026","tail -5 /etc/passwd","head -n 3 .env",
     "chmod 777 /tmp","chmod 755 . ../outside","chmod +x ../fix-t2534-ege-course/link",
     "chmod -R 755 .","chmod 644 .git/config","chmod 755 . && touch file",
