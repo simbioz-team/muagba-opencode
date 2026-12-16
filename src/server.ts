@@ -6,7 +6,7 @@ import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
-import { gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, verifyInvocation } from "./permissions"
+import { baseShell, gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, verifyInvocation } from "./permissions"
 import { branchStage, evaluateBranchPolicy, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
@@ -345,7 +345,9 @@ export default Plugin.define({
             !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
         if (event.action === "shell" && event.effect === "allow" &&
             (!resources.length || resources.some((cmd,i) =>
-              !granted[i] && needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,directories[i]?.dir ?? root,night)))) {
+              !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
+                needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
+                  directories[i]?.dir ?? (cmd.startsWith("ruff ") ? call?.cwd : undefined) ?? root,night))))) {
           event.effect = "ask"
         }
       }
@@ -446,6 +448,15 @@ export default Plugin.define({
         if (permissions) editor.update("build", (agent: any) => {
           agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
         })
+        if (permissions) {
+          const grants = baseShell.map(resource=>({action:"shell",resource,effect:"allow"}))
+          for (const id of ["general","explore","plan"]) {
+            if (roleBodies.has(id)) continue
+            editor.update(id,(agent:any)=>{
+              agent.permissions = [...grants, ...(agent.permissions ?? [])]
+            })
+          }
+        }
         for (const [id, role] of roleBodies) {
           editor.update(id, (agent: any) => {
             agent.description = role.description

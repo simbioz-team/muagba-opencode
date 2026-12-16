@@ -84,6 +84,7 @@ export function loadPolicy(main: string): Policy | undefined {
   return p
 }
 
+export const baseShell = ["docker *","ruff *","python3 *","uv *","sed *","head *","tail *"]
 export const inspection = [
   "date *", "timeout *", "git -c *", "git -C *", "git ls-remote *", "set -o pipefail", "setopt pipefail",
   "docker image inspect *", "uv *", "PYTHONDONTWRITEBYTECODE=1 uv run *", "printenv *", "gh run watch *",
@@ -289,11 +290,41 @@ function counters(cmd:string) {
     /^(?:pid|ppid|pgid|user|uid|stat|etimes|rss|vsz|comm|pcpu|pmem|time|nlwp)=?$/.test(field))
 }
 
-// OpenCode 2.5 sends one resource per pipeline stage. An alternation inside
-// a quoted grep expression is data. Never split the input on bare "|".
+function ruffFiles(root:string, paths:string[]) {
+  // Expand only literal comma lists. Bound the total number of checks.
+  for (let i=0; i<paths.length; i++) {
+    const path = paths[i]
+    if (!/^[\w][\w./{},-]*$/.test(path) || path.includes("..") || path.includes("/.")) return false
+    const group = /\{([\w/-]+(?:,[\w/-]+)+)\}/.exec(path)
+    if (group) {
+      for (const item of group[1].split(",")) {
+        if (paths.length >= 128) return false
+        paths.push(path.replace(group[0],item))
+      }
+    } else {
+      if (!/^[\w/-]+(?:\.[\w-]+)*\.pyi?$/.test(path)) return false
+      try {
+        const file = resolve(root,path)
+        if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return false
+      } catch { return false }
+    }
+  }
+  return paths.length > 0
+}
+
+// OpenCode sends one resource per pipeline stage. Quoted pipes are data.
 function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
   const stage = cmd.replace(/ +2>&1$/, "").replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
+  if (/^docker stats(?: |$)/.test(stage))
+    return /^docker stats(?: (?:--no-stream|--no-trunc|--all|-a|--format(?: |=)(?:json|'[\w.{}% :/-]+'|"[\w.{}% :/-]+")))*(?: [\w][\w.-]*)*$/.test(stage)
+  if (/^docker image ls --format '\{\{\.Repository\}\}:\{\{\.Tag\}\}' --filter 'reference=[\w./:*-]+'$/.test(stage)) return true
+  if (/^(?:ruff|python3) (?:--version|--help|-V)$/.test(stage)) return true
+  if (stage.startsWith("ruff ")) {
+    const m = /^ruff (format|check)( --check| --fix)? (.+)$/.exec(stage)
+    return !!m && (writers.has(role) || (m[1] === "format" ? m[2] === " --check" : !m[2])) &&
+      ruffFiles(root,m[3].split(" "))
+  }
   if (/^which(?: [a-zA-Z][\w.-]*)+$/.test(stage)) return true
   if (/^opencode(?: |$)/.test(stage)) {
     if (/^opencode (?:(?:[a-z][\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\w-]+)?)$/.test(stage)) return true
@@ -399,7 +430,8 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (/^(?:grep|rg) /.test(stage)) return searchStage(policy,role,root,stage)
   if (/^cut -[cb]\d+(?:-\d*)?$/.test(stage)) return true
   if (/^gh run view (?:\d+ --log-failed|--log-failed \d+)(?: --attempt [1-9]\d*)?$/.test(stage)) return true
-  const read = /^sed -n (?:'\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*'|\d+(?:,\d+)?p) (?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
+  if (/^sed -n (?:-e )?(?:'\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*'|\d+(?:,\d+)?p)(?: -)?$/.test(stage)) return true
+  const read = /^sed -n (?:-e )?(?:'\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*'|\d+(?:,\d+)?p) (?:-- )?(?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
   if (read) {
     const file = read[1] ?? read[2]
     if (file.startsWith("-") || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(file)) return false
@@ -492,6 +524,7 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   const rules: Rule[] = []
   const allow = (action: string, resource: string) => rules.push({action,resource,effect:"allow"})
   rules.push({action:"*",resource:"*",effect:"ask"})
+  for (const cmd of baseShell) allow("shell",cmd)
   for (const action of ["read","glob","grep"]) allow(action,"*")
   if (writers.has(id)) allow("edit","*")
   if (id === "build") {
@@ -576,6 +609,7 @@ export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolea
 }
 
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
+  if (baseShell.some(pattern=>matches(pattern,cmd))) return !diagnosticStage(policy,role,cmd,root)
   if (ownerAllows(policy,role,cmd,night)) return false
   if (/^git add\b/.test(cmd)) {
     if (night || role !== "build" || !/^git add (?:-- )?[\w][\w./-]*(?: [\w][\w./-]*)*$/.test(cmd)) return true

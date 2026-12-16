@@ -83,6 +83,26 @@ try {
   symlinkSync(join(root,".opencode/check.sh"),join(sibling,"link"))
   const rules = {version:1,profiles:[{roles:["build"],docker:["logs","exec"],chmod:true,readBranches:["fix/T-2534"]}]}
   const ask = (cmd,role="build") => needsApproval(rules,role,cmd,main,true)
+  writeFileSync(join(main,"a.py"),"")
+  writeFileSync(join(main,"b.py"),"")
+  mkdirSync(join(main,"app"))
+  writeFileSync(join(main,"app/c.py"),"")
+  for (const role of ["build","implementer","implementer-deep","implementer-light","reviewer","reviewer-deep",
+    "researcher","researcher-light","architect","acceptance"]) {
+    for (const resource of ["ruff *","docker *","uv *","python3 *","sed *","head *","tail *"])
+      assert.ok(roleRules(rules,role,main).some(r=>r.action==="shell" && r.resource===resource && r.effect==="allow"))
+    for (const night of [true,false]) {
+      for (const cmd of ["ruff check a.py","docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' worker ml api",
+        "docker image ls --format '{{.Repository}}:{{.Tag}}' --filter 'reference=*ml-llm*'",
+        "uv --version","python3 -V","sed -n '3,10p'","head -30","tail -n 50"])
+        assert.equal(needsApproval(rules,role,cmd,main,night),false,cmd)
+      for (const cmd of ["docker stats --no-stream; id","docker run --privileged image","python3 -c 'import os'",
+        "sed -n '1e id'","ruff format ../outside.py","uv run sh"])
+        assert.equal(needsApproval(rules,role,cmd,main,night),true,cmd)
+    }
+  }
+  assert.equal(ask("ruff format app/{c,c}.py"),false)
+  assert.equal(ask("ruff format app/{c,c}.py","reviewer"),true)
   const explicit = {...rules,profiles:[{roles:["build"],ownerShell:["git -C *","opencode *","git worktree add *"]}]}
   for (const cmd of ["opencode agent new-command","git -C ../other add a.txt","git worktree add ../new HEAD"]) {
     assert.equal(needsApproval(explicit,"build",cmd,main,false),false,cmd)

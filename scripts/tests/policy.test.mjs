@@ -11,6 +11,10 @@ import { branchStage, evaluateBranchPolicy, shellParts, timeoutCommand } from ".
 
 const policyPath = fileURLToPath(new URL("../../template/.opencode/hooks/branch_policy.py", import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), "muagba-policy-"))
+const add = "git -C ../task add src/{app/{a,b},tests/c}.py"
+assert.deepEqual(shellParts(add),[add])
+assert.deepEqual(shellParts(add+" && other"),[add,"other"])
+assert.equal(shellParts("git -C ../task add src/{a,$(id)}.py"),null)
 execFileSync("git", ["init", "-q"], { cwd: dir })
 
 const decide = async (command) => {

@@ -19,6 +19,16 @@ export function shellParts(command: string): string[] | null {
       continue
     }
     if (c === "'" || c === '"') { quote = c; continue }
+    // Literal filename alternatives, including nested lists, are one word.
+    if (c === "{" && /[\w./-]/.test(command[i-1] ?? "")) {
+      const word = command.slice(i).match(/^[\w./{},-]+/)?.[0] ?? ""
+      let literal = word
+      for (let depth=0; depth<8 && literal.includes("{"); depth++)
+        literal = literal.replace(/\{[\w./-]+(?:,[\w./-]+)+\}/g,"x")
+      if (/[{}]/.test(literal)) return null
+      i += word.length-1
+      continue
+    }
     if (command.startsWith("2>&1",i) && /\s/.test(command[i-1]) &&
         /^(?:\s*(?:&&|\|\||[;|\n]|$))/.test(command.slice(i+4))) { i += 3; continue }
     if (/[$`\\<>#(){}!~*?[\]]/.test(c)) return null
