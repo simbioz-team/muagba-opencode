@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { dirname, isAbsolute, join, relative } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { modelName } from "./routing.ts"
 
@@ -59,6 +59,44 @@ function routing(main: string) {
 }
 
 const readOnly = /^(architect|researcher(-light)?|reviewer(-deep)?|acceptance)$/
+
+// Native session.move and plain git worktree add bypass the managed dispatcher.
+// Materialize before OpenCode opens the sibling, without starting a Location for it.
+export async function provisionSibling(main:string, directory:string, api = query) {
+  const dir = resolve(directory)
+  if (!relative(main,dir).startsWith("../") || !exists(dir) || realpathSync(dir) !== dir ||
+      !exists(join(dir,".git")) || !exists(join(main,".opencode/permissions.json"))) return
+  if (!git(main,"worktree","list","--porcelain","-z").split("\0").includes(`worktree ${dir}`) ||
+      git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git")) return
+  const local = join(dir,".opencode")
+  exists(local)
+  for (const base of [dir,local]) for (const file of ["opencode.json","opencode.jsonc"])
+    if (exists(join(base,file))) return
+  const docs = await api("config",main)
+  const config = docs.find((d:any) => d.path === join(main,"opencode.jsonc") || d.path === join(main,"opencode.json"))?.info
+  const target = config?.plugins?.find((p:unknown) => typeof p === "string" &&
+    /^(git\+https:\/\/github\.com\/|github:)simbioz-team\/muagba-opencode(?:\.git)?(?:#[\w./-]+)?$/.test(p))
+  if (!target || config.policies) throw new Error("Cannot inherit project plugin or policies safely")
+  const agents:Record<string,unknown> = {}
+  for (const [id,agent] of Object.entries<any>(config.agents ?? {})) {
+    const m = agent.model
+    const ref = typeof m === "string" ? m : m && modelName({...m,id:m.model ?? m.id})
+    if (agent.disabled) agents[id] = {disabled:true}
+    else if (ref && modelPattern.test(ref) || agent.permissions)
+      agents[id] = {...(ref && modelPattern.test(ref) ? {model:ref} : {}), permissions:agent.permissions ?? []}
+  }
+  if (realpathSync(dir) !== dir || git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git"))
+    throw new Error("Worktree changed during preparation")
+  if (!exists(local)) mkdirSync(local)
+  for (const file of ["protected-paths.txt","branch-rules.json","invariants.md"]) {
+    const source = join(main,".opencode",file)
+    if (exists(source) && !exists(join(local,file)))
+      writeFileSync(join(local,file),readFileSync(source),{flag:"wx",mode:0o600})
+  }
+  const routes = routing(main)
+  if (routes && !exists(join(local,"routing.json"))) create(join(local,"routing.json"),routes)
+  create(join(dir,"opencode.jsonc"),{plugins:[target],agents,permissions:config.permissions ?? []})
+}
 
 /** Call before creating a worker, then call the returned guard after move, before prompt. */
 export async function prepareLocation(ctx: any, root: string, directory: string, agent: string, api = query,
@@ -129,6 +167,9 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   const expected = await snapshot(main)
   checkTree()
   if (directory !== main) {
+    if (relative(main,directory).startsWith("../") &&
+        (exists(join(main,"opencode.jsonc")) || exists(join(main,"opencode.json"))))
+      await provisionSibling(main,directory,api)
     if (!exists(dir)) mkdirSync(dir)
     if (routes && !exists(path)) {
       create(path, routes)

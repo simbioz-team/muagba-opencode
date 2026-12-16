@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { homedir } from "node:os"
 
@@ -8,6 +8,7 @@ export const readers = new Set(["architect", "researcher", "researcher-light", "
 export const writers = new Set(["build", "implementer", "implementer-light", "implementer-deep"])
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
 type Profile = {
+  ownerShell?: string[]
   roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
   docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
 }
@@ -45,6 +46,10 @@ export function loadPolicy(main: string): Policy | undefined {
   if (p.version !== 1 || !Array.isArray(p.profiles)) throw new Error("Expected permissions v1 profiles")
   p.launchers = Object.create(null)
   for (const profile of p.profiles) {
+    if (profile.ownerShell !== undefined && (!Array.isArray(profile.ownerShell) ||
+        profile.ownerShell.some((s:unknown) => typeof s !== "string" ||
+          !/^[\w./-]+(?: [\w./-]+)*(?: \*)?$/.test(s))))
+      throw new Error("ownerShell: expected command prefixes")
     if (!Array.isArray(profile.roles) || !profile.roles.length ||
         profile.roles.some((id: string) => !readers.has(id) && !writers.has(id)))
       throw new Error("Unknown permission role")
@@ -295,7 +300,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     return role === "build" && /^opencode api get \/(?:openapi\.json|api\/(?:info|agent|plugin|mcp|location|debug\/location))$/.test(stage)
   }
   if (/^git grep /.test(stage)) {
-    const m = /^git grep (?:-[nliEFw]+ )*(?:[\w.]+|'(?!-)[\p{L}\p{N}_ ."|:()\\*-]+')(?: [\w][\w./-]*)?(?: --(?: (?:[\w.][\w./-]*|'[\w][\w./*-]*'))+)?$/u.test(stage)
+    const m = /^git grep (?:-[nliEFw]+ )*(?:[\w.]+|'(?!-)[^'\r\n]+')(?: [\w][\w./-]*)?(?: --(?: (?:[\w.][\w./-]*|'[\w][\w./*()[\]-]*'))+)?$/.test(stage)
     return m && !stage.includes("..") && !/\.(?:env|ssh|aws|git)(?:[./ ]|$)/.test(stage)
   }
   if (/^git ls-files(?: '[\w.*-]+')+$/.test(stage)) return !stage.includes("..")
@@ -432,7 +437,10 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
       const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
         {encoding:"utf8",timeout:3000}).split("\0\0")
       if (!records.some(r => r.startsWith(`worktree ${tree}\0`) && !r.includes("\0prunable") &&
-          (role === "build" || branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`))))) return
+           (role === "build" || (/^reviewer(?:-deep)?$/.test(role) &&
+             /^(?:show|diff|log|status|grep|ls-files|rev-parse)(?: |$)/.test(match[3]) &&
+             diagnosticStage(policy,role,"git "+match[3],dir)) ||
+             branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`))))) return
     }
     return {dir,command:"git "+match[3]}
   } catch { return }
@@ -487,6 +495,8 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   for (const action of ["read","glob","grep"]) allow(action,"*")
   if (writers.has(id)) allow("edit","*")
   if (id === "build") {
+    allow("shell","git worktree add *")
+    allow("shell","git add *")
     for (const action of ["question","subagent","muagba_dispatch","muagba_run","muagba_cost",
       "muagba_route","muagba_roles","muagba_check_role","muagba_models"]) allow(action,"*")
   }
@@ -500,6 +510,7 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
     allow("shell", `git -C . ${cmd.slice(4)}`)
   }
   for (const p of policy.profiles.filter(p => p.roles.includes(id))) {
+    if (id === "build") for (const cmd of p.ownerShell ?? []) allow("shell",cmd)
     if (p.chmod && writers.has(id)) allow("shell","chmod *")
     if (p.checkArgs && p.checks?.includes("./.opencode/check.sh")) allow("shell","./.opencode/check.sh *")
     for (const op of p.docker ?? []) if (op === "logs" || writers.has(id)) allow("shell",`docker ${op} *`)
@@ -559,7 +570,33 @@ export function mergeRules(policy: Policy, role: string, root: string, existing:
   return [...existing.slice(0,offset), ...roleRules(policy,role,root), ...existing.slice(offset)]
 }
 
+export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolean) {
+  return !night && role === "build" && policy.profiles.some(p=>p.roles.includes(role) &&
+    p.ownerShell?.some(pattern=>matches(pattern,cmd)))
+}
+
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
+  if (ownerAllows(policy,role,cmd,night)) return false
+  if (/^git add\b/.test(cmd)) {
+    if (night || role !== "build" || !/^git add (?:-- )?[\w][\w./-]*(?: [\w][\w./-]*)*$/.test(cmd)) return true
+    return cmd.slice(8).replace(/^-- /,"").split(" ").some(file => {
+      try {
+        const path = resolve(root,file)
+        return file.includes("..") || file.includes("/.") || !inside(root,file) ||
+          realpathSync.native(path) !== path || !lstatSync(path).isFile()
+      } catch { return true }
+    })
+  }
+  if (/^git worktree add\b/.test(cmd)) {
+    if (night || role !== "build") return true
+    const add = /^git worktree add (?:-b (?:feature|fix|docs|chore|hotfix|task)\/[\w][\w./-]* |--detach )?((?:\.\.\/|\.opencode\/worktrees\/)?[\w][\w.-]*)(?: [\w][\w./-]*)?$/.exec(cmd)
+    if (!add || cmd.slice(17).replace("../","").includes("..")) return true
+    const target = resolve(root,add[1])
+    try {
+      const parent = dirname(target)
+      return realpathSync.native(parent) !== parent || !!lstatSync(target,{throwIfNoEntry:false})
+    } catch { return true }
+  }
   // OpenCode already evaluated this individual resource and the project's
   // exceptions. Don't turn its daytime rg allow back into ask for new flags,
   // path globs, brace expansion or regex syntax. Keep executable options out.

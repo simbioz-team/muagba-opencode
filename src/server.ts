@@ -6,11 +6,11 @@ import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
-import { gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, verifyInvocation } from "./permissions"
+import { gitConfigured, gitDirectory, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, verifyInvocation } from "./permissions"
 import { branchStage, evaluateBranchPolicy, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
-import { prepareLocation } from "./location-policy"
+import { prepareLocation, provisionSibling } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
 import {
@@ -143,14 +143,16 @@ export default Plugin.define({
     // plugin-root. Скрипт сам берёт окно блокировки и молчит, если версия та же.
     let syncReport = ""
     try {
-      const sync = await runScript(join(pluginRoot, "scripts", "template_sync.py"), {
-        cwd: root,
-        input: JSON.stringify({ cwd: root }),
-        env: { MUAGBA_PLUGIN_ROOT: pluginRoot, MUAGBA_PROJECT_DIR: root },
-        timeoutMs: 30_000,
-      })
-      syncReport = sync.stdout.trim()
-      if (syncReport) logEvent("template_sync", { text: syncReport })
+      if (root === main || !permissions) {
+        const sync = await runScript(join(pluginRoot, "scripts", "template_sync.py"), {
+          cwd: root,
+          input: JSON.stringify({ cwd: root }),
+          env: { MUAGBA_PLUGIN_ROOT: pluginRoot, MUAGBA_PROJECT_DIR: root },
+          timeoutMs: 30_000,
+        })
+        syncReport = sync.stdout.trim()
+        if (syncReport) logEvent("template_sync", { text: syncReport })
+      }
     } catch {
       // Синхронизация каркаса — отчёт; сессия не должна из-за неё падать.
     }
@@ -163,6 +165,9 @@ export default Plugin.define({
     })
 
     const calls = new Map<string,{command:string; cwd:string}>()
+    const treeLists = new Map<string,Set<string>>()
+    const trees = () => new Set(execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
+      {encoding:"utf8",timeout:3000}).split("\0").filter(r=>r.startsWith("worktree ")).map(r=>r.slice(9)))
     const callKey = (session:string, source:any) => JSON.stringify([session,source?.messageID,source?.id])
     await ctx.tool.hook("execute.before", async (event: any) => {
       if (invalidPolicy) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
@@ -173,6 +178,10 @@ export default Plugin.define({
       if (!nightMode(event.sessionID) && guardsOff(root)) return
       const input = event.input ?? {}
       const dir = agentDir(root)
+      if (permissions && event.tool === "execute" && typeof input.code === "string") {
+        const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
+        if (move) await provisionSibling(main,resolve(root,move[2]))
+      }
 
       if (event.tool === "edit" || event.tool === "write" || event.tool === "patch") {
         const payload = claudeToolInput(event.tool, input)
@@ -248,7 +257,8 @@ export default Plugin.define({
           logEvent("guard", { hook: "branch-guard", tool: "shell" })
           throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
-        if (event.id && event.messageID && (/\btimeout\b|git -[cC] /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
+        if (event.id && event.messageID && (permissions || /\btimeout\b|git -[cC] /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
+          if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
           if (calls.size >= 512) calls.delete(calls.keys().next().value!)
           calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
         }
@@ -256,7 +266,13 @@ export default Plugin.define({
     })
 
     await ctx.tool.hook("execute.after", async (event: any) => {
+      const key = callKey(event.sessionID,event)
+      const before = treeLists.get(key)
+      treeLists.delete(key)
       calls.delete(callKey(event.sessionID,event))
+      if (before && event.status === "completed") {
+        for (const tree of trees()) if (!before.has(tree)) await provisionSibling(main,tree)
+      }
       if (guardsOff(root)) return
       if (!["edit", "write", "patch", "shell"].includes(event.tool)) return
       const payload = claudeToolInput(event.tool, event.input ?? {})
@@ -289,26 +305,37 @@ export default Plugin.define({
       const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
       const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
       const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
-      const parts = (publication || wrapped) && call ? shellParts(call.command) : null
+      const parts = call ? shellParts(call.command) : null
       const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
         parts.length === raw.length && parts.every((p,i) => p === raw[i]))
       const original = aligned ? parts : raw
       const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
-      const directories = inner.map(r => wrapped && r.startsWith("git -C ") ? gitDirectory(permissions!,role,root,r) : undefined)
+      const granted = original.map(cmd=>!!permissions && ownerAllows(permissions,role,cmd,night))
+      if (permissions && event.effect === "allow" && original.some((cmd,i) => !granted[i] && /^git (?:worktree add|add) /.test(cmd)) &&
+          (!aligned || call?.cwd !== root || original.length !== 1)) event.effect = "ask"
+      const directories = inner.map((r,i) => {
+        if (!wrapped || !r.startsWith("git -C ")) return
+        const explicit = granted[i] && /^git -C (?:'([^']+)'|"([^"]+)"|([^ ]+)) ([a-z][\w-]*(?: .*)?)$/.exec(r)
+        if (explicit) return {dir:resolve(call?.cwd ?? root,explicit[1] ?? explicit[2] ?? explicit[3]),command:"git "+explicit[4]}
+        return gitDirectory(permissions!,role,root,r)
+      })
       const resources = wrapped ? inner.map((r,i) => directories[i]?.command ?? gitConfigured(r) ?? r) : inner
-      const path = join(agentDir(root), "hooks", "branch_policy.py")
+      const localPolicy = join(agentDir(root), "hooks", "branch_policy.py")
+      const path = permissions && !existsSync(localPolicy) ? join(agentDir(main),"hooks","branch_policy.py") : localPolicy
       const scoped = !!permissions && event.action === "shell" && publication && existsSync(path)
       const rules = (scoped || wrapped) && permissions && role
         ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
-      const trusted = !!(aligned && call?.cwd === root && rules.length &&
+      const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean)) && rules.length &&
         original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
-        inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && !publication &&
-          !needsApproval(permissions!,role,resources[i],directories[i]!.dir,true))))
+        inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
+          !needsApproval(permissions!,role,resources[i],directories[i]!.dir,
+            night || !resources[i].startsWith("git add ")))))))
       if (wrapped) {
-        for (const cmd of new Set([...original,...inner,...resources])) {
+        for (const [i,stage] of original.entries()) for (const cmd of new Set([stage,inner[i],resources[i]])) {
           const rule = shellRule(cmd,rules)
           if (rule?.effect === "deny") { event.effect = "deny"; return }
-          if (!trusted || rule?.effect !== "allow" || (/^timeout\b/.test(cmd) && !timeoutCommand(cmd)) ||
+          const fallback = granted[i] && cmd === resources[i] && rule?.action === "*" && rule.effect === "ask"
+          if (!trusted || (!fallback && rule?.effect !== "allow") || (/^timeout\b/.test(cmd) && !timeoutCommand(cmd)) ||
               (cmd.startsWith("git -c ") && !gitConfigured(cmd))) event.effect = "ask"
         }
       }
@@ -317,8 +344,8 @@ export default Plugin.define({
         if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
             !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
         if (event.action === "shell" && event.effect === "allow" &&
-            (!resources.length || resources.some(cmd =>
-              needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,root,night)))) {
+            (!resources.length || resources.some((cmd,i) =>
+              !granted[i] && needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,directories[i]?.dir ?? root,night)))) {
           event.effect = "ask"
         }
       }
@@ -1084,7 +1111,8 @@ export default Plugin.define({
           if (e.type === "permission.asked") {
             const sessionID = data.sessionID as string
             const meta = sessions.get(sessionID)
-            if (!meta && (await ctx.session.get({sessionID}).catch(() => undefined))?.projectID !== projectID) continue
+            const origin = await ctx.session.get({sessionID}).catch(() => undefined)
+            if (!origin || origin.projectID !== projectID) continue
             const action = String(data.action ?? "")
             const resources = (data.resources ?? []).map(String)
             // preflight считает ожидания по `tool`/`class` (как log-wait.sh):
@@ -1108,7 +1136,9 @@ export default Plugin.define({
             }
             logEvent("wait", {
               session_id: sessionID,
-              agent_type: meta?.agent,
+              request_id: data.id,
+              call_id: data.source?.id,
+              agent_type: origin.agent ?? meta?.agent,
               tool,
               ...(klass ? { class: klass } : {}),
               action,

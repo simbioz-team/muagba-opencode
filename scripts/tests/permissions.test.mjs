@@ -83,6 +83,19 @@ try {
   symlinkSync(join(root,".opencode/check.sh"),join(sibling,"link"))
   const rules = {version:1,profiles:[{roles:["build"],docker:["logs","exec"],chmod:true,readBranches:["fix/T-2534"]}]}
   const ask = (cmd,role="build") => needsApproval(rules,role,cmd,main,true)
+  const explicit = {...rules,profiles:[{roles:["build"],ownerShell:["git -C *","opencode *","git worktree add *"]}]}
+  for (const cmd of ["opencode agent new-command","git -C ../other add a.txt","git worktree add ../new HEAD"]) {
+    assert.equal(needsApproval(explicit,"build",cmd,main,false),false,cmd)
+    assert.equal(needsApproval(explicit,"build",cmd,main,true),true,cmd)
+    assert.equal(needsApproval(explicit,"reviewer",cmd,main,false),true,cmd)
+  }
+  const addTree = "git worktree add -b fix/T-2534-ege-night ../fix-t2534-ege-night origin/develop"
+  assert.equal(needsApproval(rules,"build",addTree,main,false),false)
+  assert.equal(ask(addTree),true)
+  assert.equal(needsApproval(rules,"reviewer",addTree,main,false),true)
+  for (const suffix of ["--force ../tree","-B main ../tree","-b main ../tree","../../tree",
+    "../fix-t2534-ege-course","../tree --force","../tree; id","/tmp/tree"])
+    assert.equal(needsApproval(rules,"build","git worktree add "+suffix,main,false),true,suffix)
   const sed = "sed -n '37,100p' ../fix-t2534-ege-course/rung_knowledge.py"
   for (const cmd of ["rg -n 'map|пачк|batch' ../fix-t2534-ege-course/courses/*views*.py",
       "rg 'a|b' ../tree/{first,second} -g '*.py'", "rg --files --hidden -g '!node_modules' ../tree",
@@ -91,7 +104,12 @@ try {
   for (const cmd of ["rg --pre sh foo", "rg --hostname-bin=foo bar","rg foo | sh","rg foo >file","rg foo $(id)","rg foo .env"])
     assert.equal(needsApproval(rules,"build",cmd,main,false),true,cmd)
   assert.equal(gitDirectory(rules,"build",main,"git -C ../fix-t2534-ege-course status -sb")?.command,"git status -sb")
-  assert.equal(gitDirectory(rules,"reviewer",main,"git -C ../fix-t2534-ege-course status"),undefined)
+  assert.equal(gitDirectory(rules,"reviewer",main,"git -C ../fix-t2534-ege-course status")?.command,"git status")
+  assert.equal(gitDirectory(rules,"reviewer-deep",main,"git -C ../fix-t2534-ege-course show a9b10b0e1")?.command,"git show a9b10b0e1")
+  assert.equal(gitDirectory(rules,"reviewer",main,"git -C ../fix-t2534-ege-course add rung_knowledge.py"),undefined)
+  assert.equal(needsApproval(rules,"build","git add rung_knowledge.py",sibling,false),false)
+  for (const bad of ["git add .","git add -A","git add link","git add .env","git add ../outside"])
+    assert.equal(needsApproval(rules,"build",bad,sibling,false),true)
   assert.equal(gitDirectory(rules,"build",main,"git -C /etc status"),undefined)
   const neighbor = join(root,"narta")
   mkdirSync(neighbor)

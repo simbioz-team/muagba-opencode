@@ -4,7 +4,26 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { prepareLocation } from "../../src/location-policy.ts"
+import { prepareLocation, provisionSibling } from "../../src/location-policy.ts"
+
+test("plain git sibling receives all role models and restrictions without global credentials",async t=>{
+  const {root,dir}=fixture(t,false)
+  const plugin="git+https://github.com/simbioz-team/muagba-opencode.git#v0.5.0-rc.8"
+  const deny={action:"edit",resource:"*.env",effect:"deny"}
+  const api=async()=>[{path:join(root,"opencode.jsonc"),info:{
+    plugins:[plugin],mcp:{token:"secret"},permissions:[deny],
+    agents:{"implementer-deep":{model:{providerID:"openai",model:"gpt-6.3-astra",variant:"high"}},
+      reviewer:{model:"test/model",permissions:[deny]}}}}]
+  await provisionSibling(root,dir,api)
+  const file=join(dir,"opencode.jsonc")
+  const saved=JSON.parse(readFileSync(file,"utf8"))
+  assert.equal(saved.agents["implementer-deep"].model,"openai/gpt-6.3-astra#high")
+  assert.deepEqual(saved.permissions,[deny])
+  assert.deepEqual(saved.agents.reviewer.permissions,[deny])
+  assert.equal(JSON.stringify(saved).includes("secret"),false)
+  await provisionSibling(root,dir,async()=>assert.fail("existing config"))
+  await provisionSibling(root,tmpdir(),async()=>assert.fail("foreign tree"))
+})
 
 function fixture(t, nested = true) {
   const tmp = mkdtempSync(join(tmpdir(), "location-"))
