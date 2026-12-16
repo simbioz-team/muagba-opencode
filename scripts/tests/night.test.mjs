@@ -54,7 +54,7 @@ assert.equal(nightDenied(["git status"], "shell", [base, join(dir, "absent")]), 
 const approved = join(dir, "approved file.json")
 const date = new Date().toLocaleDateString("sv-SE")
 const approval = {
-  date, role: "implementer", allow_rules: ["git push"],
+  date, tasks: ["T001"], role: "implementer", allow_rules: ["git push"],
   allow_commands: ["Bash(git status)", "git diff", { action: "skill", resource: "audit", role: "reviewer" }],
 }
 const save = data => writeFileSync(approved, JSON.stringify(data))

@@ -50,6 +50,8 @@ try:
     data = json.loads(raw.decode("utf8"))
     if not isinstance(data, dict) or data.get("date") != sys.argv[2]:
         sys.exit("opencode-night: согласования не на сегодня; проведите night-prep")
+    if not data.get("tasks") or "allow_commands" not in data:
+        sys.exit("opencode-night: нужны задачи и список согласований; проведите night-prep")
     for key in ("tasks", "allow_commands", "allow_rules", "dangerous", "deferred", "instead"):
         items = data.get(key, [])
         if not isinstance(items, list):

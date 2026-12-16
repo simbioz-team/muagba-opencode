@@ -3,6 +3,7 @@
 .opencode/logs/
 .opencode/muagba-guards-off
 .opencode/setup.json
+.opencode/docsys-home
 
 # Claude (совместимость на время переноса)
 .claude/worktrees/

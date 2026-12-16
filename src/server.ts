@@ -5,10 +5,12 @@ import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
-import { nightDenied } from "./night"
+import { nightDenied, nightAllowed } from "./night"
+import { projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, verifyInvocation } from "./permissions"
 import { evaluateBranchPolicy } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
+import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
 import {
@@ -67,6 +69,11 @@ export default Plugin.define({
   id: "muagba.base",
   async setup(ctx) {
     const root = ctx.location.directory
+    const main = projectRoot(root)
+    let permissions: ReturnType<typeof loadPolicy>
+    let invalidPolicy = false
+    try { permissions = loadPolicy(main) }
+    catch { invalidPolicy = true }
     const projectID = ctx.location.project?.id
     const pluginRoot = PLUGIN_ROOT
     await ctx.rpc.register(Progress, {
@@ -156,7 +163,12 @@ export default Plugin.define({
     })
 
     await ctx.tool.hook("execute.before", async (event: any) => {
-      if (guardsOff(root)) return
+      if (invalidPolicy) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
+      if (event.tool === "question" && nightMode(event.sessionID)) {
+        noteMorning("question", [], event.sessionID)
+        throw new Error("muagba night: вопрос отложен до утра, продолжи независимую работу")
+      }
+      if (!nightMode(event.sessionID) && guardsOff(root)) return
       const input = event.input ?? {}
       const dir = agentDir(root)
 
@@ -168,6 +180,8 @@ export default Plugin.define({
             : [payload.tool_input.file_path]
         for (const path of paths) {
           if (!path) continue
+          if (permissions && resolve(root,path) === join(main,".opencode","permissions.json"))
+            throw new Error("muagba: политику разрешений меняет владелец проекта")
           const result = await runScript(join(pluginRoot, "scripts", "protect-paths.sh"), {
             cwd: root,
             input: JSON.stringify({ ...payload, tool_input: { ...payload.tool_input, file_path: path } }),
@@ -184,6 +198,12 @@ export default Plugin.define({
       if (event.tool === "shell") {
         const command = String(input.command ?? "")
         let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
+        if (permissions) verifyInvocation(permissions,command,root,workdir)
+        if (permissions && permissions.profiles.some(p => p.checks?.includes(command))) {
+          const role = event.agent ?? (await ctx.session.get({sessionID:event.sessionID})).agent
+          if (!role || !checkCommand(permissions, role, command, root, workdir))
+            throw new Error("muagba: не совпала роль, каталог или содержимое запускателя")
+        }
         if (workdir !== root) {
           try {
             workdir = execFileSync("git", ["-C", workdir, "rev-parse", "--show-toplevel"],
@@ -247,15 +267,34 @@ export default Plugin.define({
     })
 
     await ctx.permission.hook("evaluate", async (event: any) => {
-      if (guardsOff(root)) return
+      if (invalidPolicy) {
+        event.effect = "deny"
+        event.message = "muagba: ошибка .opencode/permissions.json в основном checkout"
+        return
+      }
+      const night = nightMode(event.sessionID)
+      if (!night && guardsOff(root)) return
+      const role = event.agent ?? sessions.get(event.sessionID)?.agent ??
+        ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
+      const resources: string[] = (event.resources ?? []).map(String)
+      if (permissions || night) {
+        if (readers.has(role) && event.action === "edit") event.effect = "deny"
+        if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
+            !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
+        if (event.action === "shell" && event.effect === "allow" &&
+            (!resources.length || resources.some(cmd =>
+              needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,root,night)))) {
+          event.effect = "ask"
+        }
+      }
 
-      if (nightMode(event.sessionID)) {
-        const resources = (event.resources ?? []).map(String)
+      if (night) {
         const hit = nightDenied(resources, String(event.action), nightDenyFiles)
         if (hit) {
           event.effect = "deny"
           event.message = `muagba night: запрещено правилом ${hit}`
-          logEvent("night_deny", { action: event.action, resources, rule: hit })
+          logEvent("night_deny", { action: event.action, rule: hit })
+          noteMorning(String(event.action), resources, event.sessionID, role)
           return
         }
       }
@@ -268,20 +307,18 @@ export default Plugin.define({
           (event.resources ?? []).map(String),
           { cwd: root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot } },
         )
-        if (policy) {
+        if (policy && !(policy.decision === "allow" && event.effect === "ask" && (permissions || night))) {
           event.effect = policy.decision
           if (policy.reason) event.message = `muagba branch_policy: ${policy.reason}`
           logEvent("branch_policy", {
             action: event.action,
-            resources: event.resources,
             effect: policy.decision,
           })
         }
       }
 
-      if (nightMode(event.sessionID) && event.effect === "ask") {
-        const resources = (event.resources ?? []).map(String)
-        if (nightAllowed(resources)) {
+      if (night && event.effect === "ask") {
+        if (nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
           event.effect = "allow"
           event.message = "muagba night: действие утверждено на подготовке"
         } else {
@@ -289,8 +326,8 @@ export default Plugin.define({
           event.message =
             "muagba night: человека нет, действие не утверждено на подготовке. " +
             "Отложи его в .opencode/logs/morning.md и возьми независимую задачу."
-          logEvent("night_deferred", { action: event.action, resources })
-          noteMorning(String(event.action), resources)
+          logEvent("night_deferred", { action: event.action, role })
+          noteMorning(String(event.action), resources, event.sessionID, role)
         }
       }
 
@@ -309,7 +346,7 @@ export default Plugin.define({
       }
 
       if (event.effect !== "allow") {
-        logEvent("permission", { session_id: event.sessionID, action: event.action, resources: event.resources, effect: event.effect })
+        logEvent("permission", { session_id: event.sessionID, action: event.action, role, effect: event.effect })
       }
     })
 
@@ -328,6 +365,9 @@ export default Plugin.define({
     }
     if (roleBodies.size) {
       await ctx.agent.transform((editor: any) => {
+        if (permissions) editor.update("build", (agent: any) => {
+          agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
+        })
         for (const [id, role] of roleBodies) {
           editor.update(id, (agent: any) => {
             agent.description = role.description
@@ -336,7 +376,9 @@ export default Plugin.define({
               "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
               "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
-            if (READ_ONLY_ROLES.has(id)) {
+            if (permissions) {
+              agent.permissions = mergeRules(permissions,id,root,agent.permissions)
+            } else if (READ_ONLY_ROLES.has(id)) {
               agent.permissions = [
                 { action: "read", resource: "*", effect: "allow" },
                 { action: "glob", resource: "*", effect: "allow" },
@@ -519,7 +561,7 @@ export default Plugin.define({
       })
     })
 
-    const managedRun = managed(ctx, root, listModels)
+    const managedRun = managed(ctx, root, listModels, !!permissions)
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
       managedRun?.register(editor)
@@ -582,14 +624,18 @@ export default Plugin.define({
               }
             }
           }
+          const verify = await prepareLocation(ctx, root, directory ?? root, input.agent)
+          const model = permissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
           const child = await ctx.session.create({
             parentID: context.sessionID,
             agent: input.agent,
+            ...(model ? {model} : {}),
             title: `muagba: ${input.agent}`,
           })
           if (directory) {
             await ctx.session.move({ sessionID: child.id, directory })
           }
+          await verify(child, context.sessionID)
           await ctx.session.prompt({ sessionID: child.id, text: input.prompt })
           let waited = false
           if (input.wait) {
@@ -631,47 +677,20 @@ export default Plugin.define({
       const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
       return !existsSync(join(base, "opencode", "muagba-night", "closed", `${sessionID}.json`))
     }
-    const nightApproved = (): string[] => {
-      const out: string[] = []
-      const files = [
-        join(agentDir(root), "night", "approved.json"),
-        join(root, ".opencode", "night", "approved.json"),
-      ]
-      for (const file of files) {
-        if (!existsSync(file)) continue
-        try {
-          const data: any = JSON.parse(readFileSync(file, "utf8"))
-          for (const item of data.allow_commands ?? []) out.push(String(item))
-          for (const item of data.allow_rules ?? []) out.push(String(item))
-        } catch {
-          // ignore malformed approval file
-        }
-      }
-      return out
-    }
-    const nightAllowed = (resources: string[]): boolean => {
-      const patterns = nightApproved()
-      if (!patterns.length) return false
-      return resources.every((resource) =>
-        patterns.some((pattern) => {
-          const re = new RegExp(
-            "^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\*/g, ".*") + "$",
-          )
-          return re.test(resource) || resource.includes(pattern)
-        }),
-      )
-    }
     const nightDenyFiles = [
       join(pluginRoot, "night", "base.json"),
+      join(agentDir(main), "night", "settings.json"),
       join(agentDir(root), "night", "settings.json"),
     ]
-    const noteMorning = (action: string, resources: string[]) => {
-      const dir = join(agentDir(root), "logs")
+    const noteMorning = (action: string, resources: string[], sessionID: string, role?: string) => {
+      const dir = join(agentDir(main), "logs")
+      const label = resources.map(r => /^(?:git|gh|docker) [a-z-]+(?= |$)/.exec(r)?.[0])
+        .filter(Boolean).join(", ")
       try {
         mkdirSync(dir, { recursive: true })
         appendFileSync(
           join(dir, "morning.md"),
-          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${resources.join(", ")}\n`,
+          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${label}; ${role ?? "—"} ${sessionID}; ${root}\n`,
         )
       } catch {
         // Morning report is best-effort.
@@ -1014,6 +1033,7 @@ export default Plugin.define({
           if (e.type === "permission.asked") {
             const sessionID = data.sessionID as string
             const meta = sessions.get(sessionID)
+            if (!meta && (await ctx.session.get({sessionID}).catch(() => undefined))?.projectID !== projectID) continue
             const action = String(data.action ?? "")
             const resources = (data.resources ?? []).map(String)
             // preflight считает ожидания по `tool`/`class` (как log-wait.sh):
@@ -1041,7 +1061,6 @@ export default Plugin.define({
               tool,
               ...(klass ? { class: klass } : {}),
               action,
-              resources,
             })
             continue
           }

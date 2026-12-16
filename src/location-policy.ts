@@ -88,8 +88,15 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   }
   checkTree()
   async function snapshot(location: string) {
-    const [where, config, plugins, agents] = await Promise.all(
-      ["location","config","plugin","agent"].map(name => api(name, location)))
+    const [where, config] = await Promise.all(["location","config"].map(name => api(name, location)))
+    // The plugin context is bound to the calling directory in 2.5.1.
+    // A cold Location can briefly return empty registries.
+    const registry = (name: string) => api(name,location)
+    let [plugins, agents] = await Promise.all([registry("plugin"), registry("agent")])
+    for (let i=0; i<6 && (!plugins?.data?.length || !agents?.data?.length); i++) {
+      await new Promise(resolve => setTimeout(resolve, 100 * (i+1)))
+      ;[plugins, agents] = await Promise.all([registry("plugin"), registry("agent")])
+    }
     if (where?.directory !== location || where.project?.id !== projectID || where.project.canonical !== main ||
         plugins?.location?.directory !== location || agents?.location?.directory !== location || !Array.isArray(config))
       throw new Error(`Unexpected project or Location: ${location}`)
@@ -106,14 +113,18 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     }
     const restrictions = config.flatMap(doc => doc.info?.permissions || doc.info?.policies
       ? [[doc.info.permissions, doc.info.policies]] : [])
-    return {source:plugin.source, role, restrictions}
+    const permissions = role.permissions.map((rule: any) =>
+      rule.action === "shell" && rule.resource.startsWith(`git -C ${location} `)
+        ? {...rule, resource: `git -C <location> ${rule.resource.slice(location.length + 8)}`}
+        : rule)
+    return {source:plugin.source, role:{...role,permissions}, restrictions}
   }
 
   const expected = await snapshot(main)
   checkTree()
   if (directory !== main) {
+    if (!exists(dir)) mkdirSync(dir)
     if (routes && !exists(path)) {
-      if (!exists(dir)) mkdirSync(dir)
       create(path, routes)
     }
     // Nested trees inherit main's JSONC. For siblings, never duplicate the
@@ -142,7 +153,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     await check()
     const actual = await ctx.session.get({sessionID:child.id})
     if (actual.id !== child.id || actual.projectID !== projectID || actual.parentID !== parentID || actual.agent !== agent ||
-        actual.location?.directory !== directory || !modelName(actual.model) ||
+        actual.location?.directory !== directory ||
         modelName(actual.model) !== (assignedModel ?? modelName(expected.role.model) ?? modelName(child.model)) ||
         !isDeepStrictEqual(actual.permissions, child.permissions))
       throw new Error(`Unexpected session after move for ${agent}`)

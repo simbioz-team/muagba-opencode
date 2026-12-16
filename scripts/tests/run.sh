@@ -1730,8 +1730,17 @@ cat > "$NS/bin/opencode" <<'SH'
 printf '%s\n' "$MUAGBA_MODE" "$@" > "$FAKE_OUT"
 SH
 chmod +x "$NS/bin/opencode"
+printf '{"date":"%s","tasks":["T001"],"allow_commands":[]}\n' "$(date +%F)" > "$NS/approved.json"
+python3 "$SCRIPTS/preflight.py" --cwd "$NS/p" --night "$NS/approved.json" >/dev/null || fail "night-preflight: корректные согласования" ""
+printf '{"date":"%s","tasks":["T001"],"role":"build","allow_commands":["git tag v5"]}\n' "$(date +%F)" > "$NS/bad.json"
+if python3 "$SCRIPTS/preflight.py" --cwd "$NS/p" --night "$NS/bad.json" >/dev/null 2>&1; then
+  fail "night-preflight: запрет сильнее согласования" ""
+fi
+if bash "$NS/p/.opencode/opencode-night" --approved "$NS/missing" >/dev/null 2>&1; then
+  fail "opencode-night: пропущены отсутствующие согласования" ""
+fi
 FAKE_OUT="$NS/args" PATH="$NS/bin:$PATH" XDG_CONFIG_HOME="$NS/cfg" \
-  bash "$NS/p/.opencode/opencode-night" --session S1 --approved a >/dev/null
+  bash "$NS/p/.opencode/opencode-night" --session S1 --approved "$NS/approved.json" >/dev/null
 grep -q '^night$' "$NS/args" || fail "opencode-night: не выставил MUAGBA_MODE" "$(cat "$NS/args")"
 grep -q -- '--standalone' "$NS/args" || fail "opencode-night: нет --standalone" "$(cat "$NS/args")"
 grep -q -- '--session' "$NS/args" || fail "opencode-night: не передал --session" "$(cat "$NS/args")"
@@ -2925,6 +2934,8 @@ rm -rf "$HG"
 # от switch/launcher: правило base.json и проекта должно срабатывать на
 # shell-команду, а read — не трогать.
 OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
+OUT=$(node "$HERE/location-policy.test.mjs" 2>&1) || fail "location: роли и права" "$OUT"
+OUT=$(node "$HERE/permissions.test.mjs" 2>&1) || fail "permissions: профили ролей" "$OUT"
 OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
 OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
 OUT=$(node "$HERE/branch.test.mjs" 2>&1) || fail "branch: единый источник правил веток и деревьев" "$OUT"

@@ -25,7 +25,7 @@ const json = (value: unknown) => ({content: JSON.stringify(value)})
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C",dir,...args], { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
 
-export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
+export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
   const path = join(dir, "routing.json")
   if (!existsSync(path)) return
@@ -70,7 +70,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
         title: `muagba: ${input.task}/${input.step} #${attempt.number}`,
-        permissions: [...(parent.permissions ?? []), ...["subagent","muagba_run","muagba_dispatch"].map(action =>
+        permissions: [...(parent.permissions ?? []).filter((rule: any) => !rolePolicy || rule.effect !== "allow"), ...["subagent","muagba_run","muagba_dispatch"].map(action =>
           ({action, resource: "*", effect: "deny"}))],
       })
       const sessionID = child.id
