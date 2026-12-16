@@ -65,7 +65,9 @@ def reason(parts: list[str]) -> tuple[str, str] | None:
 
     if cmd != "git":
         return None
-    sub = next((a for a in args if not a.startswith("-")), None)
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in ("-c", "-C", "--git-dir", "--work-tree", "--config-env") else args[1:]
+    sub = args[0] if args else None
 
     if sub == "push":
         # --force-with-lease не затирает чужую работу: он проверяет, что

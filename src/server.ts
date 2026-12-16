@@ -6,8 +6,8 @@ import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
-import { projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, verifyInvocation } from "./permissions"
-import { evaluateBranchPolicy } from "./policy"
+import { gitConfigured, projectRoot, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, verifyInvocation } from "./permissions"
+import { branchStage, evaluateBranchPolicy, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
 import { prepareLocation } from "./location-policy"
@@ -162,6 +162,8 @@ export default Plugin.define({
       event.env.MUAGBA_DIR = agentDir(root)
     })
 
+    const calls = new Map<string,{command:string; cwd:string}>()
+    const callKey = (session:string, source:any) => JSON.stringify([session,source?.messageID,source?.id])
     await ctx.tool.hook("execute.before", async (event: any) => {
       if (invalidPolicy) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
       if (event.tool === "question" && nightMode(event.sessionID)) {
@@ -198,11 +200,12 @@ export default Plugin.define({
       if (event.tool === "shell") {
         const command = String(input.command ?? "")
         let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
-        if (permissions) verifyInvocation(permissions,command,root,workdir)
-        if (permissions && permissions.profiles.some(p => p.checks?.includes(command) ||
-            (p.checkArgs && command.startsWith("./.opencode/check.sh ")))) {
+        const checked = timeoutCommand(command) ?? command
+        if (permissions) verifyInvocation(permissions,checked,root,workdir)
+        if (permissions && permissions.profiles.some(p => p.checks?.includes(checked) ||
+            (p.checkArgs && checked.startsWith("./.opencode/check.sh ")))) {
           const role = event.agent ?? (await ctx.session.get({sessionID:event.sessionID})).agent
-          if (!role || !checkCommand(permissions, role, command, root, workdir))
+          if (!role || !checkCommand(permissions, role, checked, root, workdir))
             throw new Error("muagba: не совпала роль, каталог или содержимое запускателя")
         }
         if (workdir !== root) {
@@ -245,10 +248,15 @@ export default Plugin.define({
           logEvent("guard", { hook: "branch-guard", tool: "shell" })
           throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
+        if (event.id && event.messageID && (/\btimeout\b|git -c /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
+          if (calls.size >= 512) calls.delete(calls.keys().next().value!)
+          calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
+        }
       }
     })
 
     await ctx.tool.hook("execute.after", async (event: any) => {
+      calls.delete(callKey(event.sessionID,event))
       if (guardsOff(root)) return
       if (!["edit", "write", "patch", "shell"].includes(event.tool)) return
       const payload = claudeToolInput(event.tool, event.input ?? {})
@@ -277,7 +285,30 @@ export default Plugin.define({
       if (!night && guardsOff(root)) return
       const role = event.agent ?? sessions.get(event.sessionID)?.agent ??
         ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
-      const resources: string[] = (event.resources ?? []).map(String)
+      const raw: string[] = (event.resources ?? []).map(String)
+      const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
+      const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
+      const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -c) /.test(r))
+      const parts = (publication || wrapped) && call ? shellParts(call.command) : null
+      const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
+        parts.length === raw.length && parts.every((p,i) => p === raw[i]))
+      const original = aligned ? parts : raw
+      const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
+      const resources = wrapped ? inner.map(r => gitConfigured(r) ?? r) : inner
+      const path = join(agentDir(root), "hooks", "branch_policy.py")
+      const scoped = !!permissions && event.action === "shell" && publication && existsSync(path)
+      const rules = (scoped || wrapped) && permissions && role
+        ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
+      const trusted = !!(aligned && call?.cwd === root && rules.length &&
+        original.every(cmd => !/^(?:timeout|git -c) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow"))
+      if (wrapped) {
+        for (const cmd of new Set([...original,...inner,...resources])) {
+          const rule = shellRule(cmd,rules)
+          if (rule?.effect === "deny") { event.effect = "deny"; return }
+          if (!trusted || rule?.effect !== "allow" || (/^timeout\b/.test(cmd) && !timeoutCommand(cmd)) ||
+              (cmd.startsWith("git -c ") && !gitConfigured(cmd))) event.effect = "ask"
+        }
+      }
       if (permissions || night) {
         if (readers.has(role) && event.action === "edit") event.effect = "deny"
         if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
@@ -290,7 +321,7 @@ export default Plugin.define({
       }
 
       if (night) {
-        const hit = nightDenied(resources, String(event.action), nightDenyFiles)
+        const hit = nightDenied([...raw,...inner,...resources], String(event.action), nightDenyFiles)
         if (hit) {
           event.effect = "deny"
           event.message = `muagba night: запрещено правилом ${hit}`
@@ -303,13 +334,29 @@ export default Plugin.define({
       // Проектная политика веток — образец `.opencode/hooks/branch_policy.py`.
       // Файла нет — нет и правила: схему веток проект выбирает сам.
       if (event.action === "shell" && String(event.effect) !== "deny") {
+        const pending: string[] = []
         const policy = await evaluateBranchPolicy(
-          join(agentDir(root), "hooks", "branch_policy.py"),
-          (event.resources ?? []).map(String),
-          { cwd: root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot } },
+          path, resources,
+          { cwd: call?.cwd ?? root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+            local: scoped && trusted ? (cmd,branch) => {
+              const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build")
+              if (decision === "ask") pending.push(cmd)
+              return decision
+            } : undefined },
         )
-        if (policy && !(policy.decision === "allow" && event.effect === "ask" && (permissions || night))) {
+        if (scoped && !trusted && policy?.decision !== "deny") {
+          event.effect = "ask"
+          event.message = "muagba: не удалось подтвердить контекст всех операций публикации"
+          if (night && !aligned) {
+            noteMorning("shell",resources,event.sessionID,role)
+            event.effect = "deny"
+            return
+          }
+        } else if (policy && ((scoped && trusted) || policy.decision !== "allow" || event.effect === "allow" ||
+            (!permissions && !night && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
           event.effect = policy.decision
+          if (night && policy.decision === "ask" && pending.length &&
+              nightAllowed("shell",pending,process.env.MUAGBA_NIGHT_APPROVED || "",role)) event.effect = "allow"
           if (policy.reason) event.message = `muagba branch_policy: ${policy.reason}`
           logEvent("branch_policy", {
             action: event.action,
@@ -319,7 +366,7 @@ export default Plugin.define({
       }
 
       if (night && event.effect === "ask") {
-        if (nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
+        if ((!wrapped || trusted) && nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
           event.effect = "allow"
           event.message = "muagba night: действие утверждено на подготовке"
         } else {

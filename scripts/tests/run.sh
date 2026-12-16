@@ -674,6 +674,8 @@ OK	rm -rf node_modules
 OK	rm -f run.log
 OK	rm -f нет-такого-файла.db
 BLOCK	rm -f study.db && git reset --hard
+BLOCK	timeout -k 2 30 git -c color.ui=false reset --hard HEAD
+BLOCK	timeout 5 git push --force origin feature/x
 CASES
 
 # Вопрос уходит в Claude Code структурой, а не текстом: сломанный JSON

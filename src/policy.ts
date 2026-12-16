@@ -5,6 +5,74 @@ export type PolicyDecision = { decision: "allow" | "ask" | "deny"; reason: strin
 
 const RANK: Record<string, number> = { allow: 0, ask: 1, deny: 2 }
 
+// Keep the original text for both the project hook and exact night grants.
+// Never execute the parts separately: the shell owns short-circuiting and pipes.
+export function shellParts(command: string): string[] | null {
+  const parts: string[] = []
+  let start = 0, quote = ""
+  if (/[\r\0]/.test(command)) return null
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (quote) {
+      if (c === quote) quote = ""
+      else if (quote === '"' && /[$`\\!]/.test(c)) return null
+      continue
+    }
+    if (c === "'" || c === '"') { quote = c; continue }
+    if (command.startsWith("2>&1",i) && /\s/.test(command[i-1]) &&
+        /^(?:\s*(?:&&|\|\||[;|\n]|$))/.test(command.slice(i+4))) { i += 3; continue }
+    if (/[$`\\<>#(){}!~*?[\]]/.test(c)) return null
+    if (!";|&\n".includes(c)) continue
+    const part = command.slice(start,i).trim()
+    if (!part || (c === "&" && command[i+1] !== "&")) return null
+    parts.push(part)
+    if ((c === "|" || c === "&") && command[i+1] === c) i++
+    start = i+1
+  }
+  const last = command.slice(start).trim()
+  return quote || !last ? null : [...parts,last]
+}
+
+type Effect = PolicyDecision["decision"]
+type Rule = {action:string; resource:string; effect:Effect}
+
+export function timeoutCommand(cmd:string): string | undefined {
+  const m = /^timeout +(?:(?:--foreground|--preserve-status|--verbose|-v|(?:-k *|--kill-after=)\d+(?:\.\d+)?[smhd]?|(?:-s *|--signal=)[A-Z0-9]+) +)*(?:-- +)?\d+(?:\.\d+)?[smhd]? +([^ -].*)$/.exec(cmd)
+  return m && !/^timeout\b/.test(m[1]) ? m[1] : undefined
+}
+
+export function shellRule(cmd:string, rules:Rule[]) {
+  const match = (pattern:string) => new RegExp("^" + pattern.split("*")
+    .map(s => s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(".*") + "$","s").test(cmd)
+  return rules.findLast(r => (r.action === "*" || r.action === "shell") && match(r.resource))
+}
+
+export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
+                            diagnostic:boolean, coordinator:boolean): Effect {
+  const rule = shellRule(cmd,rules)
+  if (rule?.effect === "deny" || branch === "deny") return "deny"
+  if (branch === "ask") return "ask"
+  if (diagnostic && rule?.effect === "allow") return "allow"
+  if (!coordinator) return "ask"
+  // Only the documented delegation patterns, never a more specific ask.
+  const remote = /^(git push|gh pr create|gh pr merge) /.exec(cmd)?.[1]
+  if (remote && branch === "allow" && (rule?.effect === "allow" ||
+      rule?.resource === remote+" *" && rule.action === "shell")) {
+    if (remote === "git push")
+      return /^git push (?:-u |--set-upstream )?origin (?:feature|fix|docs|chore|hotfix)\/[\w.-]+$/.test(cmd) ? "allow" : "ask"
+    return "allow"
+  }
+  if (rule?.effect === "allow" && (/^git add (?:-- )?(?:\.|[\w][\w./-]*)$/.test(cmd) ||
+      /^git commit -m (?:'[^']+'|"[^"$`\\]+"|[\w.-]+)$/.test(cmd))) return "allow"
+  return "ask"
+}
+type Options = {
+  cwd: string; env?: Record<string, string | undefined>
+  // OpenCode supplies one aggregate effect. An allow on push may discharge
+  // only its own question, never an unknown neighbour's.
+  local?: (command: string, branch: Effect | undefined) => Effect
+}
+
 // Запуск образца проекта. Свой минимальный spawn, а не adapter.runScript:
 // модуль проверяется обычным node, который не разрешает импорт без
 // расширения (OpenCode-загрузчик разрешает).
@@ -37,34 +105,42 @@ function runPolicy(script: string, input: string, cwd: string,
 export async function evaluateBranchPolicy(
   policy: string,
   resources: string[],
-  options: { cwd: string; env?: Record<string, string | undefined> },
+  options: Options,
 ): Promise<PolicyDecision | null> {
   if (!existsSync(policy)) return null
   let best: PolicyDecision | null = null
-  for (const resource of resources) {
+  const parts = resources.flatMap(r => shellParts(r) ?? [r])
+  const publication = parts.some(p => /\b(?:push|gh pr (?:merge|create))\b/.test(p))
+  for (const resource of parts) {
+    const command = resource.replace(/ +2>&1$/, "")
     const result = await runPolicy(
       policy,
       JSON.stringify({
         hook_event_name: "PreToolUse",
         tool_name: "Bash",
-        tool_input: { command: resource },
+        tool_input: { command },
         cwd: options.cwd,
       }),
       options.cwd,
       options.env,
     )
-    if (result.code !== 0) continue
+    let rule: PolicyDecision | undefined
     try {
+      if (result.code !== 0) throw new Error()
       const out = JSON.parse(result.stdout || "{}")
       const decision = String(out?.hookSpecificOutput?.permissionDecision ?? "")
       const reason = String(out?.hookSpecificOutput?.permissionDecisionReason ?? "")
-      if (!Object.hasOwn(RANK, decision)) continue
-      if (!best || RANK[decision] > RANK[best.decision]) {
-        best = { decision: decision as PolicyDecision["decision"], reason }
-      }
+      if (Object.hasOwn(RANK, decision)) rule = {decision:decision as Effect,reason}
+      else if (result.stdout.trim() && Object.keys(out).length) throw new Error()
     } catch {
-      // Битый вывод образца не должен ломать ход.
+      rule = {decision:"ask",reason:"Не удалось проверить политику веток"}
     }
+    const local = publication ? options.local?.(resource,rule?.decision) : undefined
+    if (local && (!rule || RANK[local] > RANK[rule.decision]))
+      rule = {decision:local,reason:"Проверка отдельной операции"}
+    if (!rule && parts.length > 1 && publication)
+      rule = {decision:"ask",reason:"Операция вне политики веток"}
+    if (rule && (!best || RANK[rule.decision] > RANK[best.decision])) best = rule
   }
   return best
 }

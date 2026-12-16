@@ -77,7 +77,7 @@ export function loadPolicy(main: string): Policy | undefined {
 }
 
 export const inspection = [
-  "date *",
+  "date *", "timeout *", "git -c *", "git ls-remote *",
   "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
   "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
   "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
@@ -215,11 +215,11 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   }
   if (stage.startsWith("chmod ")) return writers.has(role) &&
     policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
-  const docker = /^docker (logs|exec) (.+)$/.exec(stage)
+  const docker = /^docker (logs|exec) (.+)$/.exec(stage.trimEnd())
   if (docker) {
     if (docker[1] === "exec" && !writers.has(role)) return false
     return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
-      /^(?:[\w./:@%+=,-]+|'[^']*')(?: +(?:[\w./:@%+=,-]+|'[^']*'))*$/.test(docker[2])
+      /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
   }
   if (/^grep (?:-[EFivnxw]+ )*'[^']+'$/.test(stage) || /^cut -[cb]\d+(?:-\d*)?$/.test(stage)) return true
   const read = /^(?:sed -n (?:'\d+(?:,\d+)?p'|\d+(?:,\d+)?p)|rg (?:-n )?'[^']+') (?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
@@ -231,15 +231,30 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   return inspectionCommand(stage,root)
 }
 
+export function gitConfigured(cmd: string) {
+  const m = /^git (?:-c +(?:(?:core\.quotepath|color\.ui|log\.showSignature|diff\.renames|status\.showUntrackedFiles|advice\.[a-z]+|fetch\.writeCommitGraph)=(?:true|false|auto|always|never|no|normal|all|0|1)|protocol\.version=[012]|core\.pager=cat|pager\.(?:log|show|diff|status)=false) +)+([a-z][a-z-]*(?: .*)?)$/i.exec(cmd)
+  return m ? "git "+m[1] : undefined
+}
+
 export function inspectionCommand(raw: string, root: string): boolean {
+  if (/^timeout\b/.test(raw)) return false // evaluated only after unwrapping
   if (/[\n\r\\`$;&<>]|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
-  let cmd = raw
+  let cmd = gitConfigured(raw) ?? raw
+  if (cmd.startsWith("git -c ")) return false
   const at = /^git -C ([\w./-]+) (.+)$/.exec(raw)
   if (at) {
     if (!inside(root, at[1])) return false
     cmd = "git " + at[2]
   }
   if (/^git (status|show|diff|log|ls-files|ls-tree)( |$)/.test(cmd)) return gitReview(cmd)
+  if (/^git ls-remote(?: |$)/.test(cmd)) {
+    const m = /^git ls-remote(?: (?:--(?:heads|branches|tags|refs|quiet|exit-code|symref|sort=-?[\w:.-]+)|-[htq]+))*(?: ([\w][\w.-]*)(?: (?:[\w][\w./-]*|'[\w./*-]+'))*)?$/.exec(cmd)
+    if (!m) return false
+    try {
+      const remotes = execFileSync("git",["-C",root,"remote"],{encoding:"utf8",timeout:3000}).split("\n")
+      return remotes.includes(m[1] ?? "origin")
+    } catch { return false }
+  }
   if (/[|~]|\.\./.test(cmd)) return false
   if (["date","date -Is","date +%F"].includes(cmd)) return true
   if (cmd.startsWith("sed ")) {
@@ -298,12 +313,23 @@ function profileCheck(p: Profile, command: string) {
     !/(?:^|[ =])\/|(?:^|[ =/])\.\.(?:\/| |$)/.test(command))
 }
 
-export function checkCommand(policy: Policy, role: string, command: string, root: string, cwd = root) {
-  if (cwd !== root || !policy.profiles.some(p => p.roles.includes(role) && profileCheck(p,command))) return false
-  const executable = command.split(" ")[0]
-  if (!executable.startsWith("./")) return true
+function launcherMatches(policy: Policy, executable:string, root:string, cwd:string) {
   const expected = policy.launchers?.[executable]
-  return !!expected && digest(root, executable) === expected
+  if (!expected || digest(cwd,executable) !== expected) return false
+  if (cwd === root) return true
+  try {
+    const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
+      {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).split("\0\0")
+    return projectRoot(cwd) === projectRoot(root) &&
+      records.some(record => record.startsWith(`worktree ${cwd}\0`) && !record.includes("\0prunable"))
+  } catch { return false }
+}
+
+export function checkCommand(policy: Policy, role: string, command: string, root: string, cwd = root) {
+  if (!policy.profiles.some(p => p.roles.includes(role) && profileCheck(p,command))) return false
+  const executable = command.split(" ")[0]
+  if (!executable.startsWith("./")) return cwd === root
+  return launcherMatches(policy,executable,root,cwd)
 }
 
 // OpenCode can split compound commands into multiple permission resources.
@@ -317,8 +343,7 @@ export function verifyInvocation(policy: Policy, command: string, root: string, 
     throw new Error("muagba: для чтения соседнего дерева используйте путь от корня Location")
   for (const executable of Object.keys(policy.launchers ?? {})) {
     if (!command.includes(executable)) continue
-    if (cwd !== root || !policy.profiles.some(p => profileCheck(p,command)) ||
-        !policy.launchers?.[executable] || digest(root,executable) !== policy.launchers[executable])
+    if (!policy.profiles.some(p => profileCheck(p,command)) || !launcherMatches(policy,executable,root,cwd))
       throw new Error("muagba: запускайте проверку отдельно из корня назначенного дерева, сверьте её содержимое")
   }
 }

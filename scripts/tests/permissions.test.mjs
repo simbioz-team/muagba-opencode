@@ -47,8 +47,24 @@ try {
   mkdirSync(main)
   const git = (...args) => execFileSync("git",["-C",main,"-c","user.name=test","-c","user.email=test@example.org",...args])
   git("init","-q")
+  git("remote","add","origin",root)
+  for (const cmd of ["git ls-remote origin HEAD","git ls-remote --tags origin 'v*'",
+    "git -c color.ui=false status -sb","git -c core.quotepath=false ls-remote --heads origin"])
+    assert.ok(inspectionCommand(cmd,main),cmd)
+  for (const cmd of ["git -c core.sshCommand=foo ls-remote origin","git -c core.hooksPath=/tmp commit",
+    "git ls-remote --upload-pack=foo origin","git ls-remote unknown","git -c color.ui=false reset --hard"])
+    assert.ok(!inspectionCommand(cmd,main),cmd)
   git("commit","-qm","fixture","--allow-empty")
   git("worktree","add","-q","-b","fix/T-2534",sibling)
+  for (const dir of [main,sibling]) {
+    mkdirSync(join(dir,".opencode"))
+    writeFileSync(join(dir,".opencode/check.sh"),"approved")
+  }
+  verifyInvocation(withArgs,"./.opencode/check.sh --part frontend",main,sibling)
+  assert.ok(checkCommand(withArgs,"reviewer","./.opencode/check.sh",main,sibling))
+  writeFileSync(join(sibling,".opencode/check.sh"),"changed")
+  assert.throws(() => verifyInvocation(withArgs,"./.opencode/check.sh",main,sibling))
+  assert.ok(!checkCommand(withArgs,"reviewer","./.opencode/check.sh",main,sibling))
   writeFileSync(join(sibling,"rung_knowledge.py"),"def example(): pass")
   symlinkSync(join(root,".opencode/check.sh"),join(sibling,"link"))
   const rules = {version:1,profiles:[{roles:["build"],docker:["logs","exec"],chmod:true,readBranches:["fix/T-2534"]}]}
@@ -60,8 +76,10 @@ try {
     "chmod 755 .","chmod u+x ../fix-t2534-ege-course",
     "head -14","docker logs --tail 22 s1-t2534-api 2>&1","grep -E 'PATCH|problem type'","cut -c1-170",
     "docker exec s1-t2534-worker celery -A config inspect ping --timeout 3","grep -E 'pong|nodes online|celery@'",
+    `docker exec db psql -Atc "select count(*) from t where name!='x';"`,
     "cut -c1-70","git log --first-parent --pretty=oneline -10"]) assert.equal(ask(stage),false,stage)
   for (const stage of ["docker logs x 2>file","docker exec x foo; touch file","docker exec x foo | sh",
+    'docker exec db echo "$(id)"','docker exec db echo "arg" >file',
     "date -s tomorrow","date --set=now","date 010101012026","tail -5 /etc/passwd","head -n 3 .env",
     "chmod 777 /tmp","chmod 755 . ../outside","chmod +x ../fix-t2534-ege-course/link",
     "chmod -R 755 .","chmod 644 .git/config","chmod 755 . && touch file",
