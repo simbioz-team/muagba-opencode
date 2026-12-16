@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gitDirectory, loadPolicy, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
+import { gitDirectory, loadPolicy, projectUnittest, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -85,6 +85,18 @@ try {
     assert.ok(!inspectionCommand(cmd,main),cmd)
   git("commit","-qm","fixture","--allow-empty")
   git("worktree","add","-q","-b","fix/T-2534",sibling)
+  const unit = "PYTHONPATH=services/api python3 -m unittest pkg.tests.test_graph -q"
+  const unitPolicy = {profiles:[{roles:["implementer"],unittestRoots:["services/api"]}]}
+  const tests = join(sibling,"services/api/pkg/tests")
+  mkdirSync(tests,{recursive:true})
+  writeFileSync(join(tests,"test_graph.py"),"")
+  symlinkSync(join(tests,"test_graph.py"),join(tests,"test_link.py"))
+  assert.ok(projectUnittest(unitPolicy,"implementer",unit,main,sibling))
+  assert.ok(!projectUnittest(unitPolicy,"reviewer",unit,main,sibling))
+  assert.ok(!projectUnittest(unitPolicy,"implementer",unit,root,sibling))
+  for (const bad of [unit+"; id",unit+" -c data",unit.replace("test_graph","test_link"),
+    unit.replace("services/api","../api"),unit.replace("-m unittest","-c"),unit.replace("test_graph","missing")])
+    assert.ok(!projectUnittest(unitPolicy,"implementer",bad,main,sibling),bad)
   for (const dir of [main,sibling]) {
     mkdirSync(join(dir,".opencode"))
     writeFileSync(join(dir,".opencode/check.sh"),"approved")

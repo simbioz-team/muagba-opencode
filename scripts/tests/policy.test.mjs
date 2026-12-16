@@ -7,10 +7,16 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { branchStage, evaluateBranchPolicy, shellParts, timeoutCommand } from "../../src/policy.ts"
+import { branchStage, evaluateBranchPolicy, onlyShellFallback, shellParts, timeoutCommand } from "../../src/policy.ts"
 
 const policyPath = fileURLToPath(new URL("../../template/.opencode/hooks/branch_policy.py", import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), "muagba-policy-"))
+const defaults = [{action:"*",resource:"*",effect:"allow"},{action:"*",resource:"*",effect:"ask"}]
+const unit = "PYTHONPATH=src python3 -m unittest test_example"
+assert.ok(onlyShellFallback(unit,defaults))
+assert.ok(!onlyShellFallback(unit,[]))
+for (const resource of ["*","PYTHONPATH=*","PYTHONPATH=sr? *",unit+" *"])
+  for (const effect of ["ask","deny"]) assert.ok(!onlyShellFallback(unit,[...defaults,{action:"shell",resource,effect}]))
 const add = "git -C ../task add src/{app/{a,b},tests/c}.py"
 assert.deepEqual(shellParts(add),[add])
 assert.deepEqual(shellParts(add+" && other"),[add,"other"])

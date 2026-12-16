@@ -8,6 +8,7 @@ export const readers = new Set(["architect", "researcher", "researcher-light", "
 export const writers = new Set(["build", "implementer", "implementer-light", "implementer-deep"])
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
 type Profile = {
+  unittestRoots?: string[]
   ownerShell?: string[]
   roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
   docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
@@ -48,6 +49,10 @@ export function loadPolicy(main: string): Policy | undefined {
     throw new Error("auditShellRechecks: expected boolean")
   p.launchers = Object.create(null)
   for (const profile of p.profiles) {
+    if (profile.unittestRoots !== undefined && (!Array.isArray(profile.unittestRoots) ||
+        profile.unittestRoots.some((s:unknown) => typeof s !== "string" ||
+          !/^[\w][\w-]*(?:\/[\w][\w-]*)*$/.test(s))))
+      throw new Error("unittestRoots: expected relative source directories")
     if (profile.ownerShell !== undefined && (!Array.isArray(profile.ownerShell) ||
         profile.ownerShell.some((s:unknown) => typeof s !== "string" ||
           !/^[\w./-]+(?: [\w./-]+)*(?: \*)?$/.test(s))))
@@ -613,6 +618,21 @@ export function shellRecheck(policy:Policy | undefined, night:boolean, initial:s
   if (night || !policy?.auditShellRechecks || initial !== "allow" || current !== "allow") return "ask"
   record(reason)
   return "allow"
+}
+
+// A single module in the selected checkout, not arbitrary PYTHONPATH assignments.
+export function projectUnittest(policy:Policy, role:string, command:string, main:string, cwd:string) {
+  const m = /^PYTHONPATH=([\w/-]+) python3 -m unittest ((?:[A-Za-z_]\w*\.)*test_\w+)(?: -[qv])?$/.exec(command)
+  if (!m || !writers.has(role) || !policy.profiles.some(p =>
+    p.roles.includes(role) && p.unittestRoots?.includes(m[1]))) return false
+  try {
+    if (realpathSync.native(cwd) !== cwd || projectRoot(cwd) !== main) return false
+    const records = execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
+      {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).split("\0\0")
+    if (!records.some(r => r.startsWith(`worktree ${cwd}\0`) && !r.includes("\0prunable"))) return false
+    const file = join(cwd,m[1],m[2].replaceAll(".","/")+".py")
+    return realpathSync.native(file) === file && lstatSync(file).isFile()
+  } catch { return false }
 }
 
 export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolean) {

@@ -57,6 +57,20 @@ export function shellRule(cmd:string, rules:Rule[]) {
   return rules.findLast(r => (r.action === "*" || r.action === "shell") && match(r.resource))
 }
 
+// For a literal unittest command, require the initial MUAGBA fallback to be
+// the last match. Consider OpenCode's single-character wildcards as well.
+export function onlyShellFallback(cmd:string, rules:Rule[]) {
+  const first = rules[0]
+  const offset = first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
+  const fallback = rules[offset]
+  if (fallback?.action !== "*" || fallback.resource !== "*" || fallback.effect !== "ask") return false
+  return !rules.slice(offset+1).some(r => {
+    if (r.action !== "shell" && r.action !== "*") return false
+    const pattern = r.resource.replace(/[.+^${}()|[\]\\]/g,"\\$&").replaceAll("*",".*").replaceAll("?",".")
+    return new RegExp("^"+pattern+"$").test(cmd) || r.resource === cmd+" *"
+  })
+}
+
 export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
                             diagnostic:boolean, coordinator:boolean): Effect {
   const rule = shellRule(cmd,rules)
