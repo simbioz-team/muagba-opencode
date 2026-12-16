@@ -57,6 +57,7 @@ export function loadPolicy(main: string): Policy | undefined {
 }
 
 export const inspection = [
+  "date", "date -Is", "date +%F",
   "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
   "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
   "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
@@ -84,15 +85,50 @@ function inside(root: string, path: string) {
   } catch { return false }
 }
 
+// Revision syntax is not filesystem traversal. Only accept ranges between
+// simple refs and explicitly enumerate read-only options, never Git globals.
+function gitReview(cmd: string): boolean {
+  const m = /^git (status|show|diff|log|ls-files|ls-tree)(?: (.+))?$/.exec(cmd)
+  if (!m) return false
+  const args = m[2] ?? ""
+  const tokens = args.match(/(?:--format=)?'[^']*'|[^ ']+/g) ?? []
+  if (tokens.join(" ") !== args) return false
+  const ref = /^(?:[\w][\w/-]*(?:\.[\w/-]+)*(?:\^\d*|~\d+)*)(?:\.\.\.?[\w][\w/-]*(?:\.[\w/-]+)*(?:\^\d*|~\d+)*)?$/
+  const file = (s: string) => /^(?:\.|[\w.][\w./-]*)$/.test(s) && !s.includes("..")
+  let paths = false
+  for (let i=0; i<tokens.length; i++) {
+    const word = tokens[i]
+    if (paths) {
+      if (!file(word)) return false
+    } else if (word === "--") paths = true
+    else if (m[1] === "ls-files" && /^'[\w*./-]+'$/.test(word) && !word.includes("..") &&
+        !word.startsWith("'-") && !word.startsWith("'/")) continue
+    else if (word === "-G" && m[1] === "log") {
+      if (!/^'[\p{L}\p{N} .,|*_-]+'$/u.test(tokens[++i] ?? "")) return false
+    } else if (word.startsWith("-")) {
+      if (/^(?:--(?:branch|stat|short|cached|staged|name-only|name-status|oneline|check|porcelain(?:=v[12])?|quiet|exit-code|no-patch|no-color|graph|all|decorate|untracked-files=(?:all|normal|no)|unified=\d+)|-uno|-[sbpt]|-n\d*|-\d+|-U\d+)$/.test(word)) continue
+      if (word === "--ancestry-path" && m[1] === "log") continue
+      if (!/^--format=(?:fuller|short|medium|full|oneline|(?:%[HhPpsBbn]| )*|'(?:%[HhPpsBbn]| )+')$/.test(word)) return false
+    } else if (!ref.test(word) && !file(word)) {
+      const parts = word.split(":")
+      if (m[1] !== "show" || parts.length !== 2 || !ref.test(parts[0]) || !file(parts[1])) return false
+    }
+  }
+  return true
+}
+
 // Deliberately small grammar. Anything outside it needs a separate check profile.
 export function inspectionCommand(raw: string, root: string): boolean {
-  if (/[\n\r\\`$;|&<>~]|\.\.|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
+  if (/[\n\r\\`$;&<>]|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
   let cmd = raw
   const at = /^git -C ([\w./-]+) (.+)$/.exec(raw)
   if (at) {
     if (!inside(root, at[1])) return false
     cmd = "git " + at[2]
   }
+  if (/^git (status|show|diff|log|ls-files|ls-tree)( |$)/.test(cmd)) return gitReview(cmd)
+  if (/[|~]|\.\./.test(cmd)) return false
+  if (["date","date -Is","date +%F"].includes(cmd)) return true
   if (cmd.startsWith("sed ")) {
     const m = /^sed -n (['"]?)\d+(?:,\d+)?p\1 ([\w./-]+)$/.exec(cmd)
     return !!m && !m[2].startsWith("-") && inside(root,m[2])

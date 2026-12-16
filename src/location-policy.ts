@@ -100,7 +100,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     if (where?.directory !== location || where.project?.id !== projectID || where.project.canonical !== main ||
         plugins?.location?.directory !== location || agents?.location?.directory !== location || !Array.isArray(config))
       throw new Error(`Unexpected project or Location: ${location}`)
-    const plugin = plugins.data.find((p: any) => p.id === "muagba.base")
+    const plugin = plugins.data.find((p: any) => p.id === "muagba.base" && p.state?.status === "active")
     if (plugin?.state?.status !== "active" || !(plugin.source?.version ||
         (plugin.source?.type === "local" && isAbsolute(plugin.source.path ?? ""))))
       throw new Error(`MUAGBA inactive or unversioned in ${location}; check /reload`)
@@ -108,8 +108,10 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
       throw new Error(`Missing role ${agent} in ${location}`)
     if (readOnly.test(agent)) {
-      const last = role.permissions.findLast((rule: any) => rule.action === "edit" || rule.action === "*")
-      if (last?.resource !== "*" || last.effect !== "deny") throw new Error(`Missing edit deny for ${agent}`)
+      const edit = role.permissions.filter((rule: any) => rule.action === "edit" || rule.action === "*")
+      const deny = edit.findLastIndex((r: any) => r.resource === "*" && r.effect === "deny")
+      if (deny < 0 || edit.slice(deny+1).some((r: any) => r.effect !== "deny"))
+        throw new Error(`Missing edit deny for ${agent}`)
     }
     const restrictions = config.flatMap(doc => doc.info?.permissions || doc.info?.policies
       ? [[doc.info.permissions, doc.info.policies]] : [])
@@ -117,7 +119,11 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
       rule.action === "shell" && rule.resource.startsWith(`git -C ${location} `)
         ? {...rule, resource: `git -C <location> ${rule.resource.slice(location.length + 8)}`}
         : rule)
-    return {source:plugin.source, role:{...role,permissions}, restrictions}
+    // Nested tracked opencode.jsonc repeats the parent's rules. Last match
+    // wins, so earlier identical rules are redundant; keep ordering of the rest.
+    const unique = (items: any[]) => items.filter((r,i) =>
+      !items.slice(i+1).some(next => isDeepStrictEqual(r,next)))
+    return {source:plugin.source, role:{...role,permissions:unique(permissions)}, restrictions:unique(restrictions)}
   }
 
   const expected = await snapshot(main)

@@ -41,6 +41,7 @@ function fixture(t, nested = true) {
 test("nested tree inherits plugin, routing only; missing role before and lost deny after move block", async t => {
   const {dir, prepare, child, target} = fixture(t)
   const verify = await prepare()
+  target.permissions.push({...target.permissions[0]})
   assert.equal(existsSync(join(dir, "opencode.jsonc")), false)
   assert.deepEqual(JSON.parse(readFileSync(join(dir, ".opencode/routing.json"))), {version:1, profiles:{fast:{minimal:["test/model"]}}})
   await verify(child, "boss")
