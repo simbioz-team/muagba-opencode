@@ -9,6 +9,8 @@ export const writers = new Set(["build", "implementer", "implementer-light", "im
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
 type Profile = {
   unittestRoots?: string[]
+  inheritPython?: boolean
+  unittestFlags?: string[]
   ownerShell?: string[]
   roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
   docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
@@ -53,6 +55,11 @@ export function loadPolicy(main: string): Policy | undefined {
         profile.unittestRoots.some((s:unknown) => typeof s !== "string" ||
           !/^[\w][\w-]*(?:\/[\w][\w-]*)*$/.test(s))))
       throw new Error("unittestRoots: expected relative source directories")
+    if (profile.inheritPython !== undefined && typeof profile.inheritPython !== "boolean")
+      throw new Error("inheritPython: expected boolean")
+    if (profile.unittestFlags !== undefined && (!Array.isArray(profile.unittestFlags) ||
+        profile.unittestFlags.some((s:unknown) => typeof s !== "string" || !/^[A-Z][A-Z0-9_]*_TESTS=1$/.test(s))))
+      throw new Error("unittestFlags: expected literal NAME_TESTS=1")
     if (profile.ownerShell !== undefined && (!Array.isArray(profile.ownerShell) ||
         profile.ownerShell.some((s:unknown) => typeof s !== "string" ||
           !/^[\w./-]+(?: [\w./-]+)*(?: \*)?$/.test(s))))
@@ -620,19 +627,39 @@ export function shellRecheck(policy:Policy | undefined, night:boolean, initial:s
   return "allow"
 }
 
-// A single module in the selected checkout, not arbitrary PYTHONPATH assignments.
-export function projectUnittest(policy:Policy, role:string, command:string, main:string, cwd:string) {
-  const m = /^PYTHONPATH=([\w/-]+) python3 -m unittest ((?:[A-Za-z_]\w*\.)*test_\w+)(?: -[qv])?$/.exec(command)
-  if (!m || !writers.has(role) || !policy.profiles.some(p =>
-    p.roles.includes(role) && p.unittestRoots?.includes(m[1]))) return false
+// Return the unwrapped command for a second rules check, never for execution.
+export function projectPython(policy:Policy, role:string, command:string, main:string, cwd:string) {
+  if (!writers.has(role) || /[\r\n\0]/.test(command)) return
+  const m = /^(?:PYTHONDONTWRITEBYTECODE=1 )?(?:PYTHONPATH=([\w/-]+) )?(?:([A-Z][A-Z0-9_]*_TESTS=1) )?(python3? .+)$/.exec(command)
+  if (!m) return
+  const [,source,flag,inner] = m
+  const unit = /^python3? -m unittest ([\w.]+(?: [\w.]+)*)(?: -[qv])?$/.exec(inner)
+  const inline = /^python3? -c '[^']+'$/.test(inner)
+  if (!source && !(flag && unit)) return
+  const roots = policy.profiles.filter(p => p.roles.includes(role) &&
+    (unit ? !flag || p.unittestFlags?.includes(flag) : inline && !flag && p.inheritPython))
+    .flatMap(p => p.unittestRoots ?? [])
+  if (!roots.length || (source && !roots.includes(source))) return
   try {
-    if (realpathSync.native(cwd) !== cwd || projectRoot(cwd) !== main) return false
+    if (realpathSync.native(cwd) !== cwd || projectRoot(cwd) !== main) return
+    const root = source ? join(cwd,source) : cwd
+    if (realpathSync.native(root) !== root || !lstatSync(root).isDirectory()) return
     const records = execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
       {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).split("\0\0")
-    if (!records.some(r => r.startsWith(`worktree ${cwd}\0`) && !r.includes("\0prunable"))) return false
-    const file = join(cwd,m[1],m[2].replaceAll(".","/")+".py")
-    return realpathSync.native(file) === file && lstatSync(file).isFile()
-  } catch { return false }
+    if (!records.some(r => {
+      if (r.includes("\0prunable")) return false
+      const checkout = r.split("\0",1)[0].slice("worktree ".length)
+      return source ? checkout === cwd : roots.some(dir => join(checkout,dir) === cwd &&
+        realpathSync.native(checkout) === checkout)
+    })) return
+    for (const target of unit?.[1].split(" ") ?? []) {
+      const module = /^((?:[A-Za-z_]\w*\.)*?test_\w+)(?:\.[A-Za-z_]\w*){0,2}$/.exec(target)
+      if (!module) return
+      const file = join(root,module[1].replaceAll(".","/")+".py")
+      if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return
+    }
+    return inner
+  } catch { return }
 }
 
 export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolean) {

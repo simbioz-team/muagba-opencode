@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gitDirectory, loadPolicy, projectUnittest, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
+import { gitDirectory, loadPolicy, projectPython, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -91,12 +91,27 @@ try {
   mkdirSync(tests,{recursive:true})
   writeFileSync(join(tests,"test_graph.py"),"")
   symlinkSync(join(tests,"test_graph.py"),join(tests,"test_link.py"))
-  assert.ok(projectUnittest(unitPolicy,"implementer",unit,main,sibling))
-  assert.ok(!projectUnittest(unitPolicy,"reviewer",unit,main,sibling))
-  assert.ok(!projectUnittest(unitPolicy,"implementer",unit,root,sibling))
+  assert.ok(projectPython(unitPolicy,"implementer",unit,main,sibling))
+  assert.ok(!projectPython(unitPolicy,"reviewer",unit,main,sibling))
+  assert.ok(!projectPython(unitPolicy,"implementer",unit,root,sibling))
   for (const bad of [unit+"; id",unit+" -c data",unit.replace("test_graph","test_link"),
     unit.replace("services/api","../api"),unit.replace("-m unittest","-c"),unit.replace("test_graph","missing")])
-    assert.ok(!projectUnittest(unitPolicy,"implementer",bad,main,sibling),bad)
+    assert.ok(!projectPython(unitPolicy,"implementer",bad,main,sibling),bad)
+  const inline = "PYTHONPATH=services/api python3 -c 'print(1)'"
+  const flagged = unit.replace("python3","REAL_TESTS=1 python3")
+  const python = cmd => projectPython(unitPolicy,"implementer",cmd,main,sibling)
+  assert.ok(!python(inline) && !python(flagged))
+  Object.assign(unitPolicy.profiles[0],{inheritPython:true,unittestFlags:["REAL_TESTS=1"]})
+  assert.equal(python(inline),"python3 -c 'print(1)'")
+  assert.equal(python("PYTHONDONTWRITEBYTECODE=1 "+inline.replace("python3","python")),"python -c 'print(1)'")
+  assert.ok(python(flagged.replace(" -q",".Case.test_method pkg.tests.test_graph.Other -v")))
+  const local = flagged.replace("PYTHONPATH=services/api ","")
+  assert.ok(projectPython(unitPolicy,"implementer",local,main,join(sibling,"services/api")))
+  assert.ok(!python(local))
+  for (const bad of [inline+"; id",inline+" && id",inline+"\\n",inline.replace("python3","sh"),
+    inline.replace("python3","REAL_TESTS=1 python3"),flagged.replace("REAL_TESTS","OTHER_TESTS"),
+    inline.replace("services/api","/tmp"),unit+" --help",unit.replace(" -q"," test_missing")])
+    assert.ok(!python(bad),bad)
   for (const dir of [main,sibling]) {
     mkdirSync(join(dir,".opencode"))
     writeFileSync(join(dir,".opencode/check.sh"),"approved")

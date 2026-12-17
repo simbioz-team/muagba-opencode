@@ -57,18 +57,36 @@ export function shellRule(cmd:string, rules:Rule[]) {
   return rules.findLast(r => (r.action === "*" || r.action === "shell") && match(r.resource))
 }
 
-// For a literal unittest command, require the initial MUAGBA fallback to be
+export function environmentNames(command:string) {
+  const names = new Set<string>()
+  for (const word of command.replace(/^env +/,"").split(/ +/)) {
+    const name = /^([A-Za-z_]\w{0,63})=/.exec(word)?.[1]
+    if (!name || names.size >= 12) break
+    names.add(name)
+  }
+  return [...names]
+}
+
+function shellMatches(cmd:string, r:Rule) {
+  const pattern = (s:string) => s.replace(/[.+^${}()|[\]\\]/g,"\\$&").replaceAll("*",".*").replaceAll("?",".")
+  return new RegExp("^"+pattern(r.action)+"$").test("shell") &&
+    (new RegExp("^"+pattern(r.resource)+"$","s").test(cmd) || r.resource === cmd+" *")
+}
+
+export function inheritsShell(raw:string, inner:string, rules:Rule[]) {
+  if (!onlyShellFallback(raw,rules)) return false
+  const rule = rules.findLast(r => shellMatches(inner,r))
+  return rule?.action === "shell" && rule.effect === "allow"
+}
+
+// For a literal Python command, require the initial MUAGBA fallback to be
 // the last match. Consider OpenCode's single-character wildcards as well.
 export function onlyShellFallback(cmd:string, rules:Rule[]) {
   const first = rules[0]
   const offset = first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
   const fallback = rules[offset]
   if (fallback?.action !== "*" || fallback.resource !== "*" || fallback.effect !== "ask") return false
-  return !rules.slice(offset+1).some(r => {
-    if (r.action !== "shell" && r.action !== "*") return false
-    const pattern = r.resource.replace(/[.+^${}()|[\]\\]/g,"\\$&").replaceAll("*",".*").replaceAll("?",".")
-    return new RegExp("^"+pattern+"$").test(cmd) || r.resource === cmd+" *"
-  })
+  return !rules.slice(offset+1).some(r => shellMatches(cmd,r))
 }
 
 export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],

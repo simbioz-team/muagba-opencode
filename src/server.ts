@@ -6,8 +6,8 @@ import { join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
-import { baseShell, gitConfigured, gitDirectory, projectRoot, projectUnittest, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
-import { branchStage, evaluateBranchPolicy, onlyShellFallback, shellParts, shellRule, timeoutCommand } from "./policy"
+import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritsShell, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
 import { prepareLocation, provisionSibling } from "./location-policy"
@@ -333,12 +333,12 @@ export default Plugin.define({
       const localPolicy = join(agentDir(root), "hooks", "branch_policy.py")
       const path = permissions && !existsSync(localPolicy) ? join(agentDir(main),"hooks","branch_policy.py") : localPolicy
       const scoped = !!permissions && event.action === "shell" && publication && existsSync(path)
-      const unit = !night && initial === "ask" && permissions && call && raw.length === 1 &&
-        raw[0] === call.command && projectUnittest(permissions,role,call.command,main,call.cwd)
-      const rules = (scoped || wrapped || unit) && permissions && role
+      const python = !night && initial === "ask" && permissions && call && raw.length === 1 &&
+        raw[0] === call.command && projectPython(permissions,role,call.command,main,call.cwd)
+      const rules = (scoped || wrapped || python) && permissions && role
         ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
       // Only replace MUAGBA's own initial fallback, never a project override.
-      if (unit && onlyShellFallback(raw[0],rules)) event.effect = "allow"
+      if (python && inheritsShell(raw[0],python,rules)) event.effect = "allow"
       const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean)) && rules.length &&
         original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
         inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
@@ -1163,7 +1163,9 @@ export default Plugin.define({
               }
               klass = [...new Set(classes)].join("+").slice(0, 200) || undefined
             }
+            const envNames = action === "shell" ? [...new Set(resources.flatMap(environmentNames))] : []
             logEvent("wait", {
+              ...(envNames.length ? { env_names: envNames } : {}),
               session_id: sessionID,
               request_id: data.id,
               call_id: data.source?.id,

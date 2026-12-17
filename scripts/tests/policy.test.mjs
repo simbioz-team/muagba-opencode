@@ -7,12 +7,19 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { branchStage, evaluateBranchPolicy, onlyShellFallback, shellParts, timeoutCommand } from "../../src/policy.ts"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritsShell, onlyShellFallback, shellParts, timeoutCommand } from "../../src/policy.ts"
 
 const policyPath = fileURLToPath(new URL("../../template/.opencode/hooks/branch_policy.py", import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), "muagba-policy-"))
 const defaults = [{action:"*",resource:"*",effect:"allow"},{action:"*",resource:"*",effect:"ask"}]
 const unit = "PYTHONPATH=src python3 -m unittest test_example"
+const allowed = [...defaults,{action:"shell",resource:"python3 *",effect:"allow"}]
+const inner = unit.slice(unit.indexOf(" ")+1)
+assert.ok(inheritsShell(unit,inner,allowed))
+assert.ok(!inheritsShell(unit,inner,defaults))
+for (const resource of ["python? -m *","PYTHONPATH=*","python3 *"])
+  for (const effect of ["ask","deny"]) assert.ok(!inheritsShell(unit,inner,[...allowed,{action:"shell",resource,effect}]))
+assert.deepEqual(environmentNames("env PYTHONPATH=private REAL_TESTS=1 python3 -c 'KEY=value'"),["PYTHONPATH","REAL_TESTS"])
 assert.ok(onlyShellFallback(unit,defaults))
 assert.ok(!onlyShellFallback(unit,[]))
 for (const resource of ["*","PYTHONPATH=*","PYTHONPATH=sr? *",unit+" *"])
