@@ -1,5 +1,7 @@
-import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { execFileSync, spawn } from "node:child_process"
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs"
+import { dirname, join, relative, sep } from "node:path"
+import { agentDir } from "./config.ts"
 
 export type PolicyDecision = { decision: "allow" | "ask" | "deny"; reason: string }
 
@@ -52,9 +54,7 @@ export function timeoutCommand(cmd:string): string | undefined {
 }
 
 export function shellRule(cmd:string, rules:Rule[]) {
-  const match = (pattern:string) => new RegExp("^" + pattern.split("*")
-    .map(s => s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(".*") + "$","s").test(cmd)
-  return rules.findLast(r => (r.action === "*" || r.action === "shell") && match(r.resource))
+  return rules.findLast(r => shellMatches(cmd,r))
 }
 
 export function environmentNames(command:string) {
@@ -89,6 +89,38 @@ export function onlyShellFallback(cmd:string, rules:Rule[]) {
   return !rules.slice(offset+1).some(r => shellMatches(cmd,r))
 }
 
+export function simpleFeaturePush(command:string) {
+  return /^git push (?:-u |--set-upstream )?origin (?:feature|fix|docs|chore|hotfix)\/[\w.-]+$/.test(command)
+}
+
+// Changing workdir does not load another Location's permissions. Only trust
+// a nested checkout that actually inherits this Location and its Git config.
+export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
+  if (!cwd.startsWith(root+sep)) return false
+  const git = (dir:string, ...args:string[]) => execFileSync("git",["-C",dir,...args],{
+    encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"],
+  })
+  const present = (path:string) => !!lstatSync(path,{throwIfNoEntry:false})
+  try {
+    if (realpathSync.native(cwd) !== cwd) return false
+    const records = git(root,"worktree","list","--porcelain","-z").split("\0\0")
+    if (!records.some(r => r.startsWith(`worktree ${cwd}\0`) && !r.includes("\0prunable"))) return false
+    if (git(cwd,"rev-parse","--path-format=absolute","--git-common-dir").trimEnd() !== join(root,".git"))
+      return false
+    for (let dir = cwd; relative(root,dir); dir = dirname(dir)) {
+      for (const local of [dir,join(dir,".opencode")])
+        if (["opencode.json","opencode.jsonc"].some(file=>present(join(local,file)))) return false
+      if (["agents","agent"].some(name=>present(join(dir,".opencode",name)))) return false
+    }
+    const localPolicy = join(agentDir(cwd),"hooks","branch_policy.py")
+    if (present(localPolicy) && (realpathSync.native(localPolicy) !== localPolicy ||
+        !lstatSync(localPolicy).isFile() || !readFileSync(localPolicy).equals(readFileSync(policy)))) return false
+    if (git(root,"config","--null","--list") !== git(cwd,"config","--null","--list")) return false
+    const origin = git(root,"remote","get-url","--push","--all","origin")
+    return /^[^\r\n]+\n$/.test(origin) && git(cwd,"remote","get-url","--push","--all","origin") === origin
+  } catch { return false }
+}
+
 export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
                             diagnostic:boolean, coordinator:boolean): Effect {
   const rule = shellRule(cmd,rules)
@@ -101,7 +133,7 @@ export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
   if (remote && branch === "allow" && (rule?.effect === "allow" ||
       rule?.resource === remote+" *" && rule.action === "shell")) {
     if (remote === "git push")
-      return /^git push (?:-u |--set-upstream )?origin (?:feature|fix|docs|chore|hotfix)\/[\w.-]+$/.test(cmd) ? "allow" : "ask"
+      return simpleFeaturePush(cmd) ? "allow" : "ask"
     return "allow"
   }
   if (rule?.effect === "allow" && (/^git add (?:-- )?(?:\.|[\w][\w./-]*)$/.test(cmd) ||

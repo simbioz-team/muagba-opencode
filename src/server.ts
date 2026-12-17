@@ -7,7 +7,7 @@ import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
-import { branchStage, environmentNames, evaluateBranchPolicy, inheritsShell, shellParts, shellRule, timeoutCommand } from "./policy"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
 import { prepareLocation, provisionSibling } from "./location-policy"
@@ -340,7 +340,11 @@ export default Plugin.define({
       // Only replace MUAGBA's own initial fallback, never a project override.
       const verifiedPython = python && inheritsShell(raw[0],python,rules)
       if (verifiedPython) event.effect = "allow"
-      const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean)) && rules.length &&
+      const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
+        original.length === 1 && simpleFeaturePush(original[0]) &&
+        branchStage(original[0],"allow",rules,false,true) === "allow" &&
+        inheritedPushWorktree(root,call.cwd,path)
+      const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean) || worktreePush) && rules.length &&
         original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
         inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
           !needsApproval(permissions!,role,resources[i],directories[i]!.dir,

@@ -3,11 +3,11 @@
 // команды. Запуск: node scripts/tests/policy.test.mjs
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { branchStage, environmentNames, evaluateBranchPolicy, inheritsShell, onlyShellFallback, shellParts, timeoutCommand } from "../../src/policy.ts"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, onlyShellFallback, shellParts, simpleFeaturePush, timeoutCommand } from "../../src/policy.ts"
 
 const policyPath = fileURLToPath(new URL("../../template/.opencode/hooks/branch_policy.py", import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), "muagba-policy-"))
@@ -65,6 +65,53 @@ assert.equal(
   null,
   "без файла политика не действует",
 )
+
+const git = (cwd,...args) => execFileSync("git",["-C",cwd,...args],{stdio:"pipe"})
+const worktrees = join(dir,".opencode/worktrees")
+const checkout = join(worktrees,"feature")
+const remote = join(dir,"origin.git")
+const feature = "git push -u origin feature/example"
+git(dir,"init","--bare","-q",remote)
+git(dir,"remote","add","origin",remote)
+git(dir,"-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture","--allow-empty")
+mkdirSync(worktrees,{recursive:true})
+git(dir,"worktree","add","-qb","feature/example",checkout)
+assert.equal(inheritedPushWorktree(dir,checkout,policyPath),true)
+assert.equal((await evaluateBranchPolicy(policyPath,[feature],{
+  cwd:checkout,local:(command,decision)=>branchStage(command,decision,rules,false,true),
+}))?.decision,"allow")
+for (const command of ["git push origin main","git push origin develop","git push --force origin feature/example",
+  "git push origin feature/example:main","git push other feature/example",feature+" && git status"])
+  assert.equal(simpleFeaturePush(command),false,command)
+for (const effect of ["ask","deny"]) {
+  const override = {action:"shell",resource:"git push -u origin feature/exam?le",effect}
+  assert.equal(branchStage(feature,"allow",[...rules,override],false,true),effect)
+}
+assert.equal(branchStage(feature,"ask",rules,false,true),"ask")
+assert.equal(branchStage(feature,"allow",rules,false,false),"ask")
+git(checkout,"config","extensions.worktreeConfig","true")
+git(checkout,"config","--worktree","remote.origin.pushurl",join(dir,"different.git"))
+assert.equal(inheritedPushWorktree(dir,checkout,policyPath),false,"другой origin")
+git(checkout,"config","--worktree","--unset","remote.origin.pushurl")
+assert.equal(inheritedPushWorktree(dir,checkout,policyPath),true)
+const localHook = join(checkout,".opencode/hooks/branch_policy.py")
+mkdirSync(dirname(localHook),{recursive:true})
+copyFileSync(policyPath,localHook)
+assert.equal(inheritedPushWorktree(dir,checkout,policyPath),true,"совпадающая политика")
+writeFileSync(localHook,"# different policy")
+assert.equal(inheritedPushWorktree(dir,checkout,policyPath),false,"другая политика")
+copyFileSync(policyPath,localHook)
+const overrideConfig = join(worktrees,"opencode.jsonc")
+writeFileSync(overrideConfig,'{"permissions":[{"action":"shell","resource":"git push *","effect":"deny"}]}')
+assert.equal(inheritedPushWorktree(dir,checkout,policyPath),false,"локальный конфиг в цепочке каталогов")
+rmSync(overrideConfig)
+const alias = join(worktrees,"alias")
+symlinkSync(checkout,alias)
+assert.equal(inheritedPushWorktree(dir,alias,policyPath),false,"симлинк")
+const other = join(worktrees,"other")
+git(dir,"init","-q",other)
+assert.equal(inheritedPushWorktree(dir,other,policyPath),false,"посторонний репозиторий")
+assert.equal(inheritedPushWorktree(dir,worktrees,policyPath),false,"каталог внутри основного checkout")
 
 rmSync(dir, { recursive: true, force: true })
 console.log("policy: проектная политика веток разобрана")
