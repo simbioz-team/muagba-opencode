@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { prepareLocation, provisionSibling } from "../../src/location-policy.ts"
+import { matchingSiblingPolicy, prepareLocation, provisionSibling } from "../../src/location-policy.ts"
+import { inheritedPushWorktree, registeredPushWorktree } from "../../src/policy.ts"
 
 test("plain git sibling receives all role models and restrictions without global credentials",async t=>{
   const {root,dir}=fixture(t,false)
@@ -23,6 +24,48 @@ test("plain git sibling receives all role models and restrictions without global
   assert.equal(JSON.stringify(saved).includes("secret"),false)
   await provisionSibling(root,dir,async()=>assert.fail("existing config"))
   await provisionSibling(root,tmpdir(),async()=>assert.fail("foreign tree"))
+})
+
+test("sibling publication requires registered tree and exactly the provisioned rules",async t=>{
+  const {root,dir,put}=fixture(t,false)
+  const plugin="git+https://github.com/simbioz-team/muagba-opencode.git#v0.5.0-rc.15"
+  const push={action:"shell",resource:"git push *",effect:"ask"}
+  const readConfig=async (endpoint,location)=>{
+    assert.equal(endpoint,"config")
+    assert.equal(location,root,"do not start the target Location")
+    return [{path:join(root,"opencode.jsonc"),info:{plugins:[plugin],permissions:[push],
+      agents:{build:{model:"openai/test",permissions:[]}}}}]
+  }
+  const branchRules=".opencode/branch-rules.json"
+  put(join(root,branchRules),{version:1})
+  const remote=join(root,"origin.git")
+  execFileSync("git",["init","--bare","-q",remote])
+  execFileSync("git",["-C",root,"remote","add","origin",remote])
+  const hook=join(root,".opencode/hooks/branch_policy.py")
+  assert.equal(registeredPushWorktree(root,dir,hook),true)
+  assert.equal(inheritedPushWorktree(root,dir,hook),false)
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  await provisionSibling(root,dir,readConfig)
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),true)
+  const file=join(dir,"opencode.jsonc")
+  const initial=JSON.parse(readFileSync(file,"utf8"))
+  for (const local of [
+    {...initial,permissions:[{...push,effect:"deny"}]},
+    {...initial,agents:{build:{...initial.agents.build,permissions:[{...push,effect:"deny"}]}}},
+    {...initial,plugins:[plugin.replace("15","14")]},
+    {...initial,policies:[]},
+  ]) {
+    put(file,local)
+    assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  }
+  put(file,initial)
+  const overlay=join(dir,".opencode/opencode.jsonc")
+  put(overlay,{permissions:[push]})
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  rmSync(overlay)
+  put(join(dir,branchRules),{version:2})
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  assert.equal(await matchingSiblingPolicy(root,join(dir,"unrelated"),readConfig),false)
 })
 
 function fixture(t, nested = true) {

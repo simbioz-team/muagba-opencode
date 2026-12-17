@@ -93,10 +93,9 @@ export function simpleFeaturePush(command:string) {
   return /^git push (?:-u |--set-upstream )?origin (?:feature|fix|docs|chore|hotfix)\/[\w.-]+$/.test(command)
 }
 
-// Changing workdir does not load another Location's permissions. Only trust
-// a nested checkout that actually inherits this Location and its Git config.
-export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
-  if (!cwd.startsWith(root+sep)) return false
+// This only checks Git and the hook. The caller must also verify the Location rules.
+export function registeredPushWorktree(root:string, cwd:string, policy:string) {
+  if (root === cwd) return false
   const git = (dir:string, ...args:string[]) => execFileSync("git",["-C",dir,...args],{
     encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"],
   })
@@ -107,17 +106,25 @@ export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
     if (!records.some(r => r.startsWith(`worktree ${cwd}\0`) && !r.includes("\0prunable"))) return false
     if (git(cwd,"rev-parse","--path-format=absolute","--git-common-dir").trimEnd() !== join(root,".git"))
       return false
-    for (let dir = cwd; relative(root,dir); dir = dirname(dir)) {
-      for (const local of [dir,join(dir,".opencode")])
-        if (["opencode.json","opencode.jsonc"].some(file=>present(join(local,file)))) return false
-      if (["agents","agent"].some(name=>present(join(dir,".opencode",name)))) return false
-    }
     const localPolicy = join(agentDir(cwd),"hooks","branch_policy.py")
     if (present(localPolicy) && (realpathSync.native(localPolicy) !== localPolicy ||
         !lstatSync(localPolicy).isFile() || !readFileSync(localPolicy).equals(readFileSync(policy)))) return false
     if (git(root,"config","--null","--list") !== git(cwd,"config","--null","--list")) return false
     const origin = git(root,"remote","get-url","--push","--all","origin")
     return /^[^\r\n]+\n$/.test(origin) && git(cwd,"remote","get-url","--push","--all","origin") === origin
+  } catch { return false }
+}
+
+// Changing workdir does not load another Location's permissions.
+export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
+  if (!cwd.startsWith(root+sep)) return false
+  try {
+    for (let dir = cwd; relative(root,dir); dir = dirname(dir)) {
+      for (const local of [dir,join(dir,".opencode")])
+        if (["opencode.json","opencode.jsonc"].some(file=>lstatSync(join(local,file),{throwIfNoEntry:false}))) return false
+      if (["agents","agent"].some(name=>lstatSync(join(dir,".opencode",name),{throwIfNoEntry:false}))) return false
+    }
+    return registeredPushWorktree(root,cwd,policy)
   } catch { return false }
 }
 

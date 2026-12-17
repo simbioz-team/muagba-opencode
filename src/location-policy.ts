@@ -60,18 +60,7 @@ function routing(main: string) {
 
 const readOnly = /^(architect|researcher(-light)?|reviewer(-deep)?|acceptance)$/
 
-// Native session.move and plain git worktree add bypass the managed dispatcher.
-// Materialize before OpenCode opens the sibling, without starting a Location for it.
-export async function provisionSibling(main:string, directory:string, api = query) {
-  const dir = resolve(directory)
-  if (!relative(main,dir).startsWith("../") || !exists(dir) || realpathSync(dir) !== dir ||
-      !exists(join(dir,".git")) || !exists(join(main,".opencode/permissions.json"))) return
-  if (!git(main,"worktree","list","--porcelain","-z").split("\0").includes(`worktree ${dir}`) ||
-      git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git")) return
-  const local = join(dir,".opencode")
-  exists(local)
-  for (const base of [dir,local]) for (const file of ["opencode.json","opencode.jsonc"])
-    if (exists(join(base,file))) return
+async function siblingConfig(main:string, api:typeof query) {
   const docs = await api("config",main)
   const config = docs.find((d:any) => d.path === join(main,"opencode.jsonc") || d.path === join(main,"opencode.json"))?.info
   const target = config?.plugins?.find((p:unknown) => typeof p === "string" &&
@@ -85,6 +74,41 @@ export async function provisionSibling(main:string, directory:string, api = quer
     else if (ref && modelPattern.test(ref) || agent.permissions)
       agents[id] = {...(ref && modelPattern.test(ref) ? {model:ref} : {}), permissions:agent.permissions ?? []}
   }
+  return {plugins:[target],agents,permissions:config.permissions ?? []}
+}
+
+// Verify the same settings provisionSibling is allowed to copy. Read only the
+// root's live config; inspecting another Location must not start its plugins.
+export async function matchingSiblingPolicy(main:string, dir:string, api = query) {
+  if (dir === main || dirname(dir) !== dirname(main)) return false
+  const local = join(dir,".opencode")
+  try {
+    const expected = await siblingConfig(main,api)
+    exists(local)
+    if (exists(join(dir,"opencode.json")) ||
+        ["opencode.json","opencode.jsonc","agents","agent","permissions.json","policies.json"]
+          .some(name => exists(join(local,name)))) return false
+    const sourceRules = join(main,".opencode/branch-rules.json")
+    const targetRules = join(local,"branch-rules.json")
+    if (exists(sourceRules) !== exists(targetRules) ||
+        (exists(sourceRules) && !readFileSync(sourceRules).equals(readFileSync(targetRules)))) return false
+    return isDeepStrictEqual(read(join(dir,"opencode.jsonc")),expected)
+  } catch { return false }
+}
+
+// Native session.move and plain git worktree add bypass the managed dispatcher.
+// Materialize before OpenCode opens the sibling, without starting a Location for it.
+export async function provisionSibling(main:string, directory:string, api = query) {
+  const dir = resolve(directory)
+  if (!relative(main,dir).startsWith("../") || !exists(dir) || realpathSync(dir) !== dir ||
+      !exists(join(dir,".git")) || !exists(join(main,".opencode/permissions.json"))) return
+  if (!git(main,"worktree","list","--porcelain","-z").split("\0").includes(`worktree ${dir}`) ||
+      git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git")) return
+  const local = join(dir,".opencode")
+  exists(local)
+  for (const base of [dir,local]) for (const file of ["opencode.json","opencode.jsonc"])
+    if (exists(join(base,file))) return
+  const config = await siblingConfig(main,api)
   if (realpathSync(dir) !== dir || git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git"))
     throw new Error("Worktree changed during preparation")
   if (!exists(local)) mkdirSync(local)
@@ -95,7 +119,7 @@ export async function provisionSibling(main:string, directory:string, api = quer
   }
   const routes = routing(main)
   if (routes && !exists(join(local,"routing.json"))) create(join(local,"routing.json"),routes)
-  create(join(dir,"opencode.jsonc"),{plugins:[target],agents,permissions:config.permissions ?? []})
+  create(join(dir,"opencode.jsonc"),config)
 }
 
 /** Call before creating a worker, then call the returned guard after move, before prompt. */

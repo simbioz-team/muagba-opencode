@@ -2,15 +2,15 @@ import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
-import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
-import { prepareLocation, provisionSibling } from "./location-policy"
+import { matchingSiblingPolicy, prepareLocation, provisionSibling } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
 import {
@@ -343,7 +343,9 @@ export default Plugin.define({
       const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
         original.length === 1 && simpleFeaturePush(original[0]) &&
         branchStage(original[0],"allow",rules,false,true) === "allow" &&
-        inheritedPushWorktree(root,call.cwd,path)
+        (inheritedPushWorktree(root,call.cwd,path) ||
+          dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd,path) &&
+          await matchingSiblingPolicy(root,call.cwd))
       const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean) || worktreePush) && rules.length &&
         original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
         inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
