@@ -108,6 +108,14 @@ try {
   const local = flagged.replace("PYTHONPATH=services/api ","")
   assert.ok(projectPython(unitPolicy,"implementer",local,main,join(sibling,"services/api")))
   assert.ok(!python(local))
+  const reviewPolicy = {profiles:[{...unitPolicy.profiles[0],roles:["reviewer"]}]}
+  const review = cmd => projectPython(reviewPolicy,"reviewer",cmd,main,join(sibling,"services/api"))
+  assert.equal(review(local.replace("unittest ","unittest -v ").replace(" -q","")),
+    "python3 -m unittest -v pkg.tests.test_graph")
+  assert.ok(!review(local.replace("REAL_TESTS","OTHER_TESTS")))
+  assert.ok(!review(local.replace("test_graph","test_link")))
+  assert.ok(!review("REAL_TESTS=1 python3 -B - <<'PY'\nprint(1)\nPY"))
+  assert.ok(!projectPython(reviewPolicy,"reviewer",inline,main,sibling))
   for (const bad of [inline+"; id",inline+" && id",inline+"\\n",inline.replace("python3","sh"),
     inline.replace("python3","REAL_TESTS=1 python3"),flagged.replace("REAL_TESTS","OTHER_TESTS"),
     inline.replace("services/api","/tmp"),unit+" --help",unit.replace(" -q"," test_missing")])

@@ -629,11 +629,13 @@ export function shellRecheck(policy:Policy | undefined, night:boolean, initial:s
 
 // Return the unwrapped command for a second rules check, never for execution.
 export function projectPython(policy:Policy, role:string, command:string, main:string, cwd:string) {
-  if (!writers.has(role) || /[\r\n\0]/.test(command)) return
+  const review = role === "reviewer" || role === "reviewer-deep"
+  if ((!writers.has(role) && !review) || /[\r\n\0]/.test(command)) return
   const m = /^(?:PYTHONDONTWRITEBYTECODE=1 )?(?:PYTHONPATH=([\w/-]+) )?(?:([A-Z][A-Z0-9_]*_TESTS=1) )?(python3? .+)$/.exec(command)
   if (!m) return
   const [,source,flag,inner] = m
-  const unit = /^python3? -m unittest ([\w.]+(?: [\w.]+)*)(?: -[qv])?$/.exec(inner)
+  const unit = /^python3? -m unittest (?:-[qv] )?([\w.]+(?: [\w.]+)*)(?: -[qv])?$/.exec(inner)
+  if (review && !unit) return
   const inline = /^python3? -c '[^']+'$/.test(inner)
   if (!source && !(flag && unit)) return
   const roots = policy.profiles.filter(p => p.roles.includes(role) &&

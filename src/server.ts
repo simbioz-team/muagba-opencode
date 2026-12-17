@@ -338,7 +338,8 @@ export default Plugin.define({
       const rules = (scoped || wrapped || python) && permissions && role
         ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
       // Only replace MUAGBA's own initial fallback, never a project override.
-      if (python && inheritsShell(raw[0],python,rules)) event.effect = "allow"
+      const verifiedPython = python && inheritsShell(raw[0],python,rules)
+      if (verifiedPython) event.effect = "allow"
       const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean)) && rules.length &&
         original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
         inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
@@ -361,7 +362,8 @@ export default Plugin.define({
         if (readers.has(role) && event.action === "edit") event.effect = "deny"
         if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
             !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
-        if (event.action === "shell" && event.effect === "allow" &&
+        // A validated, single daytime test invocation already passed both rule checks.
+        if (!verifiedPython && event.action === "shell" && event.effect === "allow" &&
             (!resources.length || resources.some((cmd,i) =>
               !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
                 needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
