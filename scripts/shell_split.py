@@ -119,6 +119,14 @@ def segments(command: str) -> list[list[str]]:
     for seg in out:
         while seg and seg[0] in LEADING:
             seg = seg[1:]
+        # A duration limits execution, not the effects of the wrapped command.
+        while seg and seg[0].rsplit("/", 1)[-1] == "timeout":
+            i = 1
+            while i < len(seg) and seg[i].startswith("-"):
+                i += 2 if seg[i] in ("-k", "--kill-after", "-s", "--signal") else 1
+            if i + 1 >= len(seg):
+                break
+            seg = seg[i + 1:]
         if not seg or seg[0] in CLOSING:
             continue
         # `for x in a b` и `case x in` — заголовки, не команды.

@@ -18,6 +18,25 @@ assert.equal(route(policy,catalog,work).model.variant,"low")
 assert.equal(route(policy,catalog,{...work,risk:["transactions"]}).agent,"implementer-deep")
 assert.throws(() => route(policy,catalog,{...work,minContext:9000}), /No eligible/)
 assert.throws(() => route(policy,[],work), /No eligible/)
+
+const presets = {version:2,active:"openai",presets:{
+  openai:{profiles:{standard:{normal:["openai/cheap#low"]}}},
+  opencode:{profiles:{standard:{normal:["opencode-go/cheap#low","openai/cheap#high"]}}},
+}}
+const mixedCatalog = [
+  {...catalog[0],providerID:"openai"},
+  {...catalog[0],providerID:"opencode-go"},
+  {...catalog[1],providerID:"openai"},
+]
+assert.equal(route(presets,mixedCatalog,work).preset,"openai")
+assert.equal(route(presets,mixedCatalog,work).model.variant,"low")
+assert.equal(route(presets,mixedCatalog,work,false,"opencode").preset,"opencode")
+assert.equal(route(presets,mixedCatalog,work,false,"opencode").model.providerID,"opencode-go")
+assert.equal(route({...presets,presets:{...presets.presets,opencode:{profiles:{
+  standard:{normal:["opencode-go/missing#low","openai/cheap#high"]},
+}}}},mixedCatalog,work,false,"opencode").model.providerID,"openai")
+assert.throws(() => route(presets,mixedCatalog,work,false,"missing"), /Unknown routing preset/)
+assert.throws(() => route({...presets,active:"missing"},mixedCatalog,work), /Unknown routing preset/)
 const dir = mkdtempSync(join(tmpdir(),"muagba-orchestration-"))
 try {
   let e = orchestration(dir)
@@ -151,4 +170,99 @@ try {
   const fullOutput = readFileSync(blocked.gateFailure.logPath,"utf8")
   assert.ok(fullOutput.startsWith(checkOutput))
   assert.ok(fullOutput.endsWith("failure on stderr\n"))
+
+  const switchRoot = join(dir,"switch")
+  mkdirSync(join(switchRoot,".opencode"),{recursive:true})
+  const named = {version:2,active:"openai",presets:{
+    openai:{profiles:{
+      fast:{minimal:["p/cheap#low"]},standard:{low:["p/cheap#low"],normal:["p/cheap#low"]},
+      advanced:{normal:["p/cheap#low"],high:["p/deep#high"]},expert:{high:["p/deep#high"]},
+    },limits:{workers:2}},
+    opencode:{profiles:{
+      fast:{minimal:["p/cheap#high"]},standard:{low:["p/cheap#high"],normal:["p/cheap#high"]},
+      advanced:{normal:["p/cheap#high"],high:["p/deep#high"]},expert:{high:["p/deep#high"]},
+    }},
+  }}
+  writeFileSync(join(switchRoot,".opencode/routing.json"),JSON.stringify(named))
+  const switching = managed({location:{project:{id:"project"}}},switchRoot,async()=>catalog)
+  const routingTools = {}
+  switching.register({add:t=>{routingTools[t.name]=t}})
+  const rlist = async (tool,body={}) =>
+    JSON.parse((await routingTools[tool].execute(body,{sessionID:"boss"})).content)
+  assert.equal((await rlist("muagba_routing",{action:"list"})).active,"openai")
+  assert.equal((await rlist("muagba_routing",{action:"show",name:"opencode"})).name,"opencode")
+  assert.equal((await rlist("muagba_route",{kind:"implementation",risk:[]})).model.variant,"low")
+  await assert.rejects(rlist("muagba_routing",{action:"use",name:"missing"}),/Unknown routing preset/)
+  const used = await rlist("muagba_routing",{action:"use",name:"opencode"})
+  assert.deepEqual({active:used.active,previous:used.previous},{active:"opencode",previous:"openai"})
+  assert.equal(JSON.parse(readFileSync(join(switchRoot,".opencode/routing.json"),"utf8")).active,"opencode")
+  assert.equal((await rlist("muagba_route",{kind:"implementation",risk:[]})).model.variant,"high")
+  assert.equal((await rlist("muagba_route",{kind:"implementation",risk:[],preset:"openai"})).model.variant,"low")
+  const broken = managed({location:{project:{id:"project"}}},switchRoot,async()=>catalog.filter(m=>m.id==="deep"))
+  const brokenTools = {}; broken.register({add:t=>{brokenTools[t.name]=t}})
+  await assert.rejects(brokenTools.muagba_routing.execute({action:"use",name:"openai"},{sessionID:"boss"}),/No eligible/)
+  assert.equal(JSON.parse(readFileSync(join(switchRoot,".opencode/routing.json"),"utf8")).active,"opencode")
+
+  const mixedCatalog = [...catalog,{providerID:"q",id:"other",capabilities:{tools:true},
+    variants:[{id:"low"},{id:"high"}],limit:{context:8000}}]
+  const mixedTools = managed({location:{project:{id:"project"}}},switchRoot,async()=>mixedCatalog)
+  const admin = {}; mixedTools.register({add:t=>{admin[t.name]=t}})
+  const arun = async (body={}) => JSON.parse((await admin.muagba_routing.execute(body,{sessionID:"boss"})).content)
+  const mixedProfiles = {
+    fast:{minimal:["p/cheap#low"]},
+    standard:{low:["p/cheap#low"],normal:["p/cheap#high","q/other#high"]},
+    advanced:{normal:["p/cheap#high"],high:["p/deep#high"]},
+    expert:{high:["q/other#high"]},
+  }
+  const added = await arun({action:"add",name:"mixed",profiles:mixedProfiles})
+  assert.equal(added.active,"opencode")
+  assert.equal(added.preset.profiles.expert.high[0],"q/other#high")
+  assert.deepEqual((await arun({action:"show",name:"mixed"})).providers,["p","q"])
+  assert.equal((await arun({action:"list"})).presets.some(p=>p.name==="mixed" && p.active===false),true)
+  await assert.rejects(arun({action:"add",name:"mixed",profiles:mixedProfiles}),/already exists/)
+  await assert.rejects(arun({action:"add",name:"bad",profiles:{fast:{minimal:["p/cheap#missing"]}}}),/Invalid routing preset/)
+  const edited = await arun({action:"edit",name:"mixed",description:"смешанный",
+    profiles:{fast:{minimal:["q/other#low"]}},limits:{workers:4}})
+  assert.equal(edited.preset.description,"смешанный")
+  assert.deepEqual(edited.preset.profiles.fast.minimal,["q/other#low"])
+  assert.deepEqual(edited.preset.profiles.standard.normal,["p/cheap#high","q/other#high"])
+  assert.equal(edited.preset.limits.workers,4)
+  await assert.rejects(arun({action:"delete",name:"mixed"}),/confirm: true/)
+  await assert.rejects(arun({action:"delete",name:"opencode",confirm:true}),/active preset/)
+  assert.equal((await arun({action:"delete",name:"mixed",confirm:true})).deleted,"mixed")
+  assert.equal((await arun({action:"list"})).presets.some(p=>p.name==="mixed"),false)
+
+  const answers = [{name:"wizard"}]
+  for (let i=0;i<6;i++) answers.push({provider:"p"},{model:"cheap"},{variant:"low"})
+  let sequence = 0, formNumber = 0
+  const pending = new Map()
+  const formCtx = {location:{project:{id:"project"}},session:{form:{
+    create: async ({fields,title}) => {
+      const id = `form-${++formNumber}`
+      pending.set(id,{fields,title,answer:answers[sequence++]})
+      return {id}
+    },
+    get: async ({formID}) => ({state:{status:"answered",answer:pending.get(formID).answer}}),
+    cancel: async () => {},
+  }}}
+  const wizards = managed(formCtx,switchRoot,async()=>catalog)
+  const wizardTools = {}; wizards.register({add:t=>{wizardTools[t.name]=t}})
+  const wrun = async (body={}) => JSON.parse((await wizardTools.muagba_routing.execute(body,{sessionID:"sess"})).content)
+  const created = await wrun({action:"add",interactive:true})
+  assert.equal(created.preset.name,"wizard")
+  assert.deepEqual(created.preset.profiles.fast.minimal,["p/cheap#low"])
+  assert.equal(sequence,19)
+  // Interactive edit replaces the primary model and saves through the menu.
+  sequence = 0
+  const editAnswers = [
+    {target:"slot:fast.minimal"},{action:"replace"},
+    {provider:"p"},{model:"deep"},{variant:"high"},{target:"save"},
+  ]
+  answers.length = 0; answers.push(...editAnswers)
+  const editedWizard = await wrun({action:"edit",interactive:true,name:"wizard"})
+  assert.deepEqual(editedWizard.preset.profiles.fast.minimal,["p/deep#high"])
+  assert.equal(sequence,6)
+  sequence = 0; answers.length = 0; answers.push({confirm:"delete"})
+  const deletedWizard = await wrun({action:"delete",interactive:true,name:"wizard"})
+  assert.equal(deletedWizard.deleted,"wizard")
 } finally { rmSync(dir,{recursive:true,force:true}) }

@@ -315,6 +315,11 @@ def main() -> int:
         i = args.index("--cwd")
         root = Path(args[i + 1]).resolve()
         del args[i:i + 2]
+    if "--night" in args:
+        args.remove("--night")
+        # Use the same matcher as permission.evaluate, not a second approximation.
+        return subprocess.run(["node", str(Path(__file__).with_name("night-preflight.mjs")),
+                               str(root), *args]).returncode
     src = Path(args[0]) if args else root / ".opencode" / "autonomy-commands.txt"
     cmds: list[str] = []
     if not src.is_file():

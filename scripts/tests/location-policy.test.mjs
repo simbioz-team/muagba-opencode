@@ -1,0 +1,173 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { matchingSiblingPolicy, prepareLocation, provisionSibling } from "../../src/location-policy.ts"
+import { inheritedPushWorktree, registeredPushWorktree } from "../../src/policy.ts"
+
+test("plain git sibling receives all role models and restrictions without global credentials",async t=>{
+  const {root,dir}=fixture(t,false)
+  const plugin="git+https://github.com/simbioz-team/muagba-opencode.git#v0.5.0-rc.8"
+  const deny={action:"edit",resource:"*.env",effect:"deny"}
+  const api=async()=>[{path:join(root,"opencode.jsonc"),info:{
+    plugins:[plugin],mcp:{token:"secret"},permissions:[deny],
+    agents:{"implementer-deep":{model:{providerID:"openai",model:"gpt-6.3-astra",variant:"high"}},
+      reviewer:{model:"test/model",permissions:[deny]}}}}]
+  await provisionSibling(root,dir,api)
+  const file=join(dir,"opencode.jsonc")
+  const saved=JSON.parse(readFileSync(file,"utf8"))
+  assert.equal(saved.agents["implementer-deep"].model,"openai/gpt-6.3-astra#high")
+  assert.deepEqual(saved.permissions,[deny])
+  assert.deepEqual(saved.agents.reviewer.permissions,[deny])
+  assert.equal(JSON.stringify(saved).includes("secret"),false)
+  await provisionSibling(root,dir,async()=>assert.fail("existing config"))
+  await provisionSibling(root,tmpdir(),async()=>assert.fail("foreign tree"))
+})
+
+test("sibling publication requires registered tree and exactly the provisioned rules",async t=>{
+  const {root,dir,put}=fixture(t,false)
+  const plugin="git+https://github.com/simbioz-team/muagba-opencode.git#v0.5.0-rc.15"
+  const push={action:"shell",resource:"git push *",effect:"ask"}
+  const readConfig=async (endpoint,location)=>{
+    assert.equal(endpoint,"config")
+    assert.equal(location,root,"do not start the target Location")
+    return [{path:join(root,"opencode.jsonc"),info:{plugins:[plugin],permissions:[push],
+      agents:{build:{model:"openai/test",permissions:[]}}}}]
+  }
+  const branchRules=".opencode/branch-rules.json"
+  put(join(root,branchRules),{version:1})
+  const remote=join(root,"origin.git")
+  execFileSync("git",["init","--bare","-q",remote])
+  execFileSync("git",["-C",root,"remote","add","origin",remote])
+  const hook=join(root,".opencode/hooks/branch_policy.py")
+  assert.equal(registeredPushWorktree(root,dir,hook),true)
+  assert.equal(inheritedPushWorktree(root,dir,hook),false)
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  await provisionSibling(root,dir,readConfig)
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),true)
+  const file=join(dir,"opencode.jsonc")
+  const initial=JSON.parse(readFileSync(file,"utf8"))
+  for (const local of [
+    {...initial,permissions:[{...push,effect:"deny"}]},
+    {...initial,agents:{build:{...initial.agents.build,permissions:[{...push,effect:"deny"}]}}},
+    {...initial,plugins:[plugin.replace("15","14")]},
+    {...initial,policies:[]},
+  ]) {
+    put(file,local)
+    assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  }
+  put(file,initial)
+  const overlay=join(dir,".opencode/opencode.jsonc")
+  put(overlay,{permissions:[push]})
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  rmSync(overlay)
+  put(join(dir,branchRules),{version:2})
+  assert.equal(await matchingSiblingPolicy(root,dir,readConfig),false)
+  assert.equal(await matchingSiblingPolicy(root,join(dir,"unrelated"),readConfig),false)
+})
+
+function fixture(t, nested = true) {
+  const tmp = mkdtempSync(join(tmpdir(), "location-"))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const root = join(tmp, "main")
+  const dir = nested ? join(root, ".opencode/worktrees/task") : join(tmp, "task")
+  mkdirSync(join(root, ".opencode"), { recursive: true })
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=test", "-c", "user.email=t@example.org", ...args])
+  git("init", "-q")
+  git("commit", "-qm", "base", "--allow-empty")
+  git("worktree", "add", "-q", "--detach", dir)
+  const put = (path, data) => writeFileSync(path, JSON.stringify(data))
+  const policy = join(root, ".opencode/permissions.json")
+  put(policy, { version: 1 })
+  put(join(root, ".opencode/routing.json"), { version: 1, profiles: { fast: { minimal: ["test/model"] } }, token: "secret" })
+  const role = { id: "reviewer", mode: "subagent", model: {providerID:"test", id:"model"},
+    permissions: [{action:"edit", resource:"*", effect:"deny"}] }
+  const child = {id:"child", projectID:"p", agent:"reviewer", model:role.model, parentID:"boss", location:{directory:dir}}
+  const ctx = { location:{project:{id:"p"}}, session:{get:async()=>child} }
+  const target = structuredClone(role)
+  const source = {type:"package", target:"git+https://github.com/simbioz-team/muagba-opencode.git#main", version:"sha"}
+  const api = async (endpoint, directory) => {
+    assert.ok([root, dir].includes(directory))
+    if (endpoint === "config") return [{type:"document", info:{plugins:[source.target], mcp:{token:"secret"}}}]
+    if (endpoint === "location") return {directory, project:{id:"p", canonical:root}}
+    if (endpoint === "plugin") return {location:{directory}, data:[{id:"muagba.base", source, state:{status:"active"}}]}
+    assert.equal(endpoint, "agent")
+    return {location:{directory}, data:[directory === root ? role : target]}
+  }
+  const prepare = () => prepareLocation(ctx, root, dir, "reviewer", api)
+  return {root, dir, policy, put, child, target, prepare, api, ctx}
+}
+
+test("nested tree keeps every named routing preset without extra fields", async t => {
+  const {root, dir, prepare, child, put} = fixture(t)
+  put(join(root, ".opencode/routing.json"), {
+    version:2, active:"openai", token:"secret",
+    presets:{
+      openai:{description:"main", profiles:{fast:{minimal:["p/model"]}},
+        limits:{workers:2}, providers:["ignored"], headers:"secret"},
+      opencode:{profiles:{standard:{normal:["q/model#high"]}}},
+    },
+  })
+  const verify = await prepare()
+  const saved = JSON.parse(readFileSync(join(dir, ".opencode/routing.json")))
+  assert.deepEqual(saved, {
+    version:2, active:"openai",
+    presets:{
+      openai:{description:"main", profiles:{fast:{minimal:["p/model"]}}, limits:{workers:2}},
+      opencode:{profiles:{standard:{normal:["q/model#high"]}}},
+    },
+  })
+  assert.equal(JSON.stringify(saved).includes("secret"),false)
+  await verify(child, "boss")
+})
+
+test("nested tree inherits plugin, routing only; missing role before and lost deny after move block", async t => {
+  const {dir, prepare, child, target} = fixture(t)
+  const verify = await prepare()
+  target.permissions.push({...target.permissions[0]})
+  assert.equal(existsSync(join(dir, "opencode.jsonc")), false)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, ".opencode/routing.json"))), {version:1, profiles:{fast:{minimal:["test/model"]}}})
+  await verify(child, "boss")
+  target.permissions.push({action:"edit", resource:"*", effect:"allow"})
+  await assert.rejects(verify(child, "boss"), /reviewer/)
+  target.id = "build"
+  await assert.rejects(prepare(), /reviewer/)
+})
+
+test("sibling gets minimal plugin and model, never MCP or credentials; checks moved session", async t => {
+  const {dir, prepare, child} = fixture(t, false)
+  const verify = await prepare()
+  const config = JSON.parse(readFileSync(join(dir, "opencode.jsonc")))
+  assert.deepEqual(config, {plugins:["git+https://github.com/simbioz-team/muagba-opencode.git#main"], agents:{reviewer:{model:"test/model"}}})
+  await prepare()
+  const original = structuredClone(child)
+  child.model = {providerID:"other", id:"model"}
+  await assert.rejects(verify(original, "boss"), /session/)
+})
+
+test("foreign directory, symlink and conflicting routing refuse without overwrite", async t => {
+  const {root, dir, ctx, api, put, prepare} = fixture(t)
+  await assert.rejects(prepareLocation(ctx, root, tmpdir(), "reviewer", api), /worktree/)
+  symlinkSync(join(root, ".opencode"), join(dir, ".opencode"))
+  await assert.rejects(prepare(), /symlink/)
+  rmSync(join(dir, ".opencode"))
+  mkdirSync(join(dir, ".opencode"))
+  const path = join(dir, ".opencode/routing.json")
+  put(path, {version:2})
+  await assert.rejects(prepare(), /routing/)
+  assert.equal(readFileSync(path,"utf8"), '{"version":2}')
+})
+
+test("only main checkout version 1 enables verification", async t => {
+  const {root, dir, ctx, policy, put} = fixture(t)
+  mkdirSync(join(dir, ".opencode"))
+  put(join(dir, ".opencode/permissions.json"), {version:1})
+  rmSync(policy)
+  for (const version of [undefined, 2, "1"]) {
+    if (version) put(policy, {version})
+    const verify = await prepareLocation(ctx, dir, root, "reviewer", async()=>assert.fail())
+    await verify({}, "boss")
+  }
+})

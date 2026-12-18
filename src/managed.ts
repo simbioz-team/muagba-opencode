@@ -3,8 +3,10 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
 import { planDispatch } from "./branches.ts"
+import { prepareLocation } from "./location-policy.ts"
 import { orchestration } from "./orchestration.ts"
-import { kinds, modelName, route, type Policy } from "./routing.ts"
+import { runRoutingAction } from "./routing-admin.ts"
+import { kinds, modelName, normalizeRoutingPolicy, route, type Policy } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 
 const text = { type: "string", minLength: 1 }
@@ -24,12 +26,16 @@ const json = (value: unknown) => ({content: JSON.stringify(value)})
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C",dir,...args], { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
 
-export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
+export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
   const path = join(dir, "routing.json")
   if (!existsSync(path)) return
   const engine = orchestration(dir)
-  const policy = (): Policy => JSON.parse(readFileSync(path, "utf8"))
+  const policy = (): Policy => {
+    const data = normalizeRoutingPolicy(JSON.parse(readFileSync(path, "utf8")))
+    if (!data) throw new Error("Missing routing policy")
+    return data
+  }
   const projectID = ctx.location.project?.id
   const getSession = async (sessionID: string) => {
     const info = await ctx.session.get({ sessionID })
@@ -65,15 +71,17 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
       else git(directory, "switch", "--detach", base)
       if (git(directory, "rev-parse", "HEAD") !== base || git(directory, "branch", "--show-current") !== (branch ?? ""))
         throw new Error("Wrong dispatch branch or base")
+      const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model))
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
         title: `muagba: ${input.task}/${input.step} #${attempt.number}`,
-        permissions: [...(parent.permissions ?? []), ...["subagent","muagba_run","muagba_dispatch"].map(action =>
+        permissions: [...(parent.permissions ?? []).filter((rule: any) => !rolePolicy || rule.effect !== "allow"), ...["subagent","muagba_run","muagba_dispatch"].map(action =>
           ({action, resource: "*", effect: "deny"}))],
       })
       const sessionID = child.id
       patch({sessionID})
       await ctx.session.move({sessionID, directory})
+      await verify(child, coordinator)
       const actual = await getSession(sessionID)
       if (actual.parentID !== coordinator || actual.agent !== choice.agent ||
           actual.location.directory !== directory || modelName(actual.model) !== modelName(choice.model))
@@ -129,9 +137,21 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>) {
     complete,
     register(editor: any) {
       editor.add({
-        name: "muagba_route", description: "Preview the managed role, model, variant and reasons without dispatch.",
-        input: schema(work, ["kind","risk"]),
-        execute: async (input: any) => json(route(policy(), await models(), input)),
+        name: "muagba_route", description: "Preview the managed role, model, variant, preset and reasons without dispatch.",
+        input: schema({...work, preset: text}, ["kind","risk"]),
+        execute: async ({preset, ...input}: any) => json(route(policy(), await models(), input, false, preset)),
+      })
+      editor.add({
+        name: "muagba_routing",
+        description: "Manage named routing presets: list, show, use, add, edit, delete. Interactive mode asks through OpenCode forms; switching validates every work kind against the live catalog before atomic update of .opencode/routing.json.",
+        input: schema({
+          action:{type:"string",enum:["list","show","use","add","edit","delete"]},
+          name:text, description:{type:"string"}, profiles:{type:"object"}, limits:{type:"object"},
+          interactive:{type:"boolean"}, confirm:{type:"boolean"},
+        }, ["action"]),
+        execute: async (input: any, context: any) => json(await runRoutingAction(root, await models(), input, {
+          ctx, sessionID:context?.sessionID, signal:context?.signal,
+        })),
       })
       editor.add({
         name: "muagba_run",
