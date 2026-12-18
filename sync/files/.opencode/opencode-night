@@ -6,38 +6,68 @@
 #
 # Отдельный сервер (`--standalone`) важен: env ночи принадлежит этому
 # процессу, а не общему фоновому серверу. Закрыл процесс — ночь кончилась.
-set -uo pipefail
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-APPROVED=""
+set -euo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+APPROVED="$ROOT/.opencode/night/approved.json"
+EXPLICIT=0
 SESSION=""
 ARGS=()
+
+fail() { printf 'opencode-night: %s\n' "$1" >&2; exit 2; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --approved)
-      APPROVED="${2:-}"
-      shift 2 || shift
+      [[ $EXPLICIT == 0 && -n ${2:-} ]] || fail "нужен один путь --approved"
+      EXPLICIT=1
+      APPROVED=$2
+      [[ $APPROVED == /* ]] || APPROVED="$PWD/$APPROVED"
+      shift 2
       ;;
     --yes|--bg)
       shift
       ;;
-    --session)
-      SESSION="${2:-}"
-      [ -n "$SESSION" ] && ARGS+=(--session "$SESSION")
-      shift 2 || shift
-      ;;
-    --resume)
-      # Claude-флаг; в OpenCode та же сессия — через --session.
-      SESSION="${2:-}"
-      [ -n "$SESSION" ] && ARGS+=(--session "$SESSION")
-      shift 2 || shift
+    --session|--resume)
+      [[ -z $SESSION && ${2:-} =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || fail "нужен один ID сессии"
+      SESSION=$2
+      ARGS+=(--session "$SESSION")
+      shift 2
       ;;
     *)
-      ARGS+=("$1")
-      shift
+      fail "неизвестный параметр; допустимы --approved и --session"
       ;;
   esac
 done
+
+cd "$ROOT"
+[[ -f $APPROVED ]] || fail "нет файла согласований; проведите night-prep"
+MUAGBA_NIGHT_START=$(date -Iseconds)
+MUAGBA_NIGHT_SHA256=$(python3 - "$APPROVED" "${MUAGBA_NIGHT_START:0:10}" <<'PY'
+import hashlib, json, pathlib, sys
+
+try:
+    raw = pathlib.Path(sys.argv[1]).read_bytes()
+    data = json.loads(raw.decode("utf8"))
+    if not isinstance(data, dict) or data.get("date") != sys.argv[2]:
+        sys.exit("opencode-night: согласования не на сегодня; проведите night-prep")
+    if not data.get("tasks") or "allow_commands" not in data:
+        sys.exit("opencode-night: нужны задачи и список согласований; проведите night-prep")
+    for key in ("tasks", "allow_commands", "allow_rules", "dangerous", "deferred", "instead"):
+        items = data.get(key, [])
+        if not isinstance(items, list):
+            raise ValueError
+        for item in items:
+            if key == "allow_commands" and isinstance(item, dict):
+                if set(item) != {"action", "role", "resource"} or not all(
+                        isinstance(v, str) and v.strip() for v in item.values()):
+                    raise ValueError
+            elif not isinstance(item, str) or not item.strip():
+                raise ValueError
+    print(hashlib.sha256(raw).hexdigest())
+except (OSError, ValueError):
+    sys.exit("opencode-night: не читается файл согласований или неверный формат")
+PY
+)
 
 # Новая ночь отменяет утреннюю пометку «ночь снята» для этой сессии.
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -46,10 +76,9 @@ if [ -n "$SESSION" ]; then
 fi
 
 export MUAGBA_MODE=night
-export MUAGBA_NIGHT_START="$(date -Iseconds)"
-if [ -n "$APPROVED" ]; then
-  export MUAGBA_NIGHT_APPROVED="$APPROVED"
-fi
+export MUAGBA_NIGHT_START MUAGBA_NIGHT_SHA256
+export MUAGBA_NIGHT_APPROVED="$APPROVED"
 
-cd "$ROOT"
-exec opencode --standalone "${ARGS[@]}"
+# --auto снял бы все вопросы, включая неутверждённые операции.
+exec opencode --standalone run "${ARGS[@]}" \
+  "Ночной режим. Прочитай согласования из $APPROVED и выполни только задачи из tasks по порядку. Неутверждённое отложи в .opencode/logs/morning.md без секретов, продолжай независимые задачи."
