@@ -545,7 +545,7 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
     allow("shell","git worktree add *")
     allow("shell","git add *")
     for (const action of ["question","subagent","muagba_dispatch","muagba_run","muagba_cost",
-      "muagba_route","muagba_roles","muagba_check_role","muagba_models"]) allow(action,"*")
+      "muagba_route","muagba_routing","muagba_roles","muagba_check_role","muagba_models"]) allow(action,"*")
   }
   for (const cmd of inspection) {
     allow("shell",cmd.replace(/ \*$/, ""))

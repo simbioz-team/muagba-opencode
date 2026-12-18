@@ -12,12 +12,124 @@ export type CatalogModel = ModelRef & {
   capabilities?: { tools?: boolean }; limit?: { context?: number }
   variants?: { id: string }[]
 }
-type Effort = "minimal" | "low" | "normal" | "high" | "maximum"
-type Profile = "fast" | "standard" | "advanced" | "expert"
+const profileNames = ["fast", "standard", "advanced", "expert"] as const
+const effortNames = ["minimal", "low", "normal", "high", "maximum"] as const
+const limitNames = ["workers", "writers", "experts", "attempts"] as const
+export type Profile = typeof profileNames[number]
+export type Effort = typeof effortNames[number]
+type Profiles = Partial<Record<Profile, Partial<Record<Effort, string[]>>>>
+export type Limits = { workers?: number; writers?: number; experts?: number; attempts?: number }
+export type Preset = {
+  description?: string
+  providers?: string[]
+  profiles: Profiles
+  limits?: Limits
+}
 export type Policy = {
   version: 1
-  profiles: Partial<Record<Profile, Partial<Record<Effort, string[]>>>>
-  limits?: { workers?: number; writers?: number; experts?: number; attempts?: number }
+  profiles: Profiles
+  limits?: Limits
+} | {
+  version: 2
+  active: string
+  presets: Record<string, Preset>
+}
+const modelPattern = /^[\w.-]+\/[\w./:-]+(?:#[\w.-]+)?$/
+const presetNamePattern = /^[\w.-]+$/
+
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+function profiles(value: unknown): Profiles {
+  if (!object(value)) throw new Error("Invalid routing policy: profiles")
+  const result: Profiles = {}
+  for (const profile of profileNames) {
+    if (value[profile] === undefined) continue
+    if (!object(value[profile]))
+      throw new Error(`Invalid routing policy: ${profile}`)
+    const efforts: Partial<Record<Effort, string[]>> = {}
+    for (const effort of effortNames) {
+      const refs = value[profile][effort]
+      if (refs === undefined) continue
+      if (!Array.isArray(refs) || refs.some(ref => typeof ref !== "string" || !modelPattern.test(ref)))
+        throw new Error("Invalid routing model")
+      efforts[effort] = refs
+    }
+    result[profile] = efforts
+  }
+  return result
+}
+
+function limits(value: unknown): Limits | undefined {
+  if (value === undefined) return
+  if (!object(value)) throw new Error("Invalid routing limits")
+  const result: Limits = {}
+  for (const name of limitNames) {
+    const number = value[name]
+    if (number === undefined) continue
+    if (!Number.isSafeInteger(number) || number < 1)
+      throw new Error(`Invalid routing limit: ${name}`)
+    result[name] = number as number
+  }
+  return result
+}
+
+// Sanitize a routing policy for transport to a worker Location. Only known
+// fields and model references survive; project secrets never leave the main checkout.
+export function normalizeRoutingPolicy(data: unknown): Policy | undefined {
+  if (data === undefined) return
+  if (!object(data)) throw new Error("Invalid routing policy")
+  if (data.version === 1) {
+    return {
+      version: 1,
+      profiles: profiles(data.profiles),
+      ...(data.limits !== undefined ? {limits: limits(data.limits)} : {}),
+    }
+  }
+  if (data.version !== 2 || typeof data.active !== "string" || !data.active ||
+      !object(data.presets) || !Object.keys(data.presets).length)
+    throw new Error("Invalid routing policy")
+  const presets: Record<string, Preset> = {}
+  for (const [name, raw] of Object.entries(data.presets)) {
+    if (!presetNamePattern.test(name) || !object(raw))
+      throw new Error("Invalid routing policy")
+    if (raw.description !== undefined && typeof raw.description !== "string")
+      throw new Error("Invalid routing preset description")
+    let providers: string[] | undefined
+    if (raw.providers !== undefined) {
+      if (!Array.isArray(raw.providers) || !raw.providers.length ||
+          raw.providers.some(provider => typeof provider !== "string" ||
+            !/^[\w.-]+$/.test(provider)))
+        throw new Error("Invalid routing preset providers")
+      providers = raw.providers
+    }
+    presets[name] = {
+      ...(raw.description !== undefined ? {description: raw.description} : {}),
+      ...(providers ? {providers} : {}),
+      profiles: profiles(raw.profiles),
+      ...(raw.limits !== undefined ? {limits: limits(raw.limits)} : {}),
+    }
+  }
+  if (!presets[data.active]) throw new Error(`Unknown routing preset: ${data.active}`)
+  return {version: 2, active: data.active, presets}
+}
+
+export function resolvePreset(policy: Policy, name?: string) {
+  if (policy?.version === 1) {
+    if (name !== undefined && name !== "default")
+      throw new Error(`Unknown routing preset: ${name}`)
+    return {name: "default", preset: {profiles: policy.profiles, limits: policy.limits} as Preset}
+  }
+  if (policy?.version !== 2) throw new Error("Expected routing policy version 1 or 2")
+  const active = name ?? policy.active
+  const preset = policy.presets?.[active]
+  if (!preset) throw new Error(`Unknown routing preset: ${active}`)
+  return {name: active, preset}
+}
+
+export function routingPresetNames(policy: Policy) {
+  return policy?.version === 2 ? Object.keys(policy.presets) : ["default"]
 }
 
 export function modelName(m?: ModelRef) {
@@ -68,16 +180,20 @@ export function select(work: Work, repeatedDefect = false) {
     ...(work.complexity === "high" ? ["complex"] : []), ...(repeatedDefect ? ["repeated-defect"] : [])] }
 }
 
-export function route(policy: Policy, catalog: CatalogModel[], work: Work, repeatedDefect = false) {
-  if (policy?.version !== 1) throw new Error("Expected routing policy version 1")
+export function route(policy: Policy, catalog: CatalogModel[], work: Work,
+                      repeatedDefect = false, presetName?: string) {
+  const normalized = normalizeRoutingPolicy(policy)
+  if (!normalized) throw new Error("Missing routing policy")
+  const {name, preset} = resolvePreset(normalized, presetName)
   const choice = select(work, repeatedDefect)
-  const refs = policy.profiles?.[choice.profile]?.[choice.effort]
+  const refs = preset.profiles?.[choice.profile]?.[choice.effort]
   const rejected: string[] = []
   if (Array.isArray(refs)) {
     for (const ref of refs) {
       if (typeof ref !== "string") throw new Error("Model references must be strings")
       const model = resolveModel(ref, catalog, work.minContext)
-      if (model) return { ...choice, model, rejected }
+      if (model && (!preset.providers || preset.providers.includes(model.providerID)))
+        return {...choice, model, rejected, ...(normalized.version === 2 ? {preset: name} : {})}
       rejected.push(ref)
     }
   }

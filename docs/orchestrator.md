@@ -16,24 +16,64 @@ MUAGBA помогает этому агенту выполнить **одно** 
    через `/reload`. Проверить `muagba_route` для нужных видов работ.
    Без файла политики инструменты исполнения не регистрируются.
 
+Версия 2 хранит несколько именованных пресетов в одном файле; поле `active`
+выбирает текущий. Пресет может указать `providers` — тогда ссылки на модели
+других провайдеров отклоняются. Провайдеры и ключи остаются в конфигурации
+OpenCode. Версия 1 читается как неявный пресет `default`.
+
 ```json
 {
-  "version": 1,
-  "profiles": {
-    "fast": {"minimal": ["local/small#low"]},
-    "standard": {
-      "low": ["local/coder#low"],
-      "normal": ["local/coder#medium", "local/backup#low"]
+  "version": 2,
+  "active": "openai",
+  "presets": {
+    "openai": {
+      "providers": ["openai"],
+      "profiles": {
+        "fast": {"minimal": ["openai/gpt-6-luna#low"]},
+        "standard": {
+          "low": ["openai/gpt-6.1-terra#low"],
+          "normal": ["openai/gpt-6.1-terra#medium"]
+        },
+        "advanced": {
+          "normal": ["openai/gpt-6.2-sol#medium"],
+          "high": ["openai/gpt-6.2-sol#high"]
+        },
+        "expert": {"high": ["openai/gpt-6.3-astra#high"]}
+      },
+      "limits": {"workers": 6, "writers": 3, "experts": 2, "attempts": 3}
     },
-    "advanced": {
-      "normal": ["local/strong#medium"],
-      "high": ["local/strong#high"]
-    },
-    "expert": {"high": ["local/expert#high"]}
-  },
-  "limits": {"workers": 6, "writers": 3, "experts": 2, "attempts": 3}
+    "opencode": {
+      "providers": ["opencode-go"],
+      "profiles": {
+        "fast": {
+          "minimal": ["opencode-go/muse-ember-1.1#minimal", "opencode-go/gpt-6-luna#low"]
+        },
+        "standard": {
+          "low": ["opencode-go/deepseek-v4.1-flash#low", "opencode-go/glm-5.3-flash#low"],
+          "normal": ["opencode-go/deepseek-v4.1-flash#high", "opencode-go/minimax-m3.1-flash#high"]
+        },
+        "advanced": {
+          "normal": ["opencode-go/deepseek-v4-pro#high", "opencode-go/qwen4-max#high"],
+          "high": ["opencode-go/deepseek-v4-pro#max", "opencode-go/qwen4-max#xhigh"]
+        },
+        "expert": {
+          "high": ["opencode-go/gemini-4-argon#high", "opencode-go/kimi-k3.1-pro#max", "opencode-go/qwen4-max#xhigh"]
+        }
+      },
+      "limits": {"workers": 6, "writers": 3, "experts": 2, "attempts": 3}
+    }
+  }
 }
 ```
+
+Переключение и проверка — инструментом `muagba_routing`:
+`list` показывает пресеты, `show` — один пресет, `use` сначала прогоняет
+все виды работ и рискованный сценарий по живому каталогу, затем атомарно
+меняет только `active`. Текущий выбор влияет на следующие назначения;
+уже запущенные попытки сохраняют модель, записанную в их маршруте.
+`muagba_route` принимает необязательное поле `preset`, чтобы проверить
+решение другого пресета без переключения. В ответе маршрута версии 2 есть
+имя использованного пресета.
 
 Усилие внутри профиля — ключ списка, а `#variant` — реальный вариант модели.
 Ссылка без `#` означает вариант по умолчанию. Маршрутизатор последовательно

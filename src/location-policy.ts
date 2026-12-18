@@ -2,7 +2,7 @@ import { execFile, execFileSync } from "node:child_process"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
-import { modelName } from "./routing.ts"
+import { modelName, normalizeRoutingPolicy } from "./routing.ts"
 
 const git = (root: string, ...args: string[]) =>
   execFileSync("git", ["-C", root, ...args], {encoding:"utf8", stdio:["ignore","pipe","ignore"]}).trimEnd()
@@ -38,24 +38,7 @@ function create(path: string, data: object) {
 
 const modelPattern = /^[\w.-]+\/[\w./:-]+(?:#[\w.-]+)?$/
 function routing(main: string) {
-  const data = read(join(main, ".opencode/routing.json"))
-  if (data === undefined) return
-  if (data?.version !== 1 || !data.profiles) throw new Error("Invalid routing policy")
-  const profiles: Record<string, Record<string, string[]>> = {}
-  for (const profile of ["fast","standard","advanced","expert"]) {
-    if (!data.profiles[profile]) continue
-    const group = profiles[profile] = {} as Record<string, string[]>
-    for (const effort of ["minimal","low","normal","high","maximum"]) {
-      const refs = data.profiles[profile][effort]
-      if (refs === undefined) continue
-      if (!Array.isArray(refs) || refs.some(ref => typeof ref !== "string" || !modelPattern.test(ref)))
-        throw new Error("Invalid routing model")
-      group[effort] = refs
-    }
-  }
-  const limits = Object.fromEntries(["workers","writers","experts","attempts"]
-    .filter(key => Number.isSafeInteger(data.limits?.[key])).map(key => [key, data.limits[key]]))
-  return {version:1, profiles, ...(data.limits ? {limits} : {})}
+  return normalizeRoutingPolicy(read(join(main, ".opencode/routing.json")))
 }
 
 const readOnly = /^(architect|researcher(-light)?|reviewer(-deep)?|acceptance)$/

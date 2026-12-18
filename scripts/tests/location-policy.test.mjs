@@ -100,6 +100,29 @@ function fixture(t, nested = true) {
   return {root, dir, policy, put, child, target, prepare, api, ctx}
 }
 
+test("nested tree keeps every named routing preset without extra fields", async t => {
+  const {root, dir, prepare, child, put} = fixture(t)
+  put(join(root, ".opencode/routing.json"), {
+    version:2, active:"openai", token:"secret",
+    presets:{
+      openai:{description:"main", providers:["p"], profiles:{fast:{minimal:["p/model"]}},
+        limits:{workers:2}, headers:"secret"},
+      opencode:{profiles:{standard:{normal:["q/model#high"]}}},
+    },
+  })
+  const verify = await prepare()
+  const saved = JSON.parse(readFileSync(join(dir, ".opencode/routing.json")))
+  assert.deepEqual(saved, {
+    version:2, active:"openai",
+    presets:{
+      openai:{description:"main", providers:["p"], profiles:{fast:{minimal:["p/model"]}}, limits:{workers:2}},
+      opencode:{profiles:{standard:{normal:["q/model#high"]}}},
+    },
+  })
+  assert.equal(JSON.stringify(saved).includes("secret"),false)
+  await verify(child, "boss")
+})
+
 test("nested tree inherits plugin, routing only; missing role before and lost deny after move block", async t => {
   const {dir, prepare, child, target} = fixture(t)
   const verify = await prepare()

@@ -18,6 +18,19 @@ assert.equal(route(policy,catalog,work).model.variant,"low")
 assert.equal(route(policy,catalog,{...work,risk:["transactions"]}).agent,"implementer-deep")
 assert.throws(() => route(policy,catalog,{...work,minContext:9000}), /No eligible/)
 assert.throws(() => route(policy,[],work), /No eligible/)
+
+const presets = {version:2,active:"openai",presets:{
+  openai:{providers:["p"],profiles:{standard:{normal:["p/cheap#low"]}}},
+  opencode:{providers:["p"],profiles:{standard:{normal:["p/cheap#high"]}}},
+}}
+assert.equal(route(presets,catalog,work).preset,"openai")
+assert.equal(route(presets,catalog,work).model.variant,"low")
+assert.equal(route(presets,catalog,work,false,"opencode").preset,"opencode")
+assert.equal(route(presets,catalog,work,false,"opencode").model.variant,"high")
+assert.throws(() => route(presets,catalog,work,false,"missing"), /Unknown routing preset/)
+assert.throws(() => route({...presets,active:"missing"},catalog,work), /Unknown routing preset/)
+assert.throws(() => route({...presets,presets:{...presets.presets,opencode:{...presets.presets.opencode,providers:["q"]}}},
+  catalog,work,false,"opencode"), /No eligible/)
 const dir = mkdtempSync(join(tmpdir(),"muagba-orchestration-"))
 try {
   let e = orchestration(dir)
@@ -151,4 +164,36 @@ try {
   const fullOutput = readFileSync(blocked.gateFailure.logPath,"utf8")
   assert.ok(fullOutput.startsWith(checkOutput))
   assert.ok(fullOutput.endsWith("failure on stderr\n"))
+
+  const switchRoot = join(dir,"switch")
+  mkdirSync(join(switchRoot,".opencode"),{recursive:true})
+  const named = {version:2,active:"openai",presets:{
+    openai:{providers:["p"],profiles:{
+      fast:{minimal:["p/cheap#low"]},standard:{low:["p/cheap#low"],normal:["p/cheap#low"]},
+      advanced:{normal:["p/cheap#low"],high:["p/deep#high"]},expert:{high:["p/deep#high"]},
+    },limits:{workers:2}},
+    opencode:{providers:["p"],profiles:{
+      fast:{minimal:["p/cheap#high"]},standard:{low:["p/cheap#high"],normal:["p/cheap#high"]},
+      advanced:{normal:["p/cheap#high"],high:["p/deep#high"]},expert:{high:["p/deep#high"]},
+    }},
+  }}
+  writeFileSync(join(switchRoot,".opencode/routing.json"),JSON.stringify(named))
+  const switching = managed({location:{project:{id:"project"}}},switchRoot,async()=>catalog)
+  const routingTools = {}
+  switching.register({add:t=>{routingTools[t.name]=t}})
+  const rlist = async (tool,body={}) =>
+    JSON.parse((await routingTools[tool].execute(body,{sessionID:"boss"})).content)
+  assert.equal((await rlist("muagba_routing",{action:"list"})).active,"openai")
+  assert.equal((await rlist("muagba_routing",{action:"show",name:"opencode"})).name,"opencode")
+  assert.equal((await rlist("muagba_route",{kind:"implementation",risk:[]})).model.variant,"low")
+  await assert.rejects(rlist("muagba_routing",{action:"use",name:"missing"}),/Unknown routing preset/)
+  const used = await rlist("muagba_routing",{action:"use",name:"opencode"})
+  assert.deepEqual({active:used.active,previous:used.previous},{active:"opencode",previous:"openai"})
+  assert.equal(JSON.parse(readFileSync(join(switchRoot,".opencode/routing.json"),"utf8")).active,"opencode")
+  assert.equal((await rlist("muagba_route",{kind:"implementation",risk:[]})).model.variant,"high")
+  assert.equal((await rlist("muagba_route",{kind:"implementation",risk:[],preset:"openai"})).model.variant,"low")
+  const broken = managed({location:{project:{id:"project"}}},switchRoot,async()=>catalog.filter(m=>m.id==="deep"))
+  const brokenTools = {}; broken.register({add:t=>{brokenTools[t.name]=t}})
+  await assert.rejects(brokenTools.muagba_routing.execute({action:"use",name:"openai"},{sessionID:"boss"}),/No eligible/)
+  assert.equal(JSON.parse(readFileSync(join(switchRoot,".opencode/routing.json"),"utf8")).active,"opencode")
 } finally { rmSync(dir,{recursive:true,force:true}) }
