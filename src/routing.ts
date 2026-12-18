@@ -21,7 +21,6 @@ type Profiles = Partial<Record<Profile, Partial<Record<Effort, string[]>>>>
 export type Limits = { workers?: number; writers?: number; experts?: number; attempts?: number }
 export type Preset = {
   description?: string
-  providers?: string[]
   profiles: Profiles
   limits?: Limits
 }
@@ -96,17 +95,8 @@ export function normalizeRoutingPolicy(data: unknown): Policy | undefined {
       throw new Error("Invalid routing policy")
     if (raw.description !== undefined && typeof raw.description !== "string")
       throw new Error("Invalid routing preset description")
-    let providers: string[] | undefined
-    if (raw.providers !== undefined) {
-      if (!Array.isArray(raw.providers) || !raw.providers.length ||
-          raw.providers.some(provider => typeof provider !== "string" ||
-            !/^[\w.-]+$/.test(provider)))
-        throw new Error("Invalid routing preset providers")
-      providers = raw.providers
-    }
     presets[name] = {
       ...(raw.description !== undefined ? {description: raw.description} : {}),
-      ...(providers ? {providers} : {}),
       profiles: profiles(raw.profiles),
       ...(raw.limits !== undefined ? {limits: limits(raw.limits)} : {}),
     }
@@ -192,7 +182,7 @@ export function route(policy: Policy, catalog: CatalogModel[], work: Work,
     for (const ref of refs) {
       if (typeof ref !== "string") throw new Error("Model references must be strings")
       const model = resolveModel(ref, catalog, work.minContext)
-      if (model && (!preset.providers || preset.providers.includes(model.providerID)))
+      if (model)
         return {...choice, model, rejected, ...(normalized.version === 2 ? {preset: name} : {})}
       rejected.push(ref)
     }

@@ -105,8 +105,8 @@ test("nested tree keeps every named routing preset without extra fields", async 
   put(join(root, ".opencode/routing.json"), {
     version:2, active:"openai", token:"secret",
     presets:{
-      openai:{description:"main", providers:["p"], profiles:{fast:{minimal:["p/model"]}},
-        limits:{workers:2}, headers:"secret"},
+      openai:{description:"main", profiles:{fast:{minimal:["p/model"]}},
+        limits:{workers:2}, providers:["ignored"], headers:"secret"},
       opencode:{profiles:{standard:{normal:["q/model#high"]}}},
     },
   })
@@ -115,7 +115,7 @@ test("nested tree keeps every named routing preset without extra fields", async 
   assert.deepEqual(saved, {
     version:2, active:"openai",
     presets:{
-      openai:{description:"main", providers:["p"], profiles:{fast:{minimal:["p/model"]}}, limits:{workers:2}},
+      openai:{description:"main", profiles:{fast:{minimal:["p/model"]}}, limits:{workers:2}},
       opencode:{profiles:{standard:{normal:["q/model#high"]}}},
     },
   })

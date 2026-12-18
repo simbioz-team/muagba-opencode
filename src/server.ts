@@ -10,6 +10,7 @@ import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loa
 import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
+import { routingCommandPrompt } from "./routing-admin"
 import { matchingSiblingPolicy, prepareLocation, provisionSibling } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
@@ -677,6 +678,21 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!permissions)
+    if (managedRun) {
+      await ctx.command.transform((editor: any) => {
+        editor.add({
+          name: "muagba-base/routing",
+          description: "Пресеты динамической маршрутизации MUAGBA: list, show, use, add, edit, delete",
+          execute: async ({ sessionID, prompt, delivery }: any) => {
+            await ctx.session.prompt({
+              sessionID,
+              text: routingCommandPrompt(prompt?.text ?? ""),
+              delivery,
+            })
+          },
+        })
+      })
+    }
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
       managedRun?.register(editor)

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
 import { planDispatch } from "./branches.ts"
 import { prepareLocation } from "./location-policy.ts"
 import { orchestration } from "./orchestration.ts"
-import { kinds, modelName, normalizeRoutingPolicy, resolvePreset, route, type Policy, type Work } from "./routing.ts"
+import { runRoutingAction } from "./routing-admin.ts"
+import { kinds, modelName, normalizeRoutingPolicy, route, type Policy } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 
 const text = { type: "string", minLength: 1 }
@@ -142,44 +143,15 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       })
       editor.add({
         name: "muagba_routing",
-        description: "List, show or switch named routing presets. use validates every work kind against the live model catalog before an atomic update of .opencode/routing.json.",
-        input: schema({action:{type:"string",enum:["list","show","use"]}, name:text}, ["action"]),
-        execute: async (input: any) => {
-          const current = policy()
-          if (input.action === "list") {
-            if (current.version === 1) return json({version:1, active:"default",
-              presets:[{name:"default", profiles:current.profiles, limits:current.limits}]})
-            return json({version:2, active:current.active, presets:Object.entries(current.presets).map(([name,preset]) => ({
-              name, description:preset.description, providers:preset.providers, limits:preset.limits, profiles:preset.profiles,
-            }))})
-          }
-          if (input.action === "show") {
-            const name = input.name ?? (current.version === 2 ? current.active : "default")
-            const {name:selected, preset} = resolvePreset(current, name)
-            return json({version:current.version, active:current.version === 2 ? current.active : "default",
-              name:selected, description:preset.description, providers:preset.providers,
-              limits:preset.limits, profiles:preset.profiles})
-          }
-          if (input.action !== "use") throw new Error("Unknown routing action")
-          if (current.version !== 2) throw new Error("Routing policy has no named presets; convert to version 2")
-          if (typeof input.name !== "string" || !input.name) throw new Error("Preset name required")
-          if (!current.presets[input.name]) throw new Error(`Unknown routing preset: ${input.name}`)
-          const candidate: Policy = {...current, active:input.name}
-          const catalog = await models()
-          for (const kind of kinds) for (const scenario of [
-            {kind, risk:[]}, {kind, risk:["risk"]}, {kind, risk:[], complexity:"high"},
-          ] as Work[]) route(candidate, catalog, scenario)
-          const raw = JSON.parse(readFileSync(path, "utf8"))
-          const tmp = `${path}.${process.pid}.tmp`
-          try {
-            writeFileSync(tmp, JSON.stringify({...raw, active:input.name}, null, 2) + "\n")
-            renameSync(tmp, path)
-          } catch (error) {
-            rmSync(tmp, {force:true})
-            throw error
-          }
-          return json({version:2, active:input.name, previous:current.active, presets:Object.keys(current.presets)})
-        },
+        description: "Manage named routing presets: list, show, use, add, edit, delete. Interactive mode asks through OpenCode forms; switching validates every work kind against the live catalog before atomic update of .opencode/routing.json.",
+        input: schema({
+          action:{type:"string",enum:["list","show","use","add","edit","delete"]},
+          name:text, description:{type:"string"}, profiles:{type:"object"}, limits:{type:"object"},
+          interactive:{type:"boolean"}, confirm:{type:"boolean"},
+        }, ["action"]),
+        execute: async (input: any, context: any) => json(await runRoutingAction(root, await models(), input, {
+          ctx, sessionID:context?.sessionID, signal:context?.signal,
+        })),
       })
       editor.add({
         name: "muagba_run",
