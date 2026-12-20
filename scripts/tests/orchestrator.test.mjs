@@ -48,6 +48,10 @@ try {
   const reserve = id => e.reserve(scope,"boss",id,policy,catalog)
   assert.throws(() => control("plan",{steps:[{...steps[0],needs:["S03"]}]}),/cyclic/)
   assert.deepEqual(control("plan",{steps}).ready,["S03"])
+  assert.throws(() => e.assertManagedDispatch("subagent","boss"), /muagba_run/)
+  assert.throws(() => e.assertManagedDispatch("muagba_dispatch","boss"), /muagba_run/)
+  e.assertManagedDispatch("muagba_run","boss")
+  e.assertManagedDispatch("subagent","unrelated")
   assert.throws(() => reserve("S03.01"),/not ready/)
   function charge(sessionID,cost,model) {
     const data = {sessionID,assistantMessageID:"msg-"+cost,model,started:1}
@@ -78,6 +82,8 @@ try {
   perform("S03.02",0.4)
   charge("boss",0.15,catalog[1])
   assert.equal(control("close").complete,true)
+  e.assertManagedDispatch("subagent","boss")
+  assert.throws(() => e.assertManagedDispatch("subagent","S03-1"), /muagba_run/)
   e.control({...scope,task:"other"},"boss","plan",{steps})
   charge("boss",null,catalog[0])
   const r = JSON.parse(e.stats(scope,"detail"))
@@ -120,10 +126,14 @@ try {
     otherLocation:{...parent,location:{directory:dir}},
   }
   let child, sessions = 0, prompts = 0, mismatch = true
-  let worktreeWait
+  let worktreeWait, returnedDirectory, afterMove, loseAcknowledgement
+  let worktreesCreated = 0
   const ctx = {
     location:{project:{id:"project"}},
-    worktree:{create:async({name})=>{
+    worktree:{create:async({name,from})=>{
+      assert.equal(from,root)
+      worktreesCreated++
+      if (returnedDirectory) return {directory:returnedDirectory}
       if (worktreeWait) {
         worktreeWait.entered.resolve()
         await worktreeWait.release.promise
@@ -135,12 +145,15 @@ try {
     session:{
       get:async({sessionID})=>coordinators[sessionID] ?? child,
       create:async input=>{
-        child = {...parent,...input,id:`child-${++sessions}`}
+        child = {projectID:parent.projectID,location:parent.location,...input,id:`child-${++sessions}`}
         if (mismatch) child.model=catalog[1]
         return child
       },
-      move:async({directory})=>{child.location={directory}},
-      prompt:async()=>{prompts++},
+      move:async({directory})=>{child.location={directory}; afterMove?.(directory)},
+      prompt:async()=>{
+        prompts++
+        if (loseAcknowledgement) throw new Error("Transport closed")
+      },
     },
   }
   const plugin = managed(ctx,root,async()=>catalog)
@@ -150,7 +163,13 @@ try {
     return JSON.parse((await tools.muagba_run.execute({...scope,action,...body},{sessionID:"boss"})).content)
   }
   await run("plan",{steps:[steps[0]]})
-  const job = {step:"S03",prompt:"create result",branch:"fix/test1"}
+  const base = git(root,"rev-parse","HEAD")
+  const job = {step:"S03",prompt:"create result",branch:"fix/test1",base}
+  await assert.rejects(run("dispatch",{...job,base:undefined}),/expected Git base/)
+  await assert.rejects(run("dispatch",{...job,base:"nonexistent"}),/rev-parse/)
+  git(root,"branch","fix/existing")
+  await assert.rejects(run("dispatch",{...job,branch:"fix/existing"}),/already exists/)
+  assert.equal(worktreesCreated,0)
   await assert.rejects(run("dispatch",job),/Unexpected child/)
   assert.equal(prompts,0)
   await run("rework",{step:job.step,attempt:1,evidence:"model unavailable",reason:"infrastructure"})
@@ -183,8 +202,27 @@ try {
   assert.ok(fullOutput.startsWith(checkOutput))
   assert.ok(fullOutput.endsWith("failure on stderr\n"))
 
-  const recoveryScope = {...scope, run:"recovery"}
   await run("close",{evidence:"Finished the execution tests"})
+  const isolationScope = {...scope, run:"isolation"}
+  const isolate = (action,body={}) => run(action,{...isolationScope,...body})
+  await isolate("plan",{steps:[steps[0]]})
+  const beforeIsolation = prompts
+  const originalBranch = git(root,"branch","--show-current")
+  returnedDirectory = root
+  await assert.rejects(isolate("dispatch",{...job,branch:"fix/unsafe-tree"}),/fresh worktree/)
+  assert.equal(git(root,"branch","--show-current"),originalBranch)
+  returnedDirectory = undefined
+  await isolate("rework",{step:job.step,attempt:1,evidence:"Provided checkout was already in use"})
+  afterMove = directory => git(directory,"switch","--detach",base)
+  await assert.rejects(isolate("dispatch",{...job,branch:"fix/wrong-branch"}),/Wrong dispatch branch or base/)
+  await isolate("rework",{step:job.step,attempt:2,evidence:"Branch changed during setup"})
+  afterMove = directory => git(directory,"commit","--allow-empty","-qm","unexpected starting commit")
+  await assert.rejects(isolate("dispatch",{...job,branch:"fix/wrong-sha"}),/Wrong dispatch branch or base/)
+  afterMove = undefined
+  assert.equal(prompts,beforeIsolation)
+  await isolate("close",{evidence:"No mismatched worktree or commit was dispatched"})
+
+  const recoveryScope = {...scope, run:"recovery"}
   async function recover(action,body={},sessionID="boss") {
     return JSON.parse((await tools.muagba_run.execute({...recoveryScope,action,...body},{sessionID})).content)
   }
@@ -247,6 +285,8 @@ try {
   assert.equal(takenOver.steps[0].attempts[1].status,"running")
   assert.equal(takenOver.steps[0].attempts[1].sessionID,resumedDispatch.sessionID)
   await assert.rejects(recover("status"),/Unknown run for this coordinator/)
+  assert.throws(() => plugin.engine.assertManagedDispatch("subagent","boss"), /muagba_run/)
+  assert.throws(() => plugin.engine.assertManagedDispatch("muagba_dispatch","replacement"), /muagba_run/)
   await assert.rejects(recover("resume",takeover,"unrelated"),/Unknown run for this coordinator/)
   assert.equal((await recover("resume",takeover,"replacement")).coordinatorTransfers.length,1)
   assert.equal(prompts,beforeRecovery+1)
@@ -261,6 +301,38 @@ try {
   assert.equal(completed.status,"checking")
   assert.equal(completed.head,submittedHead)
   assert.equal(prompts,beforeRecovery+1)
+  await recover("accept",{step:job.step,attempt:2,evidence:"Verified recovered commit"},"replacement")
+  await recover("close",{},"replacement")
+
+  const uncertainScope = {...scope,run:"uncertain"}
+  const uncertain = (action,body={}) => run(action,{...uncertainScope,...body})
+  await uncertain("plan",{steps:[steps[0]]})
+  loseAcknowledgement = true
+  await assert.rejects(uncertain("dispatch",{...job,branch:"fix/delivery-uncertain"}),/Transport closed/)
+  const uncertainAttempt = (await uncertain("resume")).steps[0].attempts[0]
+  assert.equal(uncertainAttempt.status,"running")
+  assert.equal(uncertainAttempt.reason,"delivery-uncertain")
+  assert.deepEqual((await uncertain("status")).ready,[])
+  await assert.rejects(uncertain("rework",{step:job.step,attempt:1,evidence:"No acknowledgment"}),/finished attempt/)
+  assert.equal(prompts,beforeRecovery+2)
+  loseAcknowledgement = false
+  child.outcome = "failed"
+  assert.equal((await uncertain("resume")).steps[0].attempts[0].status,"failed")
+  await uncertain("close",{evidence:"Worker subsequently stopped"})
+
+  const limitedScope = {...scope,task:"limit",run:"active-preset"}
+  const limitedWork = [
+    {...steps[0],id:"S1"},
+    {...steps[0],id:"S2",resources:["other.ts"]},
+  ]
+  const limitedPolicy = {version:2,active:"limited",presets:{
+    limited:{profiles:policy.profiles,limits:{workers:1}},
+  }}
+  plugin.engine.control(limitedScope,"unrelated","plan",{steps:limitedWork})
+  const first = plugin.engine.reserve(limitedScope,"unrelated","S1",limitedPolicy,catalog)
+  assert.throws(() => plugin.engine.reserve(limitedScope,"unrelated","S2",limitedPolicy,catalog),/limit/)
+  plugin.engine.recoverStart(limitedScope,"unrelated","S1",first.attempt.number)
+  assert.equal(plugin.engine.reserve(limitedScope,"unrelated","S2",limitedPolicy,catalog).attempt.status,"starting")
 
   const switchRoot = join(dir,"switch")
   mkdirSync(join(switchRoot,".opencode"),{recursive:true})

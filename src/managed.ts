@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
 import { planDispatch } from "./branches.ts"
@@ -26,6 +26,9 @@ const step = schema({ id: text, title: text, ...work, parent: text, needs: list,
 const json = (value: unknown) => ({content: JSON.stringify(value)})
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C",dir,...args], { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
+const worktrees = (dir: string) =>
+  git(dir, "worktree", "list", "--porcelain", "-z").split("\0")
+    .filter(field => field.startsWith("worktree ")).map(field => field.slice("worktree ".length))
 
 const attemptKey = (scope: Scope, stepID: string, number: number) =>
   JSON.stringify([scope.task, scope.assignment, scope.run, stepID, number])
@@ -61,12 +64,14 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     engine.recoverCoordinator(input, previous, coordinator)
   }
   async function dispatch(input: any, coordinator: string) {
+    if (!input.prompt?.trim()) throw new Error("Missing assignment prompt")
     const parent = await getSession(coordinator)
-    if (parent.parentID) throw new Error("Only the primary coordinator can dispatch managed workers")
+    if (parent.parentID || parent.location?.directory !== root)
+      throw new Error("Dispatch managed workers in the primary coordinator's location")
+    const catalog = await models()
     const run = engine.control(input, coordinator, "status", input)
     const target = run.steps.find(s => s.id === input.step)
     if (!target || !run.ready.includes(target.id)) throw new Error("Step is not ready")
-    const catalog = await models()
     const config = policy()
     const choice = route(config, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect")
     const plan = planDispatch({branch: input.branch, agent: choice.agent, projectDir: root,
@@ -76,8 +81,17 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (branch && (!choice.writer || plan.rules.rules.protected.includes(branch)))
       throw new Error("Expected an unprotected writer branch")
     if (plan.base && !branch?.startsWith("task/")) throw new Error("Writer requires task/<receiver>/<id>")
-    const base = git(root, "rev-parse", "--verify", "--end-of-options", `${input.base ?? plan.base ?? "HEAD"}^{commit}`)
+    const baseRef = input.base ?? plan.base
+    if (!baseRef) throw new Error("Specify the expected Git base")
+    const base = git(root, "rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`)
     if (plan.base && plan.base !== base) throw new Error("Expected current receiver SHA")
+    if (branch) {
+      const ref = `refs/heads/${branch}`
+      git(root, "check-ref-format", ref)
+      if (git(root, "for-each-ref", "--format=%(refname)", ref).split("\n").includes(ref))
+        throw new Error(`Branch already exists: ${branch}`)
+    }
+    const existing = new Set(worktrees(root))
     const {attempt, policyHash} = engine.reserve(input, coordinator, input.step, config, catalog)
     const key = attemptKey(input, input.step, attempt.number)
     dispatching.add(key)
@@ -85,12 +99,16 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       engine.patch(input, coordinator, input.step, attempt.number, changes)
     let prompted = false
     try {
-      const {directory} = await ctx.worktree.create({ projectID, name: plan.worktree })
+      const {directory} = await ctx.worktree.create({ projectID, name: plan.worktree, from: root })
+      function verifyTree() {
+        if (existing.has(directory) || realpathSync(directory) !== directory ||
+            !worktrees(root).includes(directory) || git(directory, "rev-parse", "--show-toplevel") !== directory)
+          throw new Error(`Expected a fresh worktree in the coordinator's project: ${directory}`)
+      }
+      verifyTree()
       patch({ directory, branch, policyHash, base })
       if (branch) git(directory, "switch", "-c", branch, base)
       else git(directory, "switch", "--detach", base)
-      if (git(directory, "rev-parse", "HEAD") !== base || git(directory, "branch", "--show-current") !== (branch ?? ""))
-        throw new Error("Wrong dispatch branch or base")
       const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model))
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
@@ -104,8 +122,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       await verify(child, coordinator)
       const actual = await getSession(sessionID)
       if (actual.parentID !== coordinator || actual.agent !== choice.agent ||
-          actual.location.directory !== directory || modelName(actual.model) !== modelName(choice.model))
-        throw new Error(`Unexpected child settings: ${actual.agent} ${modelName(actual.model)} ${actual.location.directory}`)
+          actual.location?.directory !== directory || modelName(actual.model) !== modelName(choice.model))
+        throw new Error(`Unexpected child settings: ${actual.agent} ${modelName(actual.model)} ${actual.location?.directory}`)
+      verifyTree()
+      if (git(directory, "rev-parse", "HEAD") !== base || git(directory, "branch", "--show-current") !== (branch ?? ""))
+        throw new Error("Wrong dispatch branch or base")
       patch({status: "running"})
       prompted = true
       await ctx.session.prompt({sessionID, text: [
@@ -188,8 +209,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         }, ["action",...Object.keys(scope)]),
         execute: async (input: any, context: any) => {
           const coordinator = context.sessionID
-          if (input.action === "plan" && (await getSession(coordinator)).parentID)
-            throw new Error("Plan in the primary coordinator session")
+          if (input.action === "plan") {
+            const parent = await getSession(coordinator)
+            if (parent.parentID || parent.location?.directory !== root)
+              throw new Error("Plan in the primary coordinator's location")
+          }
           if (input.action === "advance") {
             const run = engine.control(input, coordinator, "status", input)
             const ready = run.ready.filter(id => input.jobs?.some((j:any) => j.step === id))
@@ -204,8 +228,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             return json(results)
           }
           if (input.action === "dispatch") {
-            if (!input.prompt?.trim()) throw new Error("Missing assignment prompt")
-            return dispatch(input, context.sessionID)
+            return dispatch(input, coordinator)
           }
           if (input.action === "resume") {
             if (input.previousCoordinator) await recoverCoordinator(input, input.previousCoordinator, coordinator)

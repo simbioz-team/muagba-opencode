@@ -679,6 +679,9 @@ export default Plugin.define({
 
     const managedRun = managed(ctx, root, listModels, !!permissions)
     if (managedRun) {
+      await ctx.tool.hook("execute.before", (event: any) => {
+        managedRun.engine.assertManagedDispatch(event.tool, event.sessionID)
+      })
       await ctx.command.transform((editor: any) => {
         editor.add({
           name: "muagba-base/routing",

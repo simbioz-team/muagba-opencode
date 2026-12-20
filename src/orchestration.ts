@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, appendFileSync } from "node:fs"
 import { join } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
-import { modelName, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
+import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
 
@@ -117,6 +117,14 @@ export function orchestration(dir: string) {
     collect,
     snapshot: () => ({ runs: load().runs, usage: loadUsage() }),
     worker: (id: string) => worker(load(), id),
+    assertManagedDispatch(tool: string, sessionID: string) {
+      if (tool !== "subagent" && tool !== "muagba_dispatch") return
+      const state = load()
+      const coordinated = state.runs.some(run => !run.closed && (run.coordinator === sessionID ||
+        run.coordinatorTransfers?.some(transfer => transfer.from === sessionID)))
+      if (coordinated || worker(state, sessionID))
+        throw new Error("This session is bound to managed work. Use muagba_run from the active coordinator session.")
+    },
     recoverCoordinator(scope: Scope, previous: string, coordinator: string) {
       update(state => {
         const run = state.runs.find(r => same(r, scope))
@@ -170,7 +178,7 @@ export function orchestration(dir: string) {
         if (!status(run).ready.includes(id)) throw new Error("Step is not ready")
         const step = run.steps.find(s => s.id === id)!
         const choice = route(policy, catalog, step, current(step)?.reason === "repeated-defect")
-        const limits = { workers: 6, writers: 3, experts: 2, attempts: 3, ...policy.limits }
+        const limits = { workers: 6, writers: 3, experts: 2, attempts: 3, ...resolvePreset(policy).preset.limits }
         if (Object.values(limits).some(n => !Number.isSafeInteger(n) || n < 1)) throw new Error("Invalid limits")
         const running = state.runs.flatMap(r => r.steps).filter(s => active(current(s)))
         if (step.attempts.length >= limits.attempts || running.length >= limits.workers ||
