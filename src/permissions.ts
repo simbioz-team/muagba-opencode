@@ -191,7 +191,9 @@ function gitReview(cmd: string): boolean {
   const m = /^git (status|show|diff|log|ls-files|ls-tree)(?: (.+))?$/.exec(cmd)
   if (!m) return false
   const args = m[2] ?? ""
-  const tokens = args.match(/(?:--format=)?'[^']*'|[^ ']+/g) ?? []
+  const tree = m[1] === "ls-tree"
+  const tokens = args.match(tree ? /(?:--format=)?(?:'[^']*'|"[^"]*")|[^ '"]+/g :
+    /(?:--format=)?'[^']*'|[^ ']+/g) ?? []
   if (tokens.join(" ") !== args) return false
   const ref = /^(?:[\w][\w/-]*(?:\.[\w/-]+)*(?:\^\d*|~\d+)*)(?:\.\.\.?[\w][\w/-]*(?:\.[\w/-]+)*(?:\^\d*|~\d+)*)?$/
   const file = (s: string) => /^(?:\.|[\w.][\w./-]*)$/.test(s) && !s.includes("..")
@@ -206,13 +208,23 @@ function gitReview(cmd: string): boolean {
     else if ((word === "-G" || word === "-S") && m[1] === "log") {
       if (!/^'[\p{L}\p{N} .,|*_-]+'$/u.test(tokens[++i] ?? "")) return false
     } else if (word.startsWith("-")) {
+      if (tree) {
+        // ls-tree only inspects an object. Accept its documented traversal and
+        // formatting switches, including short flag bundles and literal formats.
+        if (/^(?:-[drtlz]+|--(?:long|name-only|name-status|object-only|(?:no-)?full-(?:name|tree)|no-abbrev|abbrev(?:=\d+)?))$/.test(word))
+          continue
+        const format = word === "--format" ? tokens[++i] :
+          word.startsWith("--format=") ? word.slice("--format=".length) : undefined
+        if (format && /^(?:'[^']*'|"[^"]*"|[\w%:,.@/-]+)$/.test(format)) continue
+        return false
+      }
       if (m[1] === "status" && /^(?:-[sbvzu]+(?:no|normal|all)?|--(?:ignored(?:=matching|=traditional|=no)?|ahead-behind|no-ahead-behind|show-stash|no-renames|renames|verbose|long|null|untracked-files|ignore-submodules(?:=all|=none|=dirty|=untracked)?))$/.test(word)) continue
       if (/^(?:--(?:branch|stat|short|cached|staged|name-only|name-status|oneline|check|porcelain(?:=v[12])?|quiet|exit-code|no-patch|no-color|graph|all|decorate|untracked-files=(?:all|normal|no)|unified=\d+)|-uno|-[sbpt]|-n\d*|-\d+|-U\d+)$/.test(word)) continue
       if (m[1] === "log" && /^(?:--(?:ancestry-path|first-parent|no-merges|merges|reverse|no-decorate|follow|author-date-order|date-order|topo-order|patch|numstat|summary|left-right|cherry-pick|max-count=\d+|skip=\d+|date=[\w-]+|since=[\w:.-]+|until=[\w:.-]+)|-[pU]\d*)$/.test(word)) continue
       if (!/^--(?:pretty|format)=(?:fuller|short|medium|full|oneline|[\w%:,.@/-]*|'[\w%:,.@ /()-]*')$/.test(word)) return false
     } else if (!ref.test(word) && !file(word)) {
       const parts = word.split(":")
-      if (m[1] !== "show" || parts.length !== 2 || !ref.test(parts[0]) || !file(parts[1])) return false
+      if ((!tree && m[1] !== "show") || parts.length !== 2 || !ref.test(parts[0]) || !file(parts[1])) return false
     }
   }
   return true
@@ -484,7 +496,7 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
         {encoding:"utf8",timeout:3000}).split("\0\0")
       if (!records.some(r => r.startsWith(`worktree ${tree}\0`) && !r.includes("\0prunable") &&
            (role === "build" || (/^reviewer(?:-deep)?$/.test(role) &&
-             /^(?:show|diff|log|status|grep|ls-files|rev-parse)(?: |$)/.test(match[3]) &&
+              /^(?:show|diff|log|status|grep|ls-files|ls-tree|rev-parse)(?: |$)/.test(match[3]) &&
              diagnosticStage(policy,role,"git "+match[3],dir)) ||
              branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`))))) return
     }

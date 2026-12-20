@@ -275,6 +275,20 @@ try {
   assert.ok(ask(sed,"reviewer"))
   assert.ok(ask("docker exec x id","reviewer"))
   assert.ok(ask("chmod +x .","reviewer"))
+  for (const command of [
+    "git ls-tree -r --name-only 193b32953 -- .opencode/check.sh docs/permissions.md",
+    "git ls-tree -rtz --full-tree --abbrev=12 HEAD -- docs",
+    "git ls-tree -d --object-only HEAD -- docs",
+    "git ls-tree --no-full-tree --long HEAD:docs permissions.md",
+    "git ls-tree --format='%(objectname)%x09%(path)' HEAD -- docs/permissions.md",
+    'git ls-tree --format "%(objectname) %(path)" HEAD',
+  ]) assert.equal(ask(command,"reviewer-deep"),false,command)
+  for (const command of [
+    "git ls-tree -r --name-only HEAD -- ../outside",
+    "git ls-tree -r --name-only HEAD -- .env",
+    "git ls-tree --output=out HEAD",
+    "git ls-tree --format='%(path)' HEAD >out",
+  ]) assert.ok(ask(command,"reviewer-deep"),command)
   git("-C",sibling,"switch","-q","--detach")
   assert.ok(ask(sed))
   const exceptions = [{action:"shell",resource:"*",effect:"ask"},
