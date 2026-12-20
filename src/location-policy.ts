@@ -116,7 +116,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   if (!lstatSync(policyFile, {throwIfNoEntry:false})) return noop
   exists(join(main, ".opencode"))
   const policy = read(policyFile)
-  if (policy?.version !== 1) return noop
+  if (policy?.version !== 1 && policy?.version !== 2) return noop
   const projectID = ctx.location.project?.id
   const dir = join(directory, ".opencode")
   const path = join(dir, "routing.json")
@@ -152,7 +152,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     const role = agents.data.find((r: any) => r.id === agent)
     if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
       throw new Error(`Missing role ${agent} in ${location}`)
-    if (readOnly.test(agent)) {
+    if (policy.version === 1 && readOnly.test(agent)) {
       const edit = role.permissions.filter((rule: any) => rule.action === "edit" || rule.action === "*")
       const deny = edit.findLastIndex((r: any) => r.resource === "*" && r.effect === "deny")
       if (deny < 0 || edit.slice(deny+1).some((r: any) => r.effect !== "deny"))
