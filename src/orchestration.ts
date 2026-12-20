@@ -15,7 +15,11 @@ type Attempt = {
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
 }
-export type Run = Scope & { coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean; closed?: boolean; conclusion?: string }
+export type Run = Scope & {
+  coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean
+  closed?: boolean; conclusion?: string
+  coordinatorTransfers?: { from: string; to: string; at: number }[]
+}
 type State = { runs: Run[] }
 const scopeKeys = ["task", "assignment", "run"] as const
 const same = (a: Scope, b: Scope) => scopeKeys.every(k => a[k] === b[k])
@@ -113,6 +117,19 @@ export function orchestration(dir: string) {
     collect,
     snapshot: () => ({ runs: load().runs, usage: loadUsage() }),
     worker: (id: string) => worker(load(), id),
+    recoverCoordinator(scope: Scope, previous: string, coordinator: string) {
+      update(state => {
+        const run = state.runs.find(r => same(r, scope))
+        if (!run || run.closed) throw new Error("No open run to recover")
+        if (run.coordinator === coordinator && run.coordinatorTransfers?.at(-1)?.from === previous) return
+        if (run.coordinator !== previous) throw new Error("Unknown run for this coordinator")
+        if (worker(state, coordinator) || state.runs.some(r => !r.closed && r.coordinator === coordinator))
+          throw new Error("Replacement session is already bound to a run")
+        const transfers = (run.coordinatorTransfers ??= [])
+        transfers.push({from:previous, to:coordinator, at:Date.now()})
+        run.coordinator = coordinator
+      })
+    },
     control(scope: Scope, coordinator: string, action: string, input: any) {
       if (action === "status") return status(find(load(), scope, coordinator))
       return update(state => {
@@ -174,6 +191,14 @@ export function orchestration(dir: string) {
         const a = current(step)
         if (a?.number !== number || !active(a)) throw new Error("Attempt no longer active")
         Object.assign(a, changes)
+      })
+    },
+    recoverStart(scope: Scope, coordinator: string, stepID: string, number: number) {
+      update(state => {
+        const step = find(state, scope, coordinator).steps.find(s => s.id === stepID)
+        const a = step && current(step)
+        if (a?.number !== number || a.status !== "starting") return
+        Object.assign(a, {status:"failed", ended:Date.now(), reason:"interrupted-before-prompt"})
       })
     },
     finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string, gateFailure?: GateFailure) {

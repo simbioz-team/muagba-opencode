@@ -8,6 +8,7 @@ import { orchestration } from "./orchestration.ts"
 import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, normalizeRoutingPolicy, route, type Policy } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
+import type { Scope } from "./usage.ts"
 
 const text = { type: "string", minLength: 1 }
 const list = { type: "array", items: text }
@@ -26,11 +27,17 @@ const json = (value: unknown) => ({content: JSON.stringify(value)})
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C",dir,...args], { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
 
+const attemptKey = (scope: Scope, stepID: string, number: number) =>
+  JSON.stringify([scope.task, scope.assignment, scope.run, stepID, number])
+const isBusy = (info: any) =>
+  info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
+
 export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
   const path = join(dir, "routing.json")
   if (!existsSync(path)) return
   const engine = orchestration(dir)
+  const dispatching = new Set<string>()
   const policy = (): Policy => {
     const data = normalizeRoutingPolicy(JSON.parse(readFileSync(path, "utf8")))
     if (!data) throw new Error("Missing routing policy")
@@ -41,6 +48,17 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const info = await ctx.session.get({ sessionID })
     if (info.projectID !== projectID) throw new Error("Unexpected project")
     return info
+  }
+  async function recoverCoordinator(input: Scope, previous: string, coordinator: string) {
+    if (previous === coordinator) throw new Error("Use regular resume in the original coordinator session")
+    const replacement = await getSession(coordinator)
+    if (replacement.parentID) throw new Error("Recover the run in a primary coordinator session")
+    const original = await getSession(previous)
+    if (replacement.location?.directory !== root || original.location?.directory !== root)
+      throw new Error("Both coordinators must belong to this location")
+    if (original.parentID || isBusy(original) || !["interrupted", "failed"].includes(original.outcome))
+      throw new Error("Previous coordinator is not stopped with an interrupted or failed outcome")
+    engine.recoverCoordinator(input, previous, coordinator)
   }
   async function dispatch(input: any, coordinator: string) {
     const parent = await getSession(coordinator)
@@ -61,6 +79,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const base = git(root, "rev-parse", "--verify", "--end-of-options", `${input.base ?? plan.base ?? "HEAD"}^{commit}`)
     if (plan.base && plan.base !== base) throw new Error("Expected current receiver SHA")
     const {attempt, policyHash} = engine.reserve(input, coordinator, input.step, config, catalog)
+    const key = attemptKey(input, input.step, attempt.number)
+    dispatching.add(key)
     const patch = (changes: Partial<typeof attempt>) =>
       engine.patch(input, coordinator, input.step, attempt.number, changes)
     let prompted = false
@@ -98,6 +118,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       // A lost prompt acknowledgement does not prove the worker stopped.
       patch(prompted ? {reason: "delivery-uncertain"} : {status: "failed", ended: Date.now(), reason: String(error)})
       throw error
+    } finally {
+      dispatching.delete(key)
     }
   }
   const verifying = new Set<string>()
@@ -160,6 +182,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           ...scope, action: {type:"string", enum:["plan","status","dispatch","advance","pause","resume","accept","rework","close"]},
           jobs: {type:"array",items:schema({step:text, prompt:text, branch:text, base:text},["step","prompt"])},
           steps: {type:"array",items:step}, step:text, prompt:text, branch:text, base:text,
+          previousCoordinator:{...text, description:"For resume in a replacement primary session: the stopped coordinator's session ID."},
           attempt:{type:"integer",minimum:1}, evidence:text,
           reason:{type:"string",enum:["repeated-defect","correction","infrastructure"]},
         }, ["action",...Object.keys(scope)]),
@@ -185,12 +208,18 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             return dispatch(input, context.sessionID)
           }
           if (input.action === "resume") {
+            if (input.previousCoordinator) await recoverCoordinator(input, input.previousCoordinator, coordinator)
             const run = engine.control(input, coordinator, "status", input)
             for (const s of run.steps) {
               const a = s.attempts.at(-1)
+              if (a?.status === "starting" && !dispatching.has(attemptKey(input, s.id, a.number))) {
+                // Dispatch records "running" before sending the prompt. A
+                // reservation left in "starting" has not received a prompt.
+                engine.recoverStart(input, coordinator, s.id, a.number)
+              }
               if (a?.status !== "running" || !a.sessionID) continue
               const info = await getSession(a.sessionID)
-              if (info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)) continue
+              if (isBusy(info)) continue
               if (info.outcome === "succeeded") await complete(a.sessionID, info)
               if (info.outcome === "interrupted" || info.outcome === "failed")
                 engine.finish(a.sessionID,"failed",info.outcome)

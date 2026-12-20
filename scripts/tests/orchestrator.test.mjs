@@ -111,19 +111,31 @@ try {
   git(root,"init","-q")
   git(root,"add",".opencode")
   git(root,"commit","-qm","initial")
-  const parent = {projectID:"project",permissions:[{action:"shell",resource:"push",effect:"deny"}]}
-  let child, prompts = 0, mismatch = true
+  const parent = {projectID:"project",location:{directory:root},permissions:[{action:"shell",resource:"push",effect:"deny"}]}
+  const coordinators = {
+    boss:parent,
+    replacement:{...parent},
+    unrelated:{...parent},
+    occupied:{...parent},
+    otherLocation:{...parent,location:{directory:dir}},
+  }
+  let child, sessions = 0, prompts = 0, mismatch = true
+  let worktreeWait
   const ctx = {
     location:{project:{id:"project"}},
     worktree:{create:async({name})=>{
+      if (worktreeWait) {
+        worktreeWait.entered.resolve()
+        await worktreeWait.release.promise
+      }
       const directory = join(dir,name)
       git(root,"worktree","add","--detach",directory,"HEAD")
       return {directory}
     }},
     session:{
-      get:async({sessionID})=>sessionID==="boss"?parent:child,
+      get:async({sessionID})=>coordinators[sessionID] ?? child,
       create:async input=>{
-        child = {...parent,...input,id:"child"+input.title}
+        child = {...parent,...input,id:`child-${++sessions}`}
         if (mismatch) child.model=catalog[1]
         return child
       },
@@ -170,6 +182,85 @@ try {
   const fullOutput = readFileSync(blocked.gateFailure.logPath,"utf8")
   assert.ok(fullOutput.startsWith(checkOutput))
   assert.ok(fullOutput.endsWith("failure on stderr\n"))
+
+  const recoveryScope = {...scope, run:"recovery"}
+  await run("close",{evidence:"Finished the execution tests"})
+  async function recover(action,body={},sessionID="boss") {
+    return JSON.parse((await tools.muagba_run.execute({...recoveryScope,action,...body},{sessionID})).content)
+  }
+  await recover("plan",{steps:[steps[0]]})
+  const {attempt:abandoned} = plugin.engine.reserve(recoveryScope,"boss",job.step,policy,catalog)
+  const abandonedDirectory = join(dir,"preserved-start")
+  mkdirSync(abandonedDirectory)
+  writeFileSync(join(abandonedDirectory,"checkpoint.txt"),"keep")
+  plugin.engine.patch(recoveryScope,"boss",job.step,abandoned.number,{
+    directory:abandonedDirectory,branch:"fix/preserved-start",sessionID:"unprompted-child",
+  })
+
+  const beforeRecovery = prompts
+  const recovered = (await recover("resume")).steps[0].attempts[0]
+  assert.equal(recovered.status,"failed")
+  assert.equal(recovered.reason,"interrupted-before-prompt")
+  assert.equal(recovered.directory,abandonedDirectory)
+  assert.equal(recovered.branch,"fix/preserved-start")
+  assert.equal(recovered.sessionID,"unprompted-child")
+  assert.equal(readFileSync(join(abandonedDirectory,"checkpoint.txt"),"utf8"),"keep")
+  assert.deepEqual((await recover("resume")).steps[0].attempts,[recovered])
+  assert.equal(prompts,beforeRecovery)
+  await recover("rework",{step:job.step,attempt:abandoned.number,evidence:"Interruption verified",reason:"infrastructure"})
+
+  worktreeWait = {entered:Promise.withResolvers(),release:Promise.withResolvers()}
+  const pendingDispatch = recover("dispatch",{...job,branch:"fix/recovered-start"})
+  try {
+    await worktreeWait.entered.promise
+    const active = (await recover("resume")).steps[0].attempts[1]
+    assert.equal(active.status,"starting")
+    assert.equal(prompts,beforeRecovery)
+  } finally {
+    worktreeWait.release.resolve()
+  }
+  const resumedDispatch = await pendingDispatch
+  worktreeWait = undefined
+  child.time = {busy:1}
+  assert.equal((await recover("resume")).steps[0].attempts[1].status,"running")
+  assert.equal(prompts,beforeRecovery+1)
+
+  const takeover = {previousCoordinator:"boss"}
+  parent.time = {busy:1}
+  await assert.rejects(recover("resume",takeover,"replacement"),/previous coordinator is not stopped/i)
+  parent.time.idle = 2
+  await assert.rejects(recover("resume",takeover,"replacement"),/previous coordinator is not stopped/i)
+  parent.outcome = "interrupted"
+  await assert.rejects(recover("resume",takeover,"otherLocation"),/coordinator.*location/i)
+  await assert.rejects(recover("resume",takeover,child.id),/primary coordinator/i)
+  coordinators.unrelated.outcome = "failed"
+  await assert.rejects(recover("resume",{previousCoordinator:"unrelated"},"replacement"),/Unknown run for this coordinator/)
+  plugin.engine.control({...scope,task:"occupied"},"occupied","plan",{steps:[steps[0]]})
+  await assert.rejects(recover("resume",takeover,"occupied"),/already bound/)
+
+  const takenOver = await recover("resume",takeover,"replacement")
+  assert.equal(takenOver.coordinator,"replacement")
+  assert.equal(takenOver.coordinatorTransfers.length,1)
+  assert.equal(takenOver.coordinatorTransfers[0].from,"boss")
+  assert.equal(takenOver.coordinatorTransfers[0].to,"replacement")
+  assert.equal(takenOver.steps[0].attempts[0].status,"rework")
+  assert.equal(takenOver.steps[0].attempts[1].status,"running")
+  assert.equal(takenOver.steps[0].attempts[1].sessionID,resumedDispatch.sessionID)
+  await assert.rejects(recover("status"),/Unknown run for this coordinator/)
+  await assert.rejects(recover("resume",takeover,"unrelated"),/Unknown run for this coordinator/)
+  assert.equal((await recover("resume",takeover,"replacement")).coordinatorTransfers.length,1)
+  assert.equal(prompts,beforeRecovery+1)
+
+  writeFileSync(join(resumedDispatch.directory,"result.txt"),"survived")
+  git(resumedDispatch.directory,"add","result.txt")
+  git(resumedDispatch.directory,"commit","-qm","result after resuming")
+  const submittedHead = git(resumedDispatch.directory,"rev-parse","HEAD")
+  child.outcome = "succeeded"
+  child.time = {busy:1,idle:2}
+  const completed = (await recover("resume",{},"replacement")).steps[0].attempts[1]
+  assert.equal(completed.status,"checking")
+  assert.equal(completed.head,submittedHead)
+  assert.equal(prompts,beforeRecovery+1)
 
   const switchRoot = join(dir,"switch")
   mkdirSync(join(switchRoot,".opencode"),{recursive:true})
