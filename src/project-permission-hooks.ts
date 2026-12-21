@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { runScript, type RunOptions } from "./adapter.ts"
+import { shellParts } from "./policy.ts"
+import { isRoutineShell } from "./routine-shell.ts"
 import {
   fileOperations, isInside, permissionsFile, projectEffect, protectedPathFile, protectedPaths,
   scopedPath, userFileInstruction, type ProjectPermissions,
@@ -92,7 +94,10 @@ export async function registerProjectPermissions(ctx: any, options: {
       }
     }
     const resource = command ?? tool
-    const effect = projectEffect(policy, tool, command, localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask")
+    const routine = command !== undefined && !night(sessionID) &&
+      shellParts(command)?.length === 1 && isRoutineShell(command, true)
+    const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
+    const effect = projectEffect(policy, tool, command, fallback)
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     const prompt = nativeKey(sessionID, event, tool, input)
     const alreadyPrompted = nativePrompts.get(prompt) ?? 0

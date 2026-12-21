@@ -107,6 +107,34 @@ test("direct instruction is limited to one exact operation in the originating se
   assert.equal(deferred.length, 2)
 })
 
+test("routine shell defaults are daytime fallbacks for single commands", async t => {
+  const { root } = fixture(t)
+  const hooks = {}
+  const prompts = []
+  let atNight = false
+  await registerProjectPermissions({
+    session: { hook: async () => {} }, shell: { hook: async () => {} },
+    tool: { hook: async (name, fn) => { hooks[name] = fn } },
+    permission: { hook: async () => {}, assert: async event => prompts.push(event.resources[0]) },
+  }, {
+    root, main: root, pluginRoot: root, night: () => atNight, defer: () => {},
+    policy: parseProjectPermissions({ version: 2, allow: [], ask: ["git pull *"], deny: ["node forbidden.js"] }),
+  })
+  const shell = command => hooks["execute.before"]({ tool: "shell", input: { command }, sessionID: "test" })
+  await shell("node --test smoke.mjs")
+  await shell("gh api --method GET -- repos/team/project/actions/runs/42/jobs")
+  await shell("narta-mcp --help")
+  assert.deepEqual(prompts, [])
+  await assert.rejects(shell("node forbidden.js"), /запрещено/)
+  for (const command of ["git pull --ff-only","node --version && git push origin main",
+    "git push origin main","gh api -X PATCH repos/team/project/git/refs/heads/main"])
+    await shell(command)
+  assert.deepEqual(prompts, ["git pull --ff-only","node --version && git push origin main",
+    "git push origin main","gh api -X PATCH repos/team/project/git/refs/heads/main"])
+  atNight = true
+  await assert.rejects(shell("narta-mcp --help"), /до утра/)
+})
+
 test("the shell cannot write protected files or see the neighboring directory", t => {
   const { root, other } = fixture(t)
   const available = spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "--", "/usr/bin/true"])

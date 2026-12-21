@@ -45,7 +45,7 @@ assert.equal(timeoutCommand("timeout $TIME git status"),undefined)
 const rules = ["git status *","git add *","git commit *","git push *","git push origin main","git diff"]
   .map((resource,i) => ({resource,action:"shell",effect:["allow","allow","allow","ask","deny","ask"][i]}))
 const chain = async (resources, coordinator=true) => (await evaluateBranchPolicy(policyPath,resources,{
-  cwd:dir,local:(cmd,branch) => branchStage(cmd,branch,rules,cmd.startsWith("git status") || cmd==="git diff",coordinator)
+  cwd:dir,local:(cmd,branch) => branchStage(cmd,branch,rules,cmd.startsWith("git status") || cmd==="git diff",coordinator,true)
 }))?.decision
 assert.deepEqual(shellParts(`git commit -m "fix && test" && ${push} 2>&1 | grep 'x|y'`),
   ['git commit -m "fix && test"',`${push} 2>&1`,"grep 'x|y'"])
@@ -78,17 +78,26 @@ mkdirSync(worktrees,{recursive:true})
 git(dir,"worktree","add","-qb","feature/example",checkout)
 assert.equal(inheritedPushWorktree(dir,checkout,policyPath),true)
 assert.equal((await evaluateBranchPolicy(policyPath,[feature],{
-  cwd:checkout,local:(command,decision)=>branchStage(command,decision,rules,false,true),
+  cwd:checkout,local:(command,decision)=>branchStage(command,decision,rules,false,true,true),
 }))?.decision,"allow")
 for (const command of ["git push origin main","git push origin develop","git push --force origin feature/example",
   "git push origin feature/example:main","git push other feature/example",feature+" && git status"])
   assert.equal(simpleFeaturePush(command),false,command)
 for (const effect of ["ask","deny"]) {
   const override = {action:"shell",resource:"git push -u origin feature/exam?le",effect}
-  assert.equal(branchStage(feature,"allow",[...rules,override],false,true),effect)
+  assert.equal(branchStage(feature,"allow",[...rules,override],false,true,true),effect)
+  assert.equal(branchStage(feature,"allow",[...defaults,override],false,true,true),effect)
 }
-assert.equal(branchStage(feature,"ask",rules,false,true),"ask")
-assert.equal(branchStage(feature,"allow",rules,false,false),"ask")
+assert.equal(branchStage(feature,"ask",rules,false,true,true),"ask")
+assert.equal(branchStage(feature,"allow",rules,false,false,true),"ask")
+for (const command of [feature,"gh pr create --head feature/example --base develop","gh pr merge 42 --merge"]) {
+  assert.equal(branchStage(command,"allow",defaults,false,true,true),"allow")
+  assert.equal(branchStage(command,"allow",defaults,false,true,false),"ask")
+  assert.equal(branchStage(command,undefined,defaults,false,true,true),"ask")
+  assert.equal(branchStage(command,"deny",defaults,false,true,true),"deny")
+}
+for (const command of ["git push origin main","git push origin develop","git push --force origin feature/example","git tag v1.2.3"])
+  assert.equal(branchStage(command,"allow",defaults,false,true,true),"ask")
 git(checkout,"config","extensions.worktreeConfig","true")
 git(checkout,"config","--worktree","remote.origin.pushurl",join(dir,"different.git"))
 assert.equal(inheritedPushWorktree(dir,checkout,policyPath),false,"другой origin")

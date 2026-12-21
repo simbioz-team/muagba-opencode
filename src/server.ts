@@ -7,6 +7,7 @@ import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
+import { routineShell } from "./routine-shell.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
@@ -351,7 +352,7 @@ export default Plugin.define({
       if (verifiedPython) event.effect = "allow"
       const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
         original.length === 1 && simpleFeaturePush(original[0]) &&
-        branchStage(original[0],"allow",rules,false,true) === "allow" &&
+        branchStage(original[0],"allow",rules,false,true,true) === "allow" &&
         (inheritedPushWorktree(root,call.cwd,path) ||
           dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd,path) &&
           await matchingSiblingPolicy(root,call.cwd))
@@ -406,7 +407,7 @@ export default Plugin.define({
           path, resources,
           { cwd: call?.cwd ?? root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
             local: scoped && trusted ? (cmd,branch) => {
-              const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build")
+              const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build",!night)
               if (decision === "ask") pending.push(cmd)
               return decision
             } : undefined },
@@ -484,7 +485,7 @@ export default Plugin.define({
           agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
         })
         if (permissions) {
-          const grants = baseShell.map(resource=>({action:"shell",resource,effect:"allow"}))
+          const grants = [...baseShell, ...routineShell(false)].map(resource=>({action:"shell",resource,effect:"allow"}))
           for (const id of ["general","explore","plan"]) {
             if (roleBodies.has(id)) continue
             editor.update(id,(agent:any)=>{

@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gitDirectory, loadPolicy, projectPython, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
+import { shellRule } from "../../src/policy.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -31,6 +32,26 @@ try {
   assert.equal(shellRecheck(audit,false,"allow","ask","wrapper",record),"ask")
   assert.equal(shellRecheck(audit,false,"allow","deny","wrapper",record),"deny")
   assert.deepEqual(notes,["arguments"])
+  const buildRules = roleRules(policy,"build",root)
+  const reviewRules = roleRules(policy,"reviewer",root)
+  const readApi = "gh api --method GET -- repos/team/project/actions/jobs/42/logs"
+  for (const command of [readApi,"node --test example.test.mjs","narta-mcp --help","git tag"]) {
+    assert.equal(shellRule(command,reviewRules)?.effect,"allow",command)
+    assert.equal(needsApproval(policy,"reviewer",command,root,false),false,command)
+  }
+  for (const command of ["git pull","git pull --ff-only origin develop","install -m 0644 a b",
+    "./.opencode/heavy-slot -- docker run --rm image"]) {
+    assert.equal(shellRule(command,buildRules)?.effect,"allow",command)
+    assert.equal(shellRule(command,reviewRules)?.effect,"ask",command)
+    assert.equal(needsApproval(policy,"build",command,root,false),false,command)
+    assert.equal(needsApproval(policy,"build",command,root,true),true,command)
+  }
+  for (const command of ["git push origin feature/example","git tag v1.2.3","gh api -X PATCH repos/team/project/git/refs/heads/main",
+    "./.opencode/heavy-slot -- other-command"]) {
+    assert.equal(shellRule(command,buildRules)?.effect,"ask",command)
+  }
+  const askRead = {action:"shell",resource:readApi,effect:"ask"}
+  assert.equal(shellRule(readApi,mergeRules(policy,"build",root,[askRead]))?.effect,"ask")
   assert.ok(checkCommand(policy,"reviewer","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"architect","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"reviewer","./.opencode/check.sh --write",root))

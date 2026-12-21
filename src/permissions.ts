@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { homedir } from "node:os"
+import { isRoutineShell, routineShell } from "./routine-shell.ts"
 
 export const readers = new Set(["architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance"])
 export const writers = new Set(["build", "implementer", "implementer-light", "implementer-deep"])
@@ -551,6 +552,7 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   const allow = (action: string, resource: string) => rules.push({action,resource,effect:"allow"})
   rules.push({action:"*",resource:"*",effect:"ask"})
   for (const cmd of baseShell) allow("shell",cmd)
+  for (const cmd of routineShell(writers.has(id))) allow("shell",cmd)
   for (const action of ["read","glob","grep"]) allow(action,"*")
   if (writers.has(id)) allow("edit","*")
   if (id === "build") {
@@ -682,6 +684,7 @@ export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolea
 }
 
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
+  if (isRoutineShell(cmd, writers.has(role))) return night && !diagnosticStage(policy,role,cmd,root)
   if (baseShell.some(pattern=>matches(pattern,cmd))) return !diagnosticStage(policy,role,cmd,root)
   if (ownerAllows(policy,role,cmd,night)) return false
   if (/^git add\b/.test(cmd)) {
