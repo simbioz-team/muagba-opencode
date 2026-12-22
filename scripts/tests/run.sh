@@ -2946,6 +2946,7 @@ OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная п�
 OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
 OUT=$(node "$HERE/branch.test.mjs" 2>&1) || fail "branch: единый источник правил веток и деревьев" "$OUT"
 OUT=$(node "$HERE/orchestrator.test.mjs" 2>&1) || fail "orchestrator: маршруты, шаги и расходы" "$OUT"
+OUT=$(node --test "$HERE/narta_handoff.test.mjs" 2>&1) || fail "orchestrator: сдача карточек Narta" "$OUT"
 OUT=$(node "$HERE/task-progress.test.mjs" 2>&1) || fail "панель задач: фичи, статусы и токены" "$OUT"
 
 # --- shell_split: класс команды без текста (журнал ожиданий) ----------------
