@@ -90,6 +90,7 @@ export async function runGate(
   root: string,
   event: "Stop" | "SubagentStop",
   timeoutMs = 1_500_000,
+  run = runScript,
 ): Promise<GateResult> {
   const started = Date.now()
   const check = join(agentDir(root), "check.sh")
@@ -98,7 +99,7 @@ export async function runGate(
   }
   const before = event === "SubagentStop" && existsSync(join(agentDir(root), "branch-rules.json")) &&
     git(root, "branch", "--show-current").startsWith("task/") ? treeState(root) : undefined
-  const result = await runScript(check, {
+  const result = await run(check, {
     cwd: root,
     timeoutMs,
     env: {
