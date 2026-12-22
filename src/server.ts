@@ -8,6 +8,8 @@ import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
 import { routineShell } from "./routine-shell.ts"
+import { hasCompiledPermissions, readPermissionRules, syncPermissions } from "./permissions-config.ts"
+import { collectPermissionSources } from "./permission-sources.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
@@ -74,6 +76,11 @@ export default Plugin.define({
   async setup(ctx) {
     const root = ctx.location.directory
     const main = projectRoot(root)
+    const configFile = join(root,"opencode.jsonc")
+    const configTemplate = readFileSync(join(PLUGIN_ROOT,"template/opencode.jsonc"),"utf8")
+    const templatePermissions = readPermissionRules(configTemplate) ?? []
+    let compiledPermissions = false
+    try { compiledPermissions = hasCompiledPermissions(configFile) } catch { /* native config reports invalid input */ }
     let permissions: ReturnType<typeof loadPolicy>
     let projectPermissions: ReturnType<typeof parseProjectPermissions>
     let invalidPolicy = false
@@ -313,6 +320,12 @@ export default Plugin.define({
       const role = event.agent ?? sessions.get(event.sessionID)?.agent ??
         ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
       const raw: string[] = (event.resources ?? []).map(String)
+      if (compiledPermissions && event.action === "shell" &&
+          raw.some(cmd => shellRule(cmd,templatePermissions)?.effect === "deny")) {
+        event.effect = "deny"
+        event.message = "MUAGBA: команда запрещена в блоке обязательных запретов opencode.jsonc"
+        return
+      }
       const initial = event.effect
       const recheck = (reason:string) => {
         event.effect = shellRecheck(permissions,night,initial,event.effect,reason,code => {
@@ -380,7 +393,7 @@ export default Plugin.define({
             !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
         // A validated, single daytime test invocation already passed both rule checks.
         if (!verifiedPython && event.action === "shell" && event.effect === "allow" &&
-            (!resources.length || resources.some((cmd,i) =>
+            (night || !compiledPermissions) && (!resources.length || resources.some((cmd,i) =>
               !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
                 needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
                   directories[i]?.dir ?? (cmd.startsWith("ruff ") ? call?.cwd : undefined) ?? root,night))))) {
@@ -849,6 +862,37 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
+    const syncEnabled = !invalidPolicy && !projectPermissions && root === main && existsSync(configFile)
+    let mcpDefinitions = new Map()
+    if (syncEnabled) await ctx.mcp.transform(editor => {
+      mcpDefinitions = new Map(editor.list())
+    })
+    let syncingPermissions = false
+    let refreshRequested = false
+    const refreshPermissions = async () => {
+      if (!syncEnabled || controller.signal.aborted) return
+      refreshRequested = true
+      if (syncingPermissions) return
+      syncingPermissions = true
+      try {
+        while (refreshRequested && !controller.signal.aborted) {
+          refreshRequested = false
+          const [plugins, mcp] = await Promise.all([ctx.plugin.list(),ctx.mcp.list()])
+          if (controller.signal.aborted) return
+          // A reload reconnects MCP servers. Do not write a temporary policy
+          // while a server is connecting: that edit would trigger another reload.
+          if (mcp.data.some(server => server.status.status === "pending")) return
+          const sources = collectPermissionSources(root,plugins.data,mcp.data,mcpDefinitions)
+          const changed = syncPermissions(configFile,configTemplate,sources)
+          compiledPermissions = hasCompiledPermissions(configFile)
+          if (changed) logEvent("permissions_sync",{sources:sources.map(source=>source.name)})
+        }
+      } catch {
+        logEvent("permissions_sync_failed",{message:"Не удалось обновить разрешения; существующий файл сохранён."})
+      } finally {
+        syncingPermissions = false
+      }
+    }
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {
@@ -963,6 +1007,8 @@ export default Plugin.define({
     void (async () => {
       try {
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
+          if (e.type === "plugin.updated" || e.type === "mcp.status.changed" || e.type === "config.updated")
+            void refreshPermissions()
           const data: any = (e as any).data ?? {}
           if (managedRun && data.sessionID) {
             try {
@@ -1297,6 +1343,9 @@ export default Plugin.define({
       }
     })()
 
+    // Wait until setup has returned; extension registries can be incomplete
+    // while OpenCode is still activating plugins for this Location.
+    setImmediate(() => void refreshPermissions())
     return () => controller.abort()
   },
 })

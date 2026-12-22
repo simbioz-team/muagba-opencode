@@ -2942,6 +2942,7 @@ OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запре�
 OUT=$(node "$HERE/location-policy.test.mjs" 2>&1) || fail "location: роли и права" "$OUT"
 OUT=$(node "$HERE/permissions.test.mjs" 2>&1) || fail "permissions: профили ролей" "$OUT"
 OUT=$(node --test "$HERE/project-permissions.test.mjs" 2>&1) || fail "permissions: шаблоны и границы рабочего каталога" "$OUT"
+OUT=$(node --test "$HERE/permissions-config.test.mjs" 2>&1) || fail "permissions: сборка проектного JSONC" "$OUT"
 OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
 OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
 OUT=$(node "$HERE/branch.test.mjs" 2>&1) || fail "branch: единый источник правил веток и деревьев" "$OUT"
