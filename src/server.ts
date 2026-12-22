@@ -7,6 +7,9 @@ import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
+import { routineShell } from "./routine-shell.ts"
+import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
+import { registerProjectPermissions } from "./project-permission-hooks"
 import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
@@ -72,9 +75,12 @@ export default Plugin.define({
     const root = ctx.location.directory
     const main = projectRoot(root)
     let permissions: ReturnType<typeof loadPolicy>
+    let projectPermissions: ReturnType<typeof parseProjectPermissions>
     let invalidPolicy = false
-    try { permissions = loadPolicy(main) }
-    catch { invalidPolicy = true }
+    try {
+      projectPermissions = parseProjectPermissions(readPolicyFile(join(main, permissionsFile)))
+      if (!projectPermissions) permissions = loadPolicy(main)
+    } catch { invalidPolicy = true }
     const projectID = ctx.location.project?.id
     const pluginRoot = PLUGIN_ROOT
     await ctx.rpc.register(Progress, {
@@ -145,7 +151,7 @@ export default Plugin.define({
     // plugin-root. Скрипт сам берёт окно блокировки и молчит, если версия та же.
     let syncReport = ""
     try {
-      if (root === main || !permissions) {
+      if (root === main || (!permissions && !projectPermissions)) {
         const sync = await runScript(join(pluginRoot, "scripts", "template_sync.py"), {
           cwd: root,
           input: JSON.stringify({ cwd: root }),
@@ -177,6 +183,7 @@ export default Plugin.define({
         noteMorning("question", [], event.sessionID)
         throw new Error("muagba night: вопрос отложен до утра, продолжи независимую работу")
       }
+      if (projectPermissions) return
       if (!nightMode(event.sessionID) && guardsOff(root)) return
       const input = event.input ?? {}
       const dir = agentDir(root)
@@ -268,6 +275,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.hook("execute.after", async (event: any) => {
+      if (projectPermissions) return
       const key = callKey(event.sessionID,event)
       const before = treeLists.get(key)
       treeLists.delete(key)
@@ -299,6 +307,7 @@ export default Plugin.define({
         event.message = "muagba: ошибка .opencode/permissions.json в основном checkout"
         return
       }
+      if (projectPermissions) return
       const night = nightMode(event.sessionID)
       if (!night && guardsOff(root)) return
       const role = event.agent ?? sessions.get(event.sessionID)?.agent ??
@@ -343,7 +352,7 @@ export default Plugin.define({
       if (verifiedPython) event.effect = "allow"
       const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
         original.length === 1 && simpleFeaturePush(original[0]) &&
-        branchStage(original[0],"allow",rules,false,true) === "allow" &&
+        branchStage(original[0],"allow",rules,false,true,true) === "allow" &&
         (inheritedPushWorktree(root,call.cwd,path) ||
           dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd,path) &&
           await matchingSiblingPolicy(root,call.cwd))
@@ -398,7 +407,7 @@ export default Plugin.define({
           path, resources,
           { cwd: call?.cwd ?? root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
             local: scoped && trusted ? (cmd,branch) => {
-              const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build")
+              const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build",!night)
               if (decision === "ask") pending.push(cmd)
               return decision
             } : undefined },
@@ -476,7 +485,7 @@ export default Plugin.define({
           agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
         })
         if (permissions) {
-          const grants = baseShell.map(resource=>({action:"shell",resource,effect:"allow"}))
+          const grants = [...baseShell, ...routineShell(false)].map(resource=>({action:"shell",resource,effect:"allow"}))
           for (const id of ["general","explore","plan"]) {
             if (roleBodies.has(id)) continue
             editor.update(id,(agent:any)=>{
@@ -494,7 +503,7 @@ export default Plugin.define({
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
             if (permissions) {
               agent.permissions = mergeRules(permissions,id,root,agent.permissions)
-            } else if (READ_ONLY_ROLES.has(id)) {
+            } else if (!projectPermissions && READ_ONLY_ROLES.has(id)) {
               agent.permissions = [
                 { action: "read", resource: "*", effect: "allow" },
                 { action: "glob", resource: "*", effect: "allow" },
@@ -677,8 +686,11 @@ export default Plugin.define({
       })
     })
 
-    const managedRun = managed(ctx, root, listModels, !!permissions)
+    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions))
     if (managedRun) {
+      await ctx.tool.hook("execute.before", (event: any) => {
+        managedRun.engine.assertManagedDispatch(event.tool, event.sessionID)
+      })
       await ctx.command.transform((editor: any) => {
         editor.add({
           name: "muagba-base/routing",
@@ -756,7 +768,7 @@ export default Plugin.define({
             }
           }
           const verify = await prepareLocation(ctx, root, directory ?? root, input.agent)
-          const model = permissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
+          const model = permissions || projectPermissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
           const child = await ctx.session.create({
             parentID: context.sessionID,
             agent: input.agent,
@@ -827,6 +839,15 @@ export default Plugin.define({
         // Morning report is best-effort.
       }
     }
+    let projectRunner: Awaited<ReturnType<typeof registerProjectPermissions>> | undefined
+    if (projectPermissions) {
+      try {
+        projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
+          night: nightMode, defer: noteMorning })
+      } catch {
+        invalidPolicy = true
+      }
+    }
     const controller = new AbortController()
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
@@ -852,6 +873,7 @@ export default Plugin.define({
     }
 
     const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
+      if (invalidPolicy || (projectPermissions && (!projectRunner || location !== root))) return
       const event = meta.parentID ? "SubagentStop" : "Stop"
       const state = treeState(location)
 
@@ -880,7 +902,7 @@ export default Plugin.define({
         }
       }
 
-      const result = await runGate(location, event, gateTimeoutMs)
+      const result = await runGate(location, event, gateTimeoutMs, projectRunner)
       const failure = result.ok ? undefined : recordGateFailure(root, result)
       const diagnostic = failure ? {
         output_tail: failure.outputTail.slice(-400),
