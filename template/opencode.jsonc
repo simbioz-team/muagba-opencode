@@ -5,6 +5,8 @@
   // deny идут последними, а исключения из deny (например, .env.example) — ещё
   // позже. Проект дополняет список своими командами.
   "permissions": [
+    { "action": "*", "resource": "*", "effect": "allow" },
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
     { "action": "read", "resource": "*", "effect": "allow" },
 
     // --- чтение, поиск, навигация и диагностика ---
@@ -99,6 +101,8 @@
     { "action": "shell", "resource": "gh run list *", "effect": "allow" },
     { "action": "shell", "resource": "gh run view *", "effect": "allow" },
     { "action": "shell", "resource": "gh run watch *", "effect": "allow" },
+    { "action": "shell", "resource": "gh api *", "effect": "ask" },
+    { "action": "shell", "resource": "gh api --method GET -- repos/*", "effect": "allow" },
     { "action": "shell", "resource": "gh issue *", "effect": "allow" },
     { "action": "shell", "resource": "gh label *", "effect": "allow" },
     { "action": "shell", "resource": "docker version *", "effect": "allow" },
@@ -136,6 +140,7 @@
     // --- ask: обычный push спрашивает человека; main и force — deny ниже ---
     { "action": "shell", "resource": "git push", "effect": "ask" },
     { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr merge *", "effect": "ask" },
 
     // --- deny: необратимое и секреты; последнее совпавшее правило выигрывает ---
     { "action": "read", "resource": "*.env", "effect": "deny" },
@@ -149,10 +154,19 @@
     { "action": "shell", "resource": "git push * main*", "effect": "deny" },
     { "action": "shell", "resource": "git push origin main*", "effect": "deny" },
     { "action": "shell", "resource": "git push * HEAD:main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * develop*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *:develop*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *:main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *--force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
     { "action": "shell", "resource": "git push --no-verify*", "effect": "deny" },
     { "action": "shell", "resource": "git push * --no-verify*", "effect": "deny" },
     { "action": "shell", "resource": "git tag *", "effect": "deny" },
     { "action": "shell", "resource": "gh release *", "effect": "deny" },
+    { "action": "shell", "resource": "gh repo delete *", "effect": "deny" },
+    { "action": "shell", "resource": "dropdb *", "effect": "deny" },
+    { "action": "shell", "resource": "psql *DROP DATABASE*", "effect": "deny" },
+    { "action": "shell", "resource": "psql *drop database*", "effect": "deny" },
     { "action": "shell", "resource": "gh issue delete *", "effect": "deny" },
     { "action": "shell", "resource": "gh label delete *", "effect": "deny" },
     { "action": "shell", "resource": "docker compose down -v*", "effect": "deny" },
@@ -162,7 +176,9 @@
     { "action": "shell", "resource": "rsync *:*", "effect": "deny" },
 
     // --- исключение: образец переменных не секрет ---
-    { "action": "read", "resource": "*.env.example", "effect": "allow" }
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "shell", "resource": "git tag --list *", "effect": "allow" },
+    { "action": "shell", "resource": "git tag -l *", "effect": "allow" }
   ],
 
   "compaction": {
