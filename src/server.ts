@@ -862,7 +862,7 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
-    const syncEnabled = !invalidPolicy && !projectPermissions && root === main && existsSync(configFile)
+    const syncEnabled = !invalidPolicy && !projectPermissions && existsSync(configFile)
     let mcpDefinitions = new Map()
     if (syncEnabled) await ctx.mcp.transform(editor => {
       mcpDefinitions = new Map(editor.list())
