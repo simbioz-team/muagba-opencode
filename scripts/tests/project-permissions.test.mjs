@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { PLUGIN_ROOT } from "../../src/config.ts"
+import { createPermissionHooks } from "../../src/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
@@ -39,6 +41,64 @@ function fixture(t) {
   symlinkSync(other, join(root, "link"))
   return { root, other }
 }
+
+test("v1 runtime keeps path protection, role restrictions and compiled denials", async t => {
+  const { root } = fixture(t)
+  writeFileSync(join(root, ".opencode/protected-paths.txt"), "protected.md\n")
+  let compiled = false
+  const hooks = createPermissionHooks({}, {
+    root, main: root, pluginRoot: PLUGIN_ROOT, projectMode: false,
+    permissions: { version: 1, profiles: [] },
+    templatePermissions: [{ action: "shell", resource: "fixture-command *", effect: "deny" }],
+    compiledPermissions: () => compiled, invalidPolicy: () => false, nightMode: () => false,
+    sessionAgent: () => "reviewer", noteMorning: () => {}, logEvent: () => {},
+  })
+  await hooks.before({ tool: "edit", sessionID: "test", input: { path: "ordinary.txt" } })
+  await assert.rejects(hooks.before({ tool: "edit", sessionID: "test", input: { path: "protected.md" } }),
+    /защищённый шаблон/)
+
+  const evaluate = async (action, resource, effect, agent) => {
+    const event = { action, resources: [resource], effect, agent, sessionID: "test" }
+    await hooks.evaluate(event)
+    return event
+  }
+  assert.equal((await evaluate("edit", "ordinary.txt", "allow")).effect, "deny")
+  assert.equal((await evaluate("read", ".env.local", "allow")).effect, "deny")
+  assert.equal((await evaluate("read", ".env.example", "allow")).effect, "allow")
+  assert.equal((await evaluate("shell", "node --version", "allow", "build")).effect, "allow")
+  assert.equal((await evaluate("shell", "fixture-command test", "ask", "build")).effect, "ask")
+  compiled = true
+  assert.match((await evaluate("shell", "fixture-command test", "allow", "build")).message, /обязательных запретов/)
+})
+
+test("v2 bypasses v1-only checks but still defers night questions and blocks invalid policy", async t => {
+  const { root } = fixture(t)
+  let invalid = false
+  let night = false
+  const deferred = []
+  const hooks = createPermissionHooks({}, {
+    root, main: root, pluginRoot: PLUGIN_ROOT, projectMode: true, permissions: undefined,
+    templatePermissions: [], compiledPermissions: () => false, invalidPolicy: () => invalid,
+    nightMode: () => night, sessionAgent: () => "reviewer",
+    noteMorning: (...args) => deferred.push(args), logEvent: () => {},
+  })
+  const edit = { tool: "edit", sessionID: "test", input: { path: ".env.local" } }
+  const permission = { action: "read", resources: [".env.local"], effect: "allow", sessionID: "test" }
+  await hooks.before(edit)
+  await hooks.evaluate(permission)
+  assert.equal(permission.effect, "allow")
+  const role = { permissions: [] }
+  hooks.applyRole("reviewer", role)
+  assert.deepEqual(role.permissions, [])
+
+  night = true
+  await assert.rejects(hooks.before({ tool: "question", sessionID: "test" }), /до утра/)
+  assert.deepEqual(deferred, [["question", [], "test"]])
+  invalid = true
+  await assert.rejects(hooks.before(edit), /проверьте .opencode\/permissions.json/)
+  await hooks.evaluate(permission)
+  assert.equal(permission.effect, "deny")
+})
 
 test("scope uses the real path and a patch includes its move destination", t => {
   const { root, other } = fixture(t)
