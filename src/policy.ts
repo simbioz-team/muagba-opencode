@@ -151,6 +151,7 @@ export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
 }
 type Options = {
   cwd: string; env?: Record<string, string | undefined>
+  protectedPushOnly?: boolean
   // OpenCode supplies one aggregate effect. An allow on push may discharge
   // only its own question, never an unknown neighbour's.
   local?: (command: string, branch: Effect | undefined) => Effect
@@ -203,6 +204,7 @@ export async function evaluateBranchPolicy(
         tool_name: "Bash",
         tool_input: { command },
         cwd: options.cwd,
+        protected_push_only: options.protectedPushOnly,
       }),
       options.cwd,
       options.env,

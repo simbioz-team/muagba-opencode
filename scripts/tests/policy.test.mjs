@@ -3,7 +3,7 @@
 // команды. Запуск: node scripts/tests/policy.test.mjs
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -29,14 +29,32 @@ assert.deepEqual(shellParts(add),[add])
 assert.deepEqual(shellParts(add+" && other"),[add,"other"])
 assert.equal(shellParts("git -C ../task add src/{a,$(id)}.py"),null)
 execFileSync("git", ["init", "-q"], { cwd: dir })
+const git = (cwd,...args) => execFileSync("git",["-C",cwd,...args],{stdio:"pipe"})
+const remote = join(dir,"origin.git")
+git(dir,"init","--bare","-q",remote)
+git(dir,"remote","add","origin",remote)
+git(dir,"-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture","--allow-empty")
+git(dir,"branch","feature/x")
 
 const decide = async (command) => {
   const result = await evaluateBranchPolicy(policyPath, [command], { cwd: dir })
   return result?.decision ?? null
 }
 
-assert.equal(await decide("git push origin feature/x"), "allow", "пуш в ветку фичи")
-assert.equal(await decide("git push origin main"), "ask", "пуш в защищённую ветку")
+assert.equal(await decide("git push origin feature/x"), null, "проект не задал правила")
+const branchRules = JSON.parse(readFileSync(new URL("../../template/.opencode/branch-rules.json", import.meta.url)))
+branchRules.protected = ["stable","integration"]
+branchRules.delivery.base = "integration"
+mkdirSync(join(dir,".opencode"))
+writeFileSync(join(dir,".opencode/branch-rules.json"),JSON.stringify(branchRules))
+assert.equal(await decide("git push origin feature/x"), "allow")
+assert.equal(await decide("git push origin stable"), "deny")
+assert.equal(await decide("git push origin feature/x:refs/heads/integration"), "deny")
+git(dir,"config","remote.origin.push","refs/heads/feature/x:refs/heads/stable")
+assert.equal(await decide("git push"), "deny", "защищённое назначение из настроек Git")
+git(dir,"config","--unset","remote.origin.push")
+assert.equal(await decide("gh pr create --head feature/x --base integration"), "allow")
+assert.equal(await decide("gh pr create --head feature/x --base develop"), "ask")
 const push = "git push origin feature/x"
 assert.equal(timeoutCommand("timeout --foreground -k 5s 3m git status"),"git status")
 assert.equal(timeoutCommand("timeout 1 git push origin main"),"git push origin main")
@@ -66,16 +84,14 @@ assert.equal(
   "без файла политика не действует",
 )
 
-const git = (cwd,...args) => execFileSync("git",["-C",cwd,...args],{stdio:"pipe"})
 const worktrees = join(dir,".opencode/worktrees")
 const checkout = join(worktrees,"feature")
-const remote = join(dir,"origin.git")
 const feature = "git push -u origin feature/example"
-git(dir,"init","--bare","-q",remote)
-git(dir,"remote","add","origin",remote)
-git(dir,"-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture","--allow-empty")
 mkdirSync(worktrees,{recursive:true})
 git(dir,"worktree","add","-qb","feature/example",checkout)
+assert.equal((await evaluateBranchPolicy(policyPath,["git push origin stable"],{cwd:checkout,protectedPushOnly:true}))?.decision,"deny")
+assert.equal(await evaluateBranchPolicy(policyPath,["gh pr create --head feature/x --base integration"],
+  {cwd:checkout,protectedPushOnly:true}),null)
 assert.equal(inheritedPushWorktree(dir,checkout,policyPath),true)
 assert.equal((await evaluateBranchPolicy(policyPath,[feature],{
   cwd:checkout,local:(command,decision)=>branchStage(command,decision,rules,false,true,true),
