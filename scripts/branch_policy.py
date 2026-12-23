@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse (Bash): пуш, PR и слияние без вопроса — только для веток фич.
 
-Схема веток берётся из `.opencode/branch-rules.json` проекта. MUAGBA
-использует этот файл как базовую проверку пуша; проектный хук может
-проверять дополнительные условия публикации.
+Единственный проверяющий веток MUAGBA. Схема и условия публикации
+берутся из `.opencode/branch-rules.json` проекта.
 
 Что делает:
 - git push в защищённые ветки — deny; непроверенное назначение — ask;
@@ -32,10 +31,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
+from branch_rules import Rules, RulesError, RulesNotFound, load, match_branch
 
 # Подстановка выполняется и внутри двойных кавычек — лексер её не видит.
 SUBST = ("`", "$(")
@@ -57,11 +58,13 @@ def current_branch(cwd: str | None) -> str | None:
     return out.stdout.strip() or None
 
 
-def is_feature(branch: str | None, protected: set[str]) -> bool:
-    return bool(branch) and branch not in protected and not branch.startswith("-")
+def is_work_branch(branch: str | None, rules: Rules) -> bool:
+    matched, kind, _ = match_branch(rules, branch or "")
+    return matched and kind != "protected"
 
 
-def check_push(args: list[str], cwd: str | None, protected: set[str], remote: str) -> dict:
+def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> dict:
+    protected = set(rules.protected)
     positional = [a for a in args if not a.startswith("-")]
     explicit = {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/")
                 for spec in positional[1:]}
@@ -97,14 +100,12 @@ def check_push(args: list[str], cwd: str | None, protected: set[str], remote: st
         return decision("deny", "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
     if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
         return decision("ask", "git push: Git не подтвердил назначение только в рабочие ветки")
+    if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
+        return decision("deny", "git push: назначение не соответствует шаблонам branches")
     return decision("allow", "Git подтвердил пуш только в рабочие ветки")
 
 
-def project_policy(cwd: str | None):
-    root = Path(os.environ.get("MUAGBA_PLUGIN_ROOT") or Path(__file__).resolve().parents[3])
-    sys.path.insert(0, str(root / "scripts"))
-    from branch_rules import RulesNotFound, load
-
+def project_policy(cwd: str | None) -> Rules | None:
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, text=True, capture_output=True)
     worktree = Path(top.stdout.strip()) if top.returncode == 0 else Path(cwd or ".")
     try:
@@ -128,6 +129,56 @@ def option(args: list[str], *names: str) -> str | None:
             if a.startswith(n + "="):
                 return a.split("=", 1)[1]
     return None
+
+
+def github_json(args: list[str], cwd: str | None):
+    out = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                         text=True, timeout=4, env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+    if out.returncode:
+        raise ValueError("GitHub не подтвердил состояние PR")
+    return json.loads(out.stdout)
+
+
+def check_merge(args: list[str], cwd: str | None, opts: dict, rules: Rules) -> dict:
+    delivery = rules.delivery or {}
+    merge = delivery.get("merge")
+    if not merge:
+        return decision("deny", "слияние агентом не настроено: укажите delivery.merge в branch-rules.json")
+    method = "--" + merge["method"]
+    sha = option(args, "--match-head-commit")
+    target = [arg for arg in args if arg.isdecimal()]
+    # Check only the supported single-PR form; the SHA checked on GitHub
+    # must also be the one gh will bind to the actual merge.
+    accepted = {method, "--match-head-commit", f"--match-head-commit={sha}", sha, *target}
+    if (method not in args or not sha or not re.fullmatch(r"[a-fA-F0-9]{7,64}", sha)
+            or len(target) != 1 or any(arg not in accepted for arg in args)
+            or sum(arg == "--match-head-commit" or arg.startswith("--match-head-commit=") for arg in args) != 1):
+        return decision("deny", f"укажите номер PR, {method} и --match-head-commit <SHA>")
+    gh = ["gh", *(["-R", opts["repo"]] if "repo" in opts else [])]
+    try:
+        pr = github_json([*gh, "pr", "view", target[0], "--json",
+                          "baseRefName,headRefName,headRefOid,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"], cwd)
+        if pr["baseRefName"] != delivery["base"] or not is_work_branch(pr["headRefName"], rules):
+            return decision("deny", "ветки PR не соответствуют delivery.base и branches")
+        if pr["isDraft"] or pr["headRefOid"] != sha:
+            return decision("deny", "PR — черновик или SHA головы изменился")
+        if pr["mergeStateStatus"] != "CLEAN" or pr["reviewDecision"] not in ("", "APPROVED"):
+            return decision("deny", "GitHub ещё не подтвердил готовность PR к слиянию")
+        checks = pr["statusCheckRollup"]
+        if "workflow" in merge:
+            runs = github_json([*gh, "run", "list", "--workflow", merge["workflow"], "--commit", sha,
+                                "--event", "pull_request", "--json", "databaseId,headSha,conclusion", "--limit", "1"], cwd)
+            if not runs or runs[0]["headSha"] != sha or runs[0]["conclusion"] != "success":
+                return decision("deny", "не прошёл запуск workflow для этого SHA и события pull_request")
+            checks = github_json([*gh, "run", "view", str(runs[0]["databaseId"]), "--json", "jobs"], cwd)["jobs"]
+        for name in merge["requiredChecks"]:
+            matching = [check for check in checks if (check.get("name") or check.get("context")) == name]
+            if not matching or any((check.get("conclusion") or check.get("state") or "").upper() != "SUCCESS"
+                                   for check in matching):
+                return decision("deny", f"обязательная проверка не прошла: {name}")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return decision("deny", "не удалось подтвердить состояние PR через GitHub")
+    return decision("allow", "PR соответствует branch-rules.json и условиям GitHub")
 
 
 def split(cmd: str) -> tuple[list[list[str]], bool]:
@@ -185,19 +236,19 @@ def parse(seg: list[str]) -> tuple[str, list[str], dict]:
     return tool, rest, opts
 
 
-def touches_remote(seg: list[str], push_only: bool = False) -> bool:
+def touches_remote(seg: list[str]) -> bool:
     tool, rest, _ = parse(seg)
     if tool in WRAPPERS and "-c" in rest:
         inner = rest[rest.index("-c") + 1:rest.index("-c") + 2]
         try:
-            return any(touches_remote(s, push_only) for s in split(inner[0])[0]) if inner else False
+            return any(touches_remote(s) for s in split(inner[0])[0]) if inner else False
         except ValueError:
             return True
-    return (tool == "git" and rest[:1] == ["push"]) or (not push_only and
+    return (tool == "git" and rest[:1] == ["push"]) or (
         tool == "gh" and rest[:1] == ["pr"] and rest[1:2] in (["create"], ["merge"]))
 
 
-def judge(cmd: str, cwd: str | None, push_only: bool = False) -> dict | None:
+def judge(cmd: str, cwd: str | None) -> dict | None:
     try:
         segs, ops = split(cmd)
     except ValueError:
@@ -205,18 +256,15 @@ def judge(cmd: str, cwd: str | None, push_only: bool = False) -> dict | None:
     if not segs:
         return None
     tool, rest, opts = parse(segs[0])
-    if push_only and not any(touches_remote(s, push_only=True) for s in segs):
-        return None
     if not any(touches_remote(s) for s in segs):
         return None
     policy_cwd = os.path.join(cwd or ".", opts["-C"]) if "-C" in opts else cwd
     try:
         rules = project_policy(policy_cwd)
-    except Exception as error:
+    except (OSError, RulesError) as error:
         return decision("deny", f"не удалось прочитать branch-rules.json: {error}")
     if rules is None:
         return None
-    protected = set(rules.protected)
     base_branch = rules.delivery.get("base") if rules.delivery else None
     wrapped = tool in WRAPPERS
     single = len(segs) == 1 and not ops and not wrapped and not any(m in cmd for m in SUBST)
@@ -245,34 +293,26 @@ def judge(cmd: str, cwd: str | None, push_only: bool = False) -> dict | None:
         if any(char in cmd for char in "$`\\*?[]{}~"):
             return decision("ask", "git push: назначение зависит от оболочки")
         remote = (rules.delivery or {}).get("remote") or "origin"
-        return check_push(words[2:], cwd, protected, remote)
-
-    if not base_branch:
-        return decision("ask", "маршрут PR не задан в delivery.base")
+        return check_push(words[2:], cwd, rules, remote)
 
     if tool == "gh" and sub == ["pr", "create"]:
+        if not base_branch:
+            return decision("ask", "маршрут PR не задан в delivery.base")
+        if (os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\") or
+                any(sum(arg in names or any(arg.startswith(name + "=") for name in names)
+                        for arg in words[3:]) > 1 for names in (("--base", "-B"), ("--head", "-H")))):
+            return decision("ask", "не удалось однозначно определить ветки PR")
         base = option(words, "--base", "-B")
         head = option(words, "--head", "-H") or current_branch(cwd)
-        if base == base_branch and is_feature(head, protected):
+        if base == base_branch and is_work_branch(head, rules):
             return decision("allow", f"PR из ветки фичи {head} в {base_branch}")
         return decision("ask", f"PR {head or '?'} → {base or 'ветка по умолчанию'}: "
                                f"без вопроса — только из ветки фичи в {base_branch} с явным --base {base_branch}")
 
     if tool == "gh" and sub == ["pr", "merge"]:
-        if "--admin" in words:
-            return decision("ask", "gh pr merge --admin — решает человек")
-        target = next((w for w in words[3:] if not w.startswith("-")), None)
-        view = ["gh", *(["-R", opts["repo"]] if "repo" in opts else []), "pr", "view",
-                *([target] if target else []), "--json", "baseRefName,headRefName"]
-        out = subprocess.run(view, cwd=cwd, capture_output=True, text=True)
-        try:
-            pr = json.loads(out.stdout)
-        except json.JSONDecodeError:
-            return decision("ask", "не удалось узнать ветки PR — решает человек")
-        base, head = pr.get("baseRefName"), pr.get("headRefName")
-        if base == base_branch and is_feature(head, protected):
-            return decision("allow", f"слияние PR {head} → {base_branch}")
-        return decision("ask", f"слияние PR {head} → {base}: без вопроса — только из ветки фичи в {base_branch}")
+        if os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\*?[]{}~"):
+            return decision("deny", "невозможно подтвердить параметры запуска gh pr merge")
+        return check_merge(words[3:], cwd, opts, rules)
 
     return None
 
@@ -280,7 +320,7 @@ def judge(cmd: str, cwd: str | None, push_only: bool = False) -> dict | None:
 def main() -> None:
     data = json.load(sys.stdin)
     cmd = (data.get("tool_input") or {}).get("command") or ""
-    result = judge(cmd, data.get("cwd"), data.get("protected_push_only", False))
+    result = judge(cmd, data.get("cwd"))
     if result:
         print(json.dumps(result, ensure_ascii=False))
 

@@ -12,7 +12,7 @@ import { hasCompiledPermissions, readPermissionRules, syncPermissions } from "./
 import { collectPermissionSources } from "./permission-sources.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
-import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
@@ -273,7 +273,7 @@ export default Plugin.define({
           logEvent("guard", { hook: "branch-guard", tool: "shell" })
           throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
-        if (event.id && event.messageID && (permissions || /\btimeout\b|git -[cC] /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
+        if (event.id && event.messageID && (permissions || /\b(?:push|pr\s+(?:merge|create)|timeout)\b|git -[cC] /.test(command))) {
           if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
           if (calls.size >= 512) calls.delete(calls.keys().next().value!)
           calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
@@ -336,7 +336,7 @@ export default Plugin.define({
         })
       }
       const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
-      const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
+      const publication = /\b(?:push|pr\s+(?:merge|create))\b/.test(call?.command ?? raw.join(" "))
       const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
       const parts = call ? shellParts(call.command) : null
       const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
@@ -353,13 +353,9 @@ export default Plugin.define({
         return gitDirectory(permissions!,role,root,r)
       })
       const resources = wrapped ? inner.map((r,i) => directories[i]?.command ?? gitConfigured(r) ?? r) : inner
-      const localPolicy = join(agentDir(root), "hooks", "branch_policy.py")
-      const basePolicy = join(pluginRoot,"template/.opencode/hooks/branch_policy.py")
-      const canonicalPolicy = join(agentDir(main),"hooks","branch_policy.py")
-      const customPolicy = existsSync(localPolicy) ? localPolicy : existsSync(canonicalPolicy) ? canonicalPolicy : undefined
-      const path = customPolicy ?? basePolicy
+      const path = join(pluginRoot,"scripts/branch_policy.py")
       const scoped = !!permissions && event.action === "shell" && publication &&
-        !!(customPolicy || existsSync(join(agentDir(root),"branch-rules.json")) ||
+        (existsSync(join(agentDir(root),"branch-rules.json")) ||
           existsSync(join(agentDir(main),"branch-rules.json")))
       const python = !night && initial === "ask" && permissions && call && raw.length === 1 &&
         raw[0] === call.command && projectPython(permissions,role,call.command,main,call.cwd)
@@ -369,10 +365,10 @@ export default Plugin.define({
       const verifiedPython = python && inheritsShell(raw[0],python,rules)
       if (verifiedPython) event.effect = "allow"
       const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
-        original.length === 1 && simpleFeaturePush(original[0]) &&
+        original.length === 1 && /^git push(?: |$)/.test(original[0]) &&
         branchStage(original[0],"allow",rules,false,true,true) === "allow" &&
-        (inheritedPushWorktree(root,call.cwd,path) ||
-          dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd,path) &&
+        (inheritedPushWorktree(root,call.cwd) ||
+          dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd) &&
           await matchingSiblingPolicy(root,call.cwd))
       const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean) || worktreePush) && rules.length &&
         original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
@@ -417,17 +413,11 @@ export default Plugin.define({
         }
       }
 
-      // Проектная политика веток — образец `.opencode/hooks/branch_policy.py`.
-      // Файла нет — нет и правила: схему веток проект выбирает сам.
-      if (event.action === "shell" && String(event.effect) !== "deny" && (customPolicy || publication)) {
+      if (event.action === "shell" && String(event.effect) !== "deny" && publication) {
         const pending: string[] = []
-        const context = {cwd:call?.cwd ?? root, env:{MUAGBA_PLUGIN_ROOT:pluginRoot}}
-        const protection = publication && (customPolicy || wrapped)
-          ? await evaluateBranchPolicy(basePolicy,[call?.command ?? raw.join(" ")],{...context,protectedPushOnly:true})
-          : null
-        const policy = protection && protection.decision !== "allow" ? protection : await evaluateBranchPolicy(
+        const policy = await evaluateBranchPolicy(
           path, resources,
-          { cwd: call?.cwd ?? root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
+          { cwd: call?.cwd ?? root, command:call?.command ?? raw.join(" && "),
             local: scoped && trusted ? (cmd,branch) => {
               const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build",!night)
               if (decision === "ask") pending.push(cmd)

@@ -2416,8 +2416,8 @@ rm -rf "$JW"
 # --- образец branch_policy в каркасе ----------------------------------------
 # Лежит выключенным, но проект, включивший его, получает ровно этот код —
 # значит, его тесты обязаны быть зелёными здесь.
-OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS/../template/.opencode/hooks" -q 2>&1) \
-  || fail "branch_policy: тесты образца красные" "$OUT"
+OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS" -p 'test_branch_policy.py' -q 2>&1) \
+  || fail "branch_policy: тесты проверки публикации красные" "$OUT"
 
 # --- guards_switch: человек снимает и возвращает ограничения агентов -------
 # Пометка одна на репозиторий, во всех рабочих деревьях; агенту снять нельзя;

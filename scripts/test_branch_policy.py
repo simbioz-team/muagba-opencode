@@ -1,4 +1,4 @@
-"""Тесты образца branch_policy: python3 -m unittest discover -s .opencode/hooks"""
+"""Проверки единого модуля публикации."""
 
 import json
 import subprocess
@@ -27,8 +27,11 @@ class RepoOnBranch:
             self.git("branch", name)
         config = checkout / ".opencode" / "branch-rules.json"
         config.parent.mkdir()
-        template = Path(__file__).resolve().parents[1] / "branch-rules.json"
-        config.write_bytes(template.read_bytes())
+        template = Path(__file__).resolve().parents[1] / "template/.opencode/branch-rules.json"
+        rules = json.loads(template.read_text())
+        rules["branches"].update({"fixture": "feat/<key>", "fixtureSetup": "setup/<key>"})
+        rules["delivery"]["merge"] = {"method": "merge", "requiredChecks": ["CI"]}
+        config.write_text(json.dumps(rules))
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", self.checkout, *args], check=True)
@@ -130,12 +133,19 @@ class GhPrCreate(BranchPolicyTest):
     def test_without_explicit_base_asks(self) -> None:
         self.assertEqual(self.verdict('gh pr create --head feat/x --title "t"'), "ask")
 
+    def test_conflicting_base_does_not_get_an_automatic_allow(self) -> None:
+        self.assertEqual(self.verdict("gh pr create --base develop --base=main --head feat/x"), "ask")
+
     def test_into_main_asks(self) -> None:
         self.assertEqual(self.verdict("gh pr create --base main --head develop"), "ask")
 
 
 def fake_pr(base: str, head: str) -> mock.MagicMock:
-    return mock.MagicMock(stdout=json.dumps({"baseRefName": base, "headRefName": head}))
+    return mock.MagicMock(returncode=0, stdout=json.dumps({
+        "baseRefName": base, "headRefName": head, "headRefOid": "abc1234", "isDraft": False,
+        "mergeStateStatus": "CLEAN", "reviewDecision": "APPROVED",
+        "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
+    }))
 
 
 class GhPrMerge(BranchPolicyTest):
@@ -147,19 +157,28 @@ class GhPrMerge(BranchPolicyTest):
 
     def test_feature_into_develop_allowed(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("develop", "feat/x")):
-            self.assertEqual(self.verdict("gh pr merge 5 --merge"), "allow")
+            self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "allow")
 
     def test_develop_into_main_asks(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("main", "develop")):
-            self.assertEqual(self.verdict("gh pr merge 2 --merge"), "ask")
+            self.assertEqual(self.verdict("gh pr merge 2 --merge --match-head-commit abc1234"), "deny")
 
     def test_repo_flag_is_passed_to_view(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("develop", "feat/x")) as run:
-            self.assertEqual(self.verdict("gh -R o/r pr merge 5 --merge"), "allow")
+            self.assertEqual(self.verdict("gh -R o/r pr merge 5 --merge --match-head-commit abc1234"), "allow")
             self.assertEqual(run.call_args[0][0][:3], ["gh", "-R", "o/r"])
 
-    def test_admin_asks(self) -> None:
-        self.assertEqual(self.verdict("gh pr merge 5 --merge --admin"), "ask")
+    def test_admin_and_missing_head_are_denied(self) -> None:
+        self.assertEqual(self.verdict("gh pr merge 5 --merge --admin --match-head-commit abc1234"), "deny")
+        self.assertEqual(self.verdict("gh pr merge 5 --merge"), "deny")
+
+    def test_project_required_check_must_pass(self) -> None:
+        response = fake_pr("develop", "feat/x")
+        pr = json.loads(response.stdout)
+        pr["statusCheckRollup"] = [{"name": "CI", "conclusion": "FAILURE"}]
+        response.stdout = json.dumps(pr)
+        with mock.patch.object(bp.subprocess, "run", return_value=response):
+            self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
 
 
 if __name__ == "__main__":
