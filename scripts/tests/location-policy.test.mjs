@@ -160,14 +160,27 @@ test("foreign directory, symlink and conflicting routing refuse without overwrit
   assert.equal(readFileSync(path,"utf8"), '{"version":2}')
 })
 
-test("only main checkout version 1 enables verification", async t => {
+test("no canonical config or an unknown version leaves verification disabled", async t => {
   const {root, dir, ctx, policy, put} = fixture(t)
   mkdirSync(join(dir, ".opencode"))
   put(join(dir, ".opencode/permissions.json"), {version:1})
   rmSync(policy)
-  for (const version of [undefined, 2, "1"]) {
+  for (const version of [undefined, 99, "1"]) {
     if (version) put(policy, {version})
     const verify = await prepareLocation(ctx, dir, root, "reviewer", async()=>assert.fail())
     await verify({}, "boss")
   }
+})
+
+test("version 2 verifies the real Location without requiring a blanket edit deny", async t => {
+  const { root, dir, ctx, policy, put, api } = fixture(t)
+  put(policy, { version: 2, allow: [], ask: [], deny: [] })
+  const noEditDeny = async (endpoint, where) => {
+    const result = await api(endpoint, where)
+    if (endpoint === "agent") for (const role of result.data)
+      role.permissions = role.permissions.filter(rule => rule.action !== "edit")
+    return result
+  }
+  const verify = await prepareLocation(ctx, root, dir, "reviewer", noEditDeny)
+  assert.equal(typeof verify, "function")
 })

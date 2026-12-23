@@ -129,16 +129,18 @@ export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
 }
 
 export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
-                            diagnostic:boolean, coordinator:boolean): Effect {
+                            diagnostic:boolean, coordinator:boolean, useBasePublication: boolean): Effect {
   const rule = shellRule(cmd,rules)
   if (rule?.effect === "deny" || branch === "deny") return "deny"
   if (branch === "ask") return "ask"
   if (diagnostic && rule?.effect === "allow") return "allow"
   if (!coordinator) return "ask"
-  // Only the documented delegation patterns, never a more specific ask.
+  // The trusted branch hook delegates publication to build; a project
+  // override still wins over the base fallback.
   const remote = /^(git push|gh pr create|gh pr merge) /.exec(cmd)?.[1]
   if (remote && branch === "allow" && (rule?.effect === "allow" ||
-      rule?.resource === remote+" *" && rule.action === "shell")) {
+      rule?.resource === remote+" *" && rule.action === "shell" ||
+      useBasePublication && onlyShellFallback(cmd,rules))) {
     if (remote === "git push")
       return simpleFeaturePush(cmd) ? "allow" : "ask"
     return "allow"

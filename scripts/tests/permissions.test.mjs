@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gitDirectory, loadPolicy, projectPython, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
+import { shellRule } from "../../src/policy.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -31,6 +32,26 @@ try {
   assert.equal(shellRecheck(audit,false,"allow","ask","wrapper",record),"ask")
   assert.equal(shellRecheck(audit,false,"allow","deny","wrapper",record),"deny")
   assert.deepEqual(notes,["arguments"])
+  const buildRules = roleRules(policy,"build",root)
+  const reviewRules = roleRules(policy,"reviewer",root)
+  const readApi = "gh api --method GET -- repos/team/project/actions/jobs/42/logs"
+  for (const command of [readApi,"node --test example.test.mjs","narta-mcp --help","git tag"]) {
+    assert.equal(shellRule(command,reviewRules)?.effect,"allow",command)
+    assert.equal(needsApproval(policy,"reviewer",command,root,false),false,command)
+  }
+  for (const command of ["git pull","git pull --ff-only origin develop","install -m 0644 a b",
+    "./.opencode/heavy-slot -- docker run --rm image"]) {
+    assert.equal(shellRule(command,buildRules)?.effect,"allow",command)
+    assert.equal(shellRule(command,reviewRules)?.effect,"ask",command)
+    assert.equal(needsApproval(policy,"build",command,root,false),false,command)
+    assert.equal(needsApproval(policy,"build",command,root,true),true,command)
+  }
+  for (const command of ["git push origin feature/example","git tag v1.2.3","gh api -X PATCH repos/team/project/git/refs/heads/main",
+    "./.opencode/heavy-slot -- other-command"]) {
+    assert.equal(shellRule(command,buildRules)?.effect,"ask",command)
+  }
+  const askRead = {action:"shell",resource:readApi,effect:"ask"}
+  assert.equal(shellRule(readApi,mergeRules(policy,"build",root,[askRead]))?.effect,"ask")
   assert.ok(checkCommand(policy,"reviewer","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"architect","./.opencode/check.sh",root))
   assert.ok(!checkCommand(policy,"reviewer","./.opencode/check.sh --write",root))
@@ -275,6 +296,20 @@ try {
   assert.ok(ask(sed,"reviewer"))
   assert.ok(ask("docker exec x id","reviewer"))
   assert.ok(ask("chmod +x .","reviewer"))
+  for (const command of [
+    "git ls-tree -r --name-only 193b32953 -- .opencode/check.sh docs/permissions.md",
+    "git ls-tree -rtz --full-tree --abbrev=12 HEAD -- docs",
+    "git ls-tree -d --object-only HEAD -- docs",
+    "git ls-tree --no-full-tree --long HEAD:docs permissions.md",
+    "git ls-tree --format='%(objectname)%x09%(path)' HEAD -- docs/permissions.md",
+    'git ls-tree --format "%(objectname) %(path)" HEAD',
+  ]) assert.equal(ask(command,"reviewer-deep"),false,command)
+  for (const command of [
+    "git ls-tree -r --name-only HEAD -- ../outside",
+    "git ls-tree -r --name-only HEAD -- .env",
+    "git ls-tree --output=out HEAD",
+    "git ls-tree --format='%(path)' HEAD >out",
+  ]) assert.ok(ask(command,"reviewer-deep"),command)
   git("-C",sibling,"switch","-q","--detach")
   assert.ok(ask(sed))
   const exceptions = [{action:"shell",resource:"*",effect:"ask"},
