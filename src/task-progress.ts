@@ -5,6 +5,7 @@ import { agentDir } from "./config.ts"
 import { orchestration, type Run } from "./orchestration.ts"
 import type { Scope, Usage } from "./usage.ts"
 
+// Контрольный образец T-2602 для неизменного поведения TypeScript.
 export type TaskStatus = "done" | "running" | "checking" | "blocked" | "accepted" | "pending"
 export type ProgressTask = {
   id: string
