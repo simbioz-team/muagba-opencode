@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
+import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs"
 import {execFileSync} from "node:child_process"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
+import {runInThisContext} from "node:vm"
 import {orchestration} from "../../src/orchestration.ts"
 import {route} from "../../src/routing.ts"
 import {managed} from "../../src/managed.ts"
+import {orchestrationDefinitions} from "../../src/orchestration/configuration.ts"
+import {initializeProjectConfiguration} from "../../src/configuration/index.ts"
 
 const catalog = ["cheap","deep"].map(id => ({
   providerID:"p",id,capabilities:{tools:true},variants:[{id:"low"},{id:"high"}],limit:{context:8000},
@@ -125,7 +128,7 @@ try {
     occupied:{...parent},
     otherLocation:{...parent,location:{directory:dir}},
   }
-  let child, sessions = 0, prompts = 0, mismatch = true
+  let child, sessions = 0, prompts = 0, mismatch = true, lastPrompt
   let worktreeWait, returnedDirectory, afterMove, loseAcknowledgement
   let worktreesCreated = 0
   const ctx = {
@@ -150,7 +153,8 @@ try {
         return child
       },
       move:async({directory})=>{child.location={directory}; afterMove?.(directory)},
-      prompt:async()=>{
+      prompt:async({text})=>{
+        lastPrompt = text
         prompts++
         if (loseAcknowledgement) throw new Error("Transport closed")
       },
@@ -319,6 +323,145 @@ try {
   child.outcome = "failed"
   assert.equal((await uncertain("resume")).steps[0].attempts[0].status,"failed")
   await uncertain("close",{evidence:"Worker subsequently stopped"})
+
+  // The actual managed tools read project YAML on an isolated Git project.
+  const yamlRoot = join(root,".muagba/orchestration")
+  mkdirSync(yamlRoot,{recursive:true})
+  const yaml = (name, value) => writeFileSync(join(yamlRoot,`${name}.yaml`),value)
+  yaml("config","maxPlanSteps: 3\n")
+  yaml("execution","maxAttempts: 2\n")
+  yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 1\n")
+  yaml("acceptance","reuseVerifiedEvidence: false\n")
+  yaml("parallelism","workers: 1\n")
+  yaml("reporting","detail: full\nsections: [review, acceptance]\n")
+  const yamlRouting = `active: team
+presets:
+  team:
+    profiles:
+      standard:
+        normal: [p/cheap#high]
+      advanced:
+        high: [p/deep#high]
+      expert:
+        high: [p/deep#high]
+`
+  yaml("routing",yamlRouting)
+  const yamlRun = (action,body={}) => run(action,{...body,run:"yaml"})
+  const preview = async input => JSON.parse((await tools.muagba_route.execute(input)).content)
+  assert.equal((await preview(work)).model.variant,"high")
+  rmSync(join(yamlRoot,"routing.yaml"))
+  assert.equal((await preview(work)).model.variant,"low") // Other YAML files don't disable legacy model fallback.
+  yaml("routing",yamlRouting + "roles:\n  implementation: implementer-deep\n")
+  assert.equal((await preview(work)).agent,"implementer-deep")
+  yaml("routing",yamlRouting + "roles:\n  implementation: reviewer\n")
+  await assert.rejects(preview(work),/routing\.yaml.*implementation/)
+  yaml("routing",yamlRouting)
+  yaml("acceptance","required: false\n")
+  await assert.rejects(preview(work),/acceptance\.yaml.*required/)
+  yaml("acceptance","reuseVerifiedEvidence: false\n")
+  assert.equal((await preview({kind:"review",risk:[]})).agent,"reviewer-deep")
+  assert.equal((await preview({kind:"review",risk:["transactions"]})).agent,"reviewer-deep")
+  const review = {id:"review",title:"Review",kind:"review",risk:[],needs:["S03"]}
+  const acceptance = {id:"acceptance",title:"Accept",kind:"acceptance",risk:[],needs:["review"]}
+  await assert.rejects(yamlRun("plan",{steps:[steps[0],review,acceptance,{...acceptance,id:"extra"}]}),/1–3 steps/)
+  const otherStep = {...steps[0],id:"S04",resources:["other.ts"]}
+  await yamlRun("plan",{steps:[steps[0],review,acceptance]})
+  const parallelScope = {...scope,task:"parallel",run:"yaml"}
+  const parallel = async (action, body={}) => JSON.parse((await tools.muagba_run.execute(
+    {...parallelScope,action,...body},{sessionID:"unrelated"})).content)
+  await parallel("plan",{steps:[otherStep]})
+  const yamlWrite = await yamlRun("dispatch",{...job,branch:"fix/yaml-writer"})
+  const parallelJob = {...job,step:"S04"}
+  await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel"}), /limit/)
+  await assert.rejects(yamlRun("dispatch",{...job,step:"review",branch:undefined}),/not ready/)
+  yaml("routing","presets: [bad]\n")
+  await assert.rejects(preview(work),/routing\.yaml.*presets/)
+  assert.equal((await yamlRun("status")).steps[0].attempts[0].route.model.variant,"high")
+  const legacyFile = join(root,".opencode/routing.json")
+  renameSync(yamlRoot,join(dir,"profiles-removed"))
+  renameSync(legacyFile,join(dir,"legacy-removed"))
+  const reloaded = managed(ctx,root,async()=>catalog)
+  const reloadedScope = {...scope,run:"yaml"}
+  assert.throws(() => reloaded.engine.assertManagedDispatch("subagent","boss"),/Use muagba_run/)
+  assert.equal(reloaded.engine.control(reloadedScope,"boss","status",{}).steps[0].attempts[0].status,"running")
+  writeFileSync(join(yamlWrite.directory,"result.txt"),"yaml result")
+  git(yamlWrite.directory,"add","result.txt")
+  git(yamlWrite.directory,"commit","-qm","yaml result")
+  assert.equal(await reloaded.complete(yamlWrite.sessionID,child),true)
+  await yamlRun("accept",{step:"S03",attempt:1,evidence:"verified YAML change"})
+  renameSync(join(dir,"profiles-removed"),yamlRoot)
+  renameSync(join(dir,"legacy-removed"),legacyFile)
+  yaml("routing",yamlRouting)
+  // The execution cap also applies when failed reservations don't count as review cycles.
+  mismatch = true
+  for (const attempt of [1,2]) {
+    await assert.rejects(parallel("dispatch",{...parallelJob,branch:`fix/yaml-parallel-${attempt}`}),/Unexpected child/)
+    await parallel("rework",{step:"S04",attempt,reason:"infrastructure",evidence:"model mismatch"})
+  }
+  await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel-3"}),/limit/)
+  await parallel("close",{evidence:"Attempt limit confirmed"})
+  mismatch = false
+  const reviewJob = {step:"review",prompt:"Independent review",base:git(yamlWrite.directory,"rev-parse","HEAD")}
+  for (const attempt of [1,2]) {
+    const assigned = await yamlRun("dispatch",reviewJob)
+    assert.equal(assigned.agent,"reviewer-deep")
+    await plugin.complete(assigned.sessionID,child)
+    if (attempt === 1) await yamlRun("rework",{step:"review",attempt,evidence:"Need a second review"})
+    else await assert.rejects(yamlRun("rework",{step:"review",attempt,evidence:"Still unclear"}),/rework.*owner/i)
+  }
+  await yamlRun("accept",{step:"review",attempt:2,evidence:"independent review passed"})
+  const acceptedJob = await yamlRun("dispatch",{...reviewJob,step:"acceptance",prompt:"Check agreed criteria"})
+  assert.equal(acceptedJob.agent,"acceptance")
+  assert.match(lastPrompt,/Do not reuse previous verification/)
+  await plugin.complete(acceptedJob.sessionID,child)
+  await yamlRun("accept",{step:"acceptance",attempt:1,evidence:"criteria checked independently"})
+  const payload = {summary:{done:"Implemented YAML",checked:"Targeted tests passed"},
+    pull_request:"https://github.com/acme/project/pull/42"}
+  const detailed = await yamlRun("report",payload)
+  assert.equal(detailed.complete,true)
+  assert.equal(detailed.handoff.pull_request,payload.pull_request)
+  assert.equal(detailed.handoff.summary.done,payload.summary.done)
+  assert.match(detailed.handoff.summary.checked,/Targeted tests passed[\s\S]*criteria checked independently/)
+  assert.equal(detailed.sections.review[0].attempts.length,2)
+  assert.ok(detailed.sections.acceptance)
+  yaml("reporting","detail: summary\nsections: []\n")
+  const terse = await yamlRun("report",payload)
+  assert.deepEqual(terse.sections,{})
+  assert.deepEqual(terse.handoff,detailed.handoff)
+  const source = readFileSync(new URL("../../skills/run/narta-handoff.js",import.meta.url),"utf8")
+  const submit = runInThisContext(`${source}\nsubmitNartaHandoff`)
+  const submission = {...terse.handoff,task_id:"2b6f2500-2399-4aea-a0bf-c07bd37a90b9",idempotency_key:"yaml"}
+  const handoffResult = await submit({submit_for_review:async input => {
+    assert.deepEqual(input,submission)
+    throw new Error("Narta: acceptance criterion not confirmed")
+  }},[submission])
+  assert.equal(handoffResult.complete,false)
+  assert.match(handoffResult.results[0].detail,/acceptance criterion not confirmed/)
+  await yamlRun("close")
+  const batch = (action,body={}) => run(action,{...body,run:"yaml-batch"})
+  await batch("plan",{steps:[steps[0],otherStep]})
+  const batchResult = await batch("advance",{jobs:[
+    {...job,branch:"fix/yaml-batch-1"},
+    {...parallelJob,branch:"fix/yaml-batch-2"},
+  ]})
+  assert.equal(batchResult.filter(item => item.sessionID).length,1)
+  assert.match(batchResult.find(item => item.error).error,/limit/)
+  child.outcome = "failed"
+  await batch("resume")
+  await batch("close",{evidence:"Only one concurrent reservation"})
+  rmSync(yamlRoot,{recursive:true})
+
+  const installed = join(dir,"installed")
+  const installedProfile = join(installed,".muagba/orchestration")
+  mkdirSync(installedProfile,{recursive:true})
+  writeFileSync(join(installedProfile,"routing.yaml"),yamlRouting)
+  const {version} = JSON.parse(readFileSync(new URL("../../package.json",import.meta.url),"utf8"))
+  initializeProjectConfiguration(installed,version,orchestrationDefinitions())
+  const installedTools = {}
+  managed(ctx,installed,async()=>catalog).register({add:t=>{installedTools[t.name]=t}})
+  assert.equal(JSON.parse((await installedTools.muagba_route.execute(work)).content).model.variant,"high")
+  writeFileSync(join(installed,".muagba/defaults/orchestration/parallelism.yaml"),"workers: 100\n")
+  await assert.rejects(installedTools.muagba_route.execute(work),/parallelism\.yaml.*базовые настройки изменены/)
 
   const limitedScope = {...scope,task:"limit",run:"active-preset"}
   const limitedWork = [
