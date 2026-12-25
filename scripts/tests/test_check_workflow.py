@@ -38,6 +38,8 @@ def test_legacy_hook_and_setup_registry_are_checked_for_the_files_they_consume()
     assert {"documentation", "question-bank"} <= set(
         select_checks(configuration, "merge_to_develop", ["scripts/setup_state.py"]),
     )
+    for path in ("night/base.json", "template/.opencode/opencode-night", "scripts/project-sandbox.py"):
+        assert "node-tests" in select_checks(configuration, "merge_to_develop", [path])
 
 
 def test_changes_include_deleted_and_untracked_paths(tmp_path):
