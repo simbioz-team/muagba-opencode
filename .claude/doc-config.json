@@ -17,7 +17,8 @@
     "docs/structure.md",
     "docs/workflow.md",
     "docs/definition-of-done.md",
-    "docs/decisions/adr-0023-muagba-product-boundary.md"
+    "docs/decisions/adr-0023-muagba-product-boundary.md",
+    "docs/update-diagnostics.md"
   ],
   "exclude": ["docs/INDEX.md", "docs/TAGS.md"]
 }
