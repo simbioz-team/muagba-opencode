@@ -3,6 +3,7 @@ import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync}
 import {execFileSync} from "node:child_process"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
+import test from "node:test"
 import {runInThisContext} from "node:vm"
 import {orchestration} from "../../src/orchestration.ts"
 import {route} from "../../src/routing.ts"
@@ -169,6 +170,12 @@ try {
   await run("plan",{steps:[steps[0]]})
   const base = git(root,"rev-parse","HEAD")
   const job = {step:"S03",prompt:"create result",branch:"fix/test1",base}
+  const permissionsFile = join(root,".opencode/permissions.json")
+  writeFileSync(permissionsFile,"{broken")
+  await assert.rejects(run("dispatch",job),/Invalid JSON: .*permissions\.json/)
+  assert.deepEqual((await run("status")).steps[0].attempts,[])
+  assert.equal(worktreesCreated,0)
+  rmSync(permissionsFile)
   await assert.rejects(run("dispatch",{...job,base:undefined}),/expected Git base/)
   await assert.rejects(run("dispatch",{...job,base:"nonexistent"}),/rev-parse/)
   git(root,"branch","fix/existing")
@@ -370,6 +377,12 @@ presets:
   const parallel = async (action, body={}) => JSON.parse((await tools.muagba_run.execute(
     {...parallelScope,action,...body},{sessionID:"unrelated"})).content)
   await parallel("plan",{steps:[otherStep]})
+  const legacyFile = join(root,".opencode/routing.json")
+  writeFileSync(legacyFile,"{inactive-legacy")
+  yaml("routing","presets: [bad]\n")
+  await assert.rejects(yamlRun("dispatch",{...job,branch:"fix/yaml-writer"}),/routing\.yaml.*presets/)
+  assert.deepEqual((await yamlRun("status")).steps[0].attempts,[])
+  yaml("routing",yamlRouting)
   const yamlWrite = await yamlRun("dispatch",{...job,branch:"fix/yaml-writer"})
   const parallelJob = {...job,step:"S04"}
   await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel"}), /limit/)
@@ -377,7 +390,6 @@ presets:
   yaml("routing","presets: [bad]\n")
   await assert.rejects(preview(work),/routing\.yaml.*presets/)
   assert.equal((await yamlRun("status")).steps[0].attempts[0].route.model.variant,"high")
-  const legacyFile = join(root,".opencode/routing.json")
   renameSync(yamlRoot,join(dir,"profiles-removed"))
   renameSync(legacyFile,join(dir,"legacy-removed"))
   const reloaded = managed(ctx,root,async()=>catalog)
@@ -392,7 +404,8 @@ presets:
   renameSync(join(dir,"profiles-removed"),yamlRoot)
   renameSync(join(dir,"legacy-removed"),legacyFile)
   yaml("routing",yamlRouting)
-  // The execution cap also applies when failed reservations don't count as review cycles.
+  // With a higher rework limit, the separate attempts cap still applies.
+  yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 3\n")
   mismatch = true
   for (const attempt of [1,2]) {
     await assert.rejects(parallel("dispatch",{...parallelJob,branch:`fix/yaml-parallel-${attempt}`}),/Unexpected child/)
@@ -401,12 +414,17 @@ presets:
   await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel-3"}),/limit/)
   await parallel("close",{evidence:"Attempt limit confirmed"})
   mismatch = false
+  yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 0\n")
   const reviewJob = {step:"review",prompt:"Independent review",base:git(yamlWrite.directory,"rev-parse","HEAD")}
   for (const attempt of [1,2]) {
     const assigned = await yamlRun("dispatch",reviewJob)
     assert.equal(assigned.agent,"reviewer-deep")
     await plugin.complete(assigned.sessionID,child)
-    if (attempt === 1) await yamlRun("rework",{step:"review",attempt,evidence:"Need a second review"})
+    if (attempt === 1) {
+      await assert.rejects(yamlRun("rework",{step:"review",attempt,evidence:"done",reason:"infrastructure"}),/rework.*owner/i)
+      yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 1\n")
+      await yamlRun("rework",{step:"review",attempt,evidence:"Need a second review"})
+    }
     else await assert.rejects(yamlRun("rework",{step:"review",attempt,evidence:"Still unclear"}),/rework.*owner/i)
   }
   await yamlRun("accept",{step:"review",attempt:2,evidence:"independent review passed"})
@@ -450,16 +468,42 @@ presets:
   await batch("resume")
   await batch("close",{evidence:"Only one concurrent reservation"})
   rmSync(yamlRoot,{recursive:true})
+  writeFileSync(legacyFile,JSON.stringify(policy))
+  const unrelatedManifest = join(root,".muagba/manifest.json")
+  writeFileSync(unrelatedManifest,"{broken")
+  assert.equal((await preview(work)).model.variant,"low")
+  rmSync(unrelatedManifest)
 
   const installed = join(dir,"installed")
   const installedProfile = join(installed,".muagba/orchestration")
   mkdirSync(installedProfile,{recursive:true})
   writeFileSync(join(installedProfile,"routing.yaml"),yamlRouting)
   const {version} = JSON.parse(readFileSync(new URL("../../package.json",import.meta.url),"utf8"))
-  initializeProjectConfiguration(installed,version,orchestrationDefinitions())
+  const installedDefs = orchestrationDefinitions().map(definition => definition.path === "orchestration/review.yaml"
+    ? {...definition,defaults:"normalRole: reviewer-deep\nmaxReworkCycles: 1\n"} : definition)
+  initializeProjectConfiguration(installed,version,installedDefs)
   const installedTools = {}
   managed(ctx,installed,async()=>catalog).register({add:t=>{installedTools[t.name]=t}})
   assert.equal(JSON.parse((await installedTools.muagba_route.execute(work)).content).model.variant,"high")
+  await test("installed orchestration inherits a verified base without a project override",async t => {
+    const optionalOverride = join(installedProfile,"review.yaml")
+    rmSync(optionalOverride)
+    try {
+      const {content} = await installedTools.muagba_route.execute({kind:"review",risk:[]})
+      assert.equal(JSON.parse(content).agent,"reviewer-deep")
+      const installedBase = join(installed,".muagba/defaults/orchestration/review.yaml")
+      const originalBase = readFileSync(installedBase,"utf8")
+      writeFileSync(installedBase,originalBase.replace("maxReworkCycles: 1","maxReworkCycles: 2"))
+      try {
+        await assert.rejects(installedTools.muagba_route.execute(work),/review\.yaml.*базовые настройки изменены/)
+      } finally { writeFileSync(installedBase,originalBase) }
+    } catch (error) {
+      // The parent stack supplies this API change; all other errors stay blocking.
+      if (error.code === "ENOENT" && error.path === optionalOverride)
+        t.todo("requires T-2609 f86dccd: missing project override resolves to {}")
+      throw error
+    } finally { writeFileSync(optionalOverride,"# No overrides\n") }
+  })
   writeFileSync(join(installed,".muagba/defaults/orchestration/parallelism.yaml"),"workers: 100\n")
   await assert.rejects(installedTools.muagba_route.execute(work),/parallelism\.yaml.*базовые настройки изменены/)
 

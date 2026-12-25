@@ -26,6 +26,7 @@ export type Settings = {
   parallelism: Omit<Limits, "attempts">
   reporting: ReportSettings
 }
+export type RoutingSelection = { source: "yaml" | "legacy"; policy: Policy }
 
 const object = (properties: Record<string, object>, required: string[] = []) => ({
   type: "object", properties, required, additionalProperties: false,
@@ -108,9 +109,8 @@ function readOverride(file: string) {
 }
 
 export function readOrchestrationSettings(root: string): Settings | undefined {
+  if (!hasOrchestrationOverrides(root)) return
   const manifest = readProjectManifest(root)
-  if (!hasOrchestrationOverrides(root) &&
-      !topics.some(name => manifest && Object.hasOwn(manifest.schemaVersions, `orchestration/${name}.yaml`))) return
   const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
   function read<T>(name: Topic): T {
     const relative = `orchestration/${name}.yaml`
@@ -146,4 +146,22 @@ export function readOrchestrationSettings(root: string): Settings | undefined {
     parallelism: read<Settings["parallelism"]>("parallelism"),
     reporting: read<ReportSettings>("reporting"),
   }
+}
+
+export function legacyRoutingFile(root: string) {
+  return join(root, ".opencode/routing.json")
+}
+
+export function effectiveRouting(root: string, settings: Settings | undefined): RoutingSelection | undefined {
+  if (settings?.policy) return { source: "yaml", policy: settings.policy }
+  const file = legacyRoutingFile(root)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return
+  for (const path of [dirname(file), file]) {
+    if (lstatSync(path).isSymbolicLink()) throw new Error(`Unexpected symlink: ${path}`)
+  }
+  let raw: unknown
+  try { raw = JSON.parse(readFileSync(file, "utf8")) }
+  catch { throw new Error(`Invalid JSON: ${file}`) }
+  return { source: "legacy", policy: normalizeRoutingPolicy(raw)! }
 }

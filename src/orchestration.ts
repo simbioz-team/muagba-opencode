@@ -15,7 +15,6 @@ type Attempt = {
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
-  reviewRework?: true
 }
 export type Run = Scope & {
   coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean
@@ -168,12 +167,9 @@ export function orchestration(dir: string) {
           if (!step || !a || a.number !== input.attempt || !input.evidence?.trim() ||
               !(action === "accept" ? ["checking"] : ["checking","failed","blocked"]).includes(a.status))
             throw new Error("Expected current finished attempt and evidence")
-          if (action === "rework" && a.status === "checking" && input.reason !== "infrastructure" &&
-              (a.route.writer || step.kind === "review")) {
-            if (settings && step.attempts.filter(attempt => attempt.reviewRework).length >= settings.maxReworkCycles)
-              throw new Error("Review rework limit reached; escalate to the owner")
-            a.reviewRework = true
-          }
+          if (settings && action === "rework" && (a.route.writer || step.kind === "review") &&
+              step.attempts.filter(attempt => attempt.status === "rework").length >= settings.maxReworkCycles)
+            throw new Error("Review rework limit reached; escalate to the owner")
           a.evidence = input.evidence
           a.status = action === "accept" ? "accepted" : "rework"
           if (action === "rework") a.reason = input.reason ?? "correction"

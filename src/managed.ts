@@ -1,16 +1,17 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
 import { planDispatch } from "./branches.ts"
-import { prepareLocation } from "./location-policy.ts"
+import { preflightLocation, prepareLocation } from "./location-policy.ts"
 import { orchestration } from "./orchestration.ts"
 import {
-  defaultReporting, hasOrchestrationOverrides, readOrchestrationSettings, type Settings,
+  defaultReporting, effectiveRouting, hasOrchestrationOverrides, legacyRoutingFile, readOrchestrationSettings,
+  type RoutingSelection, type Settings,
 } from "./orchestration/configuration.ts"
 import { executionReport } from "./orchestration/report.ts"
 import { runRoutingAction } from "./routing-admin.ts"
-import { kinds, modelName, normalizeRoutingPolicy, route, type Policy } from "./routing.ts"
+import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 import type { Scope } from "./usage.ts"
 
@@ -41,19 +42,16 @@ const isBusy = (info: any) =>
 
 export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
-  const path = join(dir, "routing.json")
   const engine = orchestration(dir)
   // Keep the worker bindings and lifecycle hooks even if configuration is
   // missing or invalid after a worker was started.
-  if (!engine.hasState() && !existsSync(path) && !hasOrchestrationOverrides(root)) return
+  if (!engine.hasState() && !existsSync(legacyRoutingFile(root)) && !hasOrchestrationOverrides(root)) return
   const dispatching = new Set<string>()
   const settings = () => readOrchestrationSettings(root)
-  const policy = (configured?: Settings): Policy => {
-    if (configured?.policy) return configured.policy
-    if (!existsSync(path)) throw new Error("Missing routing policy: configure YAML presets or .opencode/routing.json")
-    const data = normalizeRoutingPolicy(JSON.parse(readFileSync(path, "utf8")))
-    if (!data) throw new Error("Missing routing policy")
-    return data
+  const routing = (configured?: Settings): RoutingSelection => {
+    const selected = effectiveRouting(root, configured)
+    if (!selected) throw new Error("Missing routing policy: configure YAML presets or .opencode/routing.json")
+    return selected
   }
   const projectID = ctx.location.project?.id
   const getSession = async (sessionID: string) => {
@@ -72,7 +70,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       throw new Error("Previous coordinator is not stopped with an interrupted or failed outcome")
     engine.recoverCoordinator(input, previous, coordinator)
   }
-  async function dispatch(input: any, coordinator: string, configured: Settings | undefined, config: Policy) {
+  async function dispatch(input: any, coordinator: string, configured: Settings | undefined, selected: RoutingSelection) {
     if (!input.prompt?.trim()) throw new Error("Missing assignment prompt")
     const parent = await getSession(coordinator)
     if (parent.parentID || parent.location?.directory !== root)
@@ -81,7 +79,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const run = engine.control(input, coordinator, "status", input)
     const target = run.steps.find(s => s.id === input.step)
     if (!target || !run.ready.includes(target.id)) throw new Error("Step is not ready")
-    const choice = route(config, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect",
+    const choice = route(selected.policy, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect",
       undefined, configured?.roles)
     const plan = planDispatch({branch: input.branch, agent: choice.agent, projectDir: root,
       now: Date.now() * 1000 + randomInt(1000)})
@@ -101,7 +99,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         throw new Error(`Branch already exists: ${branch}`)
     }
     const existing = new Set(worktrees(root))
-    const {attempt} = engine.reserve(input, coordinator, input.step, config, catalog, configured, target.attempts.length)
+    preflightLocation(root, selected)
+    const {attempt} = engine.reserve(input, coordinator, input.step, selected.policy, catalog, configured, target.attempts.length)
     const key = attemptKey(input, input.step, attempt.number)
     dispatching.add(key)
     const patch = (changes: Partial<typeof attempt>) =>
@@ -118,7 +117,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       patch({ directory, branch, base })
       if (branch) git(directory, "switch", "-c", branch, base)
       else git(directory, "switch", "--detach", base)
-      const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model))
+      const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model), selected)
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
         title: `muagba: ${input.task}/${input.step} #${attempt.number}`,
@@ -200,7 +199,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         input: schema({...work, preset: text}, ["kind","risk"]),
         execute: async ({preset, ...input}: any) => {
           const configured = settings()
-          return json(route(policy(configured), await models(), input, false, preset, configured?.roles))
+          return json(route(routing(configured).policy, await models(), input, false, preset, configured?.roles))
         },
       })
       editor.add({
@@ -244,11 +243,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             const ready = run.ready.filter(id => input.jobs?.some((j:any) => j.step === id))
             if (!ready.length) throw new Error("No ready jobs supplied")
             const configured = settings()
-            const routing = policy(configured)
+            const selected = routing(configured)
             const results = await Promise.all(ready.map(async step => {
               const job = input.jobs.find((j:any) => j.step === step)
               try {
-                const value = await dispatch({...input,...job}, coordinator, configured, routing)
+                const value = await dispatch({...input,...job}, coordinator, configured, selected)
                 return JSON.parse(value.content)
               } catch (error) { return {step, error:String(error)} }
             }))
@@ -256,7 +255,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           }
           if (input.action === "dispatch") {
             const configured = settings()
-            return dispatch(input, coordinator, configured, policy(configured))
+            return dispatch(input, coordinator, configured, routing(configured))
           }
           if (input.action === "report") {
             const run = engine.control(input, coordinator, "status", input)
