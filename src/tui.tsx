@@ -7,6 +7,17 @@ const icons = { done: "✓", running: "↻", checking: "●", blocked: "!", acce
 const labels = { done: "", running: "", checking: "на проверке", blocked: "заблокировано", accepted: "шаги приняты", pending: "" }
 const sidebarOrder = ["running", "checking", "blocked", "accepted", "done", "pending"]
 
+type ProgressSnapshot = {
+  sessionID: string
+  progress: TaskProgress | null
+  error: boolean
+  directory?: string
+}
+
+function isCompact(settings: { compact: boolean } | (() => { compact: boolean })) {
+  return (typeof settings === "function" ? settings() : settings).compact
+}
+
 function doneCount(progress: TaskProgress) {
   return progress.tasks.filter(task => task.status === "done").length
 }
@@ -58,13 +69,13 @@ export default Plugin.define({
   id: "muagba.base.tui",
   setup(context) {
     const [settings, update] = context.storage.store("progress", { initial: { compact: false } })
-    const compact = () => (typeof settings === "function" ? settings() : settings).compact
+    const compact = () => isCompact(settings)
     const activeSession = () => {
       const route = context.ui.router.current()
       return route.type === "session" ? route.sessionID : undefined
     }
     const selected = new Map<string, string>()
-    const [snapshot, { refetch }] = createResource(activeSession, async (sessionID, previous) => {
+    const [snapshot, { refetch }] = createResource<ProgressSnapshot, string>(activeSession, async (sessionID, previous) => {
       const owner = context.data.session.root(sessionID)
       const location = (owner && context.data.session.get(owner)?.location) ||
         context.data.session.get(sessionID)?.location || context.location
@@ -74,7 +85,7 @@ export default Plugin.define({
         ) as { progress: TaskProgress | null }
         return { sessionID, progress: result.progress, error: false, directory: location?.directory }
       } catch {
-        const last = previous.value as {sessionID: string; progress: TaskProgress | null} | undefined
+        const last = previous.value
         return { sessionID, progress: last?.sessionID === sessionID ? last.progress : null,
           error: true, directory: location?.directory }
       }
