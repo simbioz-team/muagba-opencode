@@ -7,7 +7,7 @@ documentation:
   command: [python3, scripts/setup_state.py, --check-spec]
   timeout: 60
   severity: blocking
-  paths: ['docs/**', 'questions/**', 'README.md', 'AGENTS.md']
+  paths: ['docs/**', 'questions/**', 'README.md', 'AGENTS.md', 'scripts/setup_state.py']
 
 question-bank:
   command: [python3, scripts/setup_state.py, --check-questions]
@@ -40,10 +40,10 @@ python-tests:
   paths: ['src/**.py', 'scripts/**.py', 'template/**.py', 'tests/**', 'pyproject.toml', 'uv.lock']
 
 shell-and-hooks:
-  command: [bash, scripts/tests/run.sh]
+  command: [bash, scripts/tests/run.sh, --hooks-only]
   timeout: 360
   severity: blocking
-  paths: ['scripts/**.sh', 'scripts/**.py', 'template/**', 'sync/**', 'questions/**', 'night/**', '.opencode/**']
+  paths: ['scripts/**.sh', 'scripts/**.py', 'template/**', 'sync/**', 'questions/**', 'night/**', '.opencode/**', '.claude/**', 'src/tui.tsx']
 
 template-sync:
   command: [python3, scripts/template_sync.py, --check]

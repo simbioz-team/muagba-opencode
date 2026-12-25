@@ -1,6 +1,7 @@
 """Исполнение проектного набора проверок по событию и затронутым путям."""
 
 import argparse
+from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from hashlib import sha256
 import json
@@ -93,35 +94,48 @@ def run_checks(root, configuration, selected, reused=None):
             records.append({**reused[name], "reused": True})
             continue
         check = configuration["checks"][name]
+        started_at = datetime.now(timezone.utc).isoformat()
         start = time.monotonic()
         print(f"==> {name}", flush=True)
+        reason = None
         try:
             status = subprocess.run(check["command"], cwd=root, timeout=check["timeout"], check=False).returncode
             outcome = "passed" if status == 0 else "failed"
+            if status:
+                reason = f"команда завершилась с кодом {status}"
         except (OSError, subprocess.TimeoutExpired) as exc:
             print(exc, file=sys.stderr)
             status = None
             outcome = "unavailable"
+            reason = str(exc)
         records.append({
             "check": name,
             "outcome": outcome,
             "code": status,
             "blocking": check["severity"] == "blocking",
+            "started_at": started_at,
+            "reason": reason,
             "duration_ms": round((time.monotonic() - start) * 1000),
         })
     return records
 
 
 def evidence_key(root, configuration, args, changed):
-    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
+    base = subprocess.check_output(["git", "rev-parse", args.base], cwd=root) if args.base else None
     diff = subprocess.check_output(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
     untracked = untracked_paths(root)
-    digest = sha256(tree)
+    digest = sha256(head)
+    if base:
+        digest.update(base)
     digest.update(sha256(diff).digest())
     for name in filter(None, untracked.decode().split("\0")):
         file = root / name
         content = os.readlink(file).encode() if file.is_symlink() else file.read_bytes()
-        digest.update(sha256(name.encode() + b"\0" + content).digest())
+        digest.update(sha256(name.encode() + b"\0" + str(file.lstat().st_mode).encode() + b"\0" + content).digest())
+    installed_lock = root / "node_modules/.package-lock.json"
+    if installed_lock.is_file():
+        digest.update(sha256(installed_lock.read_bytes()).digest())
     tools = {}
     for name in ("git", "bash", "node", "npm", "uv"):
         path = shutil.which(name)
@@ -136,6 +150,8 @@ def evidence_key(root, configuration, args, changed):
         "changed": changed,
         "platform": platform.platform(),
         "python": sys.version,
+        "root": str(root),
+        "environment": {name: os.environ.get(name) for name in ("PATH", "CI", "LANG", "LC_ALL", "NODE_ENV", "PYTHONPATH")},
         "tools": tools,
     }, sort_keys=True).encode())
     return digest.hexdigest()
@@ -144,10 +160,17 @@ def evidence_key(root, configuration, args, changed):
 def load_previous(path, key):
     if not path or not path.is_file():
         return {}
-    report = json.loads(path.read_text(encoding="utf-8"))
-    if report.get("key") != key:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
         return {}
-    return {item["check"]: item for item in report["checks"] if item.get("outcome") == "passed"}
+    if not isinstance(report, dict) or report.get("key") != key or not isinstance(report.get("checks"), list):
+        return {}
+    return {
+        item["check"]: item for item in report["checks"]
+        if isinstance(item, dict) and isinstance(item.get("check"), str)
+        and item.get("outcome") == "passed" and item.get("code") == 0
+    }
 
 
 def main(argv=None):

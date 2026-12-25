@@ -15,11 +15,6 @@ jobs:
           # template_sync.py --check compares against the history of the files.
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22.18.0"
-          cache: npm
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -52,9 +47,15 @@ jobs:
           plan=$(./.opencode/check.sh --event "$event" "${args[@]}" --list)
           printf '%s\n' "$plan"
           printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
-          if grep -Eq '^(typescript|lint|node-tests|shell-and-hooks)$' <<< "$plan"; then
+          if grep -Eq '^(typescript|lint|node-tests)$' <<< "$plan"; then
             echo 'npm=true' >> "$GITHUB_OUTPUT"
           fi
+
+      - uses: actions/setup-node@v4
+        if: steps.plan.outputs.npm == 'true'
+        with:
+          node-version: "22.18.0"
+          cache: npm
 
       - name: Пакеты Node.js
         if: steps.plan.outputs.npm == 'true'

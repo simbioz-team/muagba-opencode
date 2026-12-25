@@ -9,6 +9,8 @@ if [ -n "${MUAGBA_GATE_EVENT:-}" ] && [ -x .venv/bin/python ]; then
     changed=()
     if [ -f "${MUAGBA_GATE_CHANGED:-}" ]; then
         changed=(--changed "$MUAGBA_GATE_CHANGED")
+    elif base=$(git merge-base HEAD origin/develop 2>/dev/null); then
+        changed=(--base "$base")
     fi
     exec .venv/bin/python -m src.checks.workflow --event agent_turn_completed "${changed[@]}"
 fi

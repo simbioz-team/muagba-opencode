@@ -1,6 +1,7 @@
 {
   "muagbaVersion": "0.6.0",
   "schemaVersions": {
+    "config.yaml": 1,
     "checks/config.yaml": 1,
     "checks/checks.yaml": 1,
     "checks/groups.yaml": 1,
@@ -8,8 +9,9 @@
     "checks/readiness.yaml": 1
   },
   "managedFiles": {
+    "defaults/config.yaml": "61fb2441acd9c267ff5e5a07ea68cbdef95f70c9343425f883929de968d3e479",
     "defaults/checks/config.yaml": "09bfcc6a14b83e2192b8673677725c84883ee9cd0c70e45c9ec09daa8f2b2847",
-    "defaults/checks/checks.yaml": "771d4f1535619af99e34bafc221a682894a522ad56044432c12407ce9151624b",
+    "defaults/checks/checks.yaml": "ad1222745e19006ba00a6a15632549efc9b85aefcae2772c2a121fb8cefdd9eb",
     "defaults/checks/groups.yaml": "9756528d6f4517be0a5be894eff495efa63b56bbb2f7e10c96f6f8202e350177",
     "defaults/checks/workflow.yaml": "e086b88e7345340ed06526597f774e324b61fb6dc13e3014a9d0af0afc40362d",
     "defaults/checks/readiness.yaml": "a03a190f6b5cdbc5894eafe09e1654cebcb1220f7daefb16fb2a1464ff96bd69"
