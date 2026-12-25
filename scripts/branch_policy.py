@@ -25,7 +25,8 @@ punctuation_chars), а не поиском слов по строке. Поис�
 
 Как включить:
 Укажи защищённые ветки в `protected` и адрес PR в `delivery.base`.
-Без проектного файла проверка ничего не меняет.
+Без проектного файла сохраняется только старый запрет явного пуша
+в `main` / `develop`; остальные решения остаются за обычными правами.
 """
 from __future__ import annotations
 
@@ -63,13 +64,23 @@ def is_work_branch(branch: str | None, rules: Rules) -> bool:
     return matched and kind != "protected"
 
 
-def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> dict:
-    protected = set(rules.protected)
+def explicit_destinations(args: list[str]) -> set[str]:
     positional = [a for a in args if not a.startswith("-")]
-    explicit = {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/")
-                for spec in positional[1:]}
-    if explicit & protected:
-        return decision("deny", "пуш в защищённую ветку: " + ", ".join(sorted(explicit & protected)))
+    refspecs = positional if any(a.startswith("--repo=") for a in args) else positional[1:]
+    return {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/") for spec in refspecs}
+
+
+def protected_push(destinations: set[str], protected: tuple[str, ...]) -> dict | None:
+    blocked = destinations.intersection(protected)
+    if blocked:
+        return decision("deny", "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
+    return None
+
+
+def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> dict:
+    if blocked := protected_push(explicit_destinations(args), rules.protected):
+        return blocked
+    positional = [a for a in args if not a.startswith("-")]
     if any(arg.startswith("-") and arg not in PUSH_FLAGS for arg in args) or any(
         spec.startswith(("+", ":")) for spec in positional[1:]
     ):
@@ -95,9 +106,9 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
         return decision("ask", "git push: не удалось проверить назначение")
     destinations = {line.split("\t")[1].rsplit(":", 1)[-1]
                     for line in probe.stdout.splitlines() if line.count("\t") >= 2}
-    blocked = {ref.removeprefix("refs/heads/") for ref in destinations if ref.startswith("refs/heads/")} & protected
-    if blocked:
-        return decision("deny", "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
+    branches = {ref.removeprefix("refs/heads/") for ref in destinations if ref.startswith("refs/heads/")}
+    if blocked := protected_push(branches, rules.protected):
+        return blocked
     if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
         return decision("ask", "git push: Git не подтвердил назначение только в рабочие ветки")
     if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
@@ -248,6 +259,19 @@ def touches_remote(seg: list[str]) -> bool:
         tool == "gh" and rest[:1] == ["pr"] and rest[1:2] in (["create"], ["merge"]))
 
 
+def legacy_push(segs: list[list[str]], cwd: str | None, absent_cwd: str | None) -> dict | None:
+    # Only replace the removed native deny. Do not activate template branch
+    # patterns, delivery rules or Git's push probe for an unconfigured project.
+    for seg in segs:
+        tool, rest, opts = parse(seg)
+        if tool == "git" and rest[:1] == ["push"] and (targets := explicit_destinations(rest[1:])):
+            push_cwd = os.path.join(cwd or ".", opts["-C"]) if "-C" in opts else cwd
+            rules = project_policy(push_cwd) if push_cwd != absent_cwd else None
+            if blocked := protected_push(targets, (rules or load()).protected):
+                return blocked
+    return None
+
+
 def judge(cmd: str, cwd: str | None) -> dict | None:
     try:
         segs, ops = split(cmd)
@@ -258,13 +282,13 @@ def judge(cmd: str, cwd: str | None) -> dict | None:
     tool, rest, opts = parse(segs[0])
     if not any(touches_remote(s) for s in segs):
         return None
-    policy_cwd = os.path.join(cwd or ".", opts["-C"]) if "-C" in opts else cwd
+    policy_cwd = os.path.join(cwd or ".", opts["-C"]) if tool == "git" and rest[:1] == ["push"] and "-C" in opts else cwd
     try:
         rules = project_policy(policy_cwd)
+        if rules is None:
+            return legacy_push(segs, cwd, policy_cwd)
     except (OSError, RulesError) as error:
         return decision("deny", f"не удалось прочитать branch-rules.json: {error}")
-    if rules is None:
-        return None
     base_branch = rules.delivery.get("base") if rules.delivery else None
     wrapped = tool in WRAPPERS
     single = len(segs) == 1 and not ops and not wrapped and not any(m in cmd for m in SUBST)

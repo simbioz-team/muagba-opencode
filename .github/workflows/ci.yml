@@ -7,56 +7,75 @@ on:
 
 jobs:
   check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # template_sync.py --check compares against the history of the files.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
+          enable-cache: true
+
+      - name: Версии базовых утилит
+        run: |
+          bash -c '(( BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 ))'
+          git version | python3 -c 'import sys; version = sys.stdin.read().split()[2]; sys.exit(tuple(map(int, version.split(".")[:2])) < (2, 38))'
+
+      - name: Окружение проверок
+        run: uv sync --locked --python 3.12
+
+      - name: План проверок
+        id: plan
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          event=merge_to_main
+          args=()
+          if [[ -n "$BASE_REF" && "$BASE_REF" != main ]]; then
+            event=merge_to_develop
+            args=(--base "$BASE_SHA")
+          fi
+          plan=$(./.opencode/check.sh --event "$event" "${args[@]}" --plan-json)
+          printf '%s\n' "$plan"
+          printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
+          npm=$(python3 -c 'import json, sys; print(json.dumps(any("node" in item["requires"] for item in json.load(sys.stdin))))' <<< "$plan")
+          printf 'npm=%s\n' "$npm" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
+        if: steps.plan.outputs.npm == 'true'
         with:
-          node-version: "22"
+          node-version: "22.18.0"
+          cache: npm
 
-      - name: Синтаксис bash
+      - name: Пакеты Node.js
+        if: steps.plan.outputs.npm == 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Выполнение проверок
+        env:
+          EVENT: ${{ steps.plan.outputs.event }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          find . -path ./.git -prune -o -name '*.sh' -print0 \
-            | xargs -0 -r -n1 bash -n
-          echo "bash: ок"
+          args=()
+          if [[ "$EVENT" == merge_to_develop ]]; then args=(--base "$BASE_SHA"); fi
+          ./.opencode/check.sh --event "$EVENT" "${args[@]}" --report .muagba/runtime/checks/ci.json
 
-      - name: Синтаксис python
-        run: |
-          find . -path ./.git -prune -o -name '*.py' -print0 \
-            | xargs -0 -r python3 -m py_compile
-          echo "python: ок"
-
-      - name: Проверки хуков и плагина
-        run: bash scripts/tests/run.sh
-
-      - name: Пробы против спецификации
-        run: |
-          python3 scripts/setup_state.py --check-spec
-          python3 scripts/setup_state.py --check-questions
-
-      - name: sync/ собран из template/
-        run: python3 scripts/template_sync.py --check
-
-      - name: Пути проекта в .opencode
-        run: bash scripts/tests/paths.sh
-
-      - name: Валидность JSON
-        run: |
-          python3 - <<'PY'
-          import json, pathlib, sys
-          bad = []
-          for p in pathlib.Path(".").rglob("*.json"):
-              if ".git/" in str(p):
-                  continue
-              try:
-                  json.load(p.open())
-              except Exception as e:
-                  bad.append(f"{p}: {e}")
-          if bad:
-              print("\n".join(bad)); sys.exit(1)
-          print("JSON: ок")
-          PY
+      - name: Доказательства проверок
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checks-${{ github.run_attempt }}
+          path: .muagba/runtime/checks/ci.json
+          include-hidden-files: true
 
   # main — выпущенное состояние: HEAD обязан стоять ровно на теге v<version>
   # из package.json. Проекты ставят базу по `#main`, поэтому коммит без тега

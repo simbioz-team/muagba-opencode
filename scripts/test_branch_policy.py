@@ -9,6 +9,72 @@ from unittest import mock
 
 import branch_policy as bp
 
+
+class LegacyPublication(unittest.TestCase):
+    def setUp(self) -> None:
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.repo = Path(fixture.name)
+        self.config = self.repo / ".opencode" / "branch-rules.json"
+        self.config.parent.mkdir()
+        self.git = self.enterContext(mock.patch.object(bp.subprocess, "run", side_effect=self.git_query))
+
+    def git_query(self, args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if args == ["git", "rev-parse", "--show-toplevel"]:
+            return subprocess.CompletedProcess(args, 0, f"{self.repo}\n")
+        if args == ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]:
+            return subprocess.CompletedProcess(args, 0, f"{self.repo / '.git'}\n")
+        self.fail(f"unexpected subprocess: {args}")
+
+    def assert_decision(self, cmd: str, expected: str) -> str:
+        result = bp.judge(cmd, str(self.repo))
+        self.assertIsNotNone(result, cmd)
+        assert result is not None
+        out = result["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], expected, cmd)
+        return out["permissionDecisionReason"]
+
+    def test_missing_rules_keep_explicit_push_to_main_and_develop_denied(self) -> None:
+        for cmd in ("git push origin main", "git push upstream develop", "git push --repo=origin main",
+                    "git push origin HEAD:refs/heads/main", "git status && git push origin HEAD:develop"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("пуш в защищённую ветку", self.assert_decision(cmd, "deny"))
+
+    def test_missing_rules_do_not_change_unrelated_decisions(self) -> None:
+        for cmd in ("git status", "git push", "git push origin feature/example",
+                    "git push origin main-preview", "git push origin main:feature/example",
+                    "git push origin refs/tags/main", "git push origin feature/example && git status",
+                    "gh pr create --base develop", "gh pr merge 42"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(bp.judge(cmd, str(self.repo)))
+
+    def test_explicit_config_replaces_legacy_protected_names(self) -> None:
+        self.config.write_text(json.dumps({
+            "protected": ["stable"],
+            "branches": {"work": "<key>"},
+            "key": "[a-z]+",
+            "worktrees": {"agent": [], "task": [], "legacy": []},
+        }))
+        self.assertIn("stable", self.assert_decision("git push origin stable", "deny"))
+        with mock.patch.object(bp, "current_branch", return_value="main"):
+            probe = subprocess.CompletedProcess([], 0, "=\trefs/heads/main:refs/heads/main\t[up to date]\n")
+            self.git.side_effect = lambda args, **kwargs: (
+                probe if args == ["git", "push", "--dry-run", "--porcelain", "--no-verify", "origin", "main"]
+                else self.git_query(args, **kwargs)
+            )
+            self.assert_decision("git push origin main", "allow")
+
+    def test_invalid_project_rules_are_not_a_legacy_project(self) -> None:
+        self.config.write_text("{")
+        reason = self.assert_decision("git push origin feature/example", "deny")
+        self.assertIn("битый JSON", reason)
+
+    def test_non_file_project_rules_are_not_a_legacy_project(self) -> None:
+        self.config.mkdir()
+        reason = self.assert_decision("git push origin feature/example", "deny")
+        self.assertIn("не удалось прочитать branch-rules.json", reason)
+
+
 class RepoOnBranch:
     """Временный репозиторий, стоящий на заданной ветке."""
 
@@ -86,6 +152,7 @@ class GitPush(BranchPolicyTest):
 
     def test_push_and_pr_chained_denied_with_hint(self) -> None:
         result = bp.judge("git push -u origin feat/x && gh pr create --base develop --title t", self.repo)
+        assert result is not None
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("отдельными вызовами", result["hookSpecificOutput"]["permissionDecisionReason"])
 

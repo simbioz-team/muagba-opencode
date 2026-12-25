@@ -6,4 +6,12 @@
 
 | path | scope | type | tier | status | updated | tags | title | summary |
 |---|---|---|---|---|---|---|---|---|
+| docs/constitution.md | product | spec | foundation | active | 2026-12-25 | #foundation #architecture | Конституция MUAGBA | Обязательные принципы продукта и разработки MUAGBA. |
+| docs/decisions/adr-0023-muagba-product-boundary.md | product | adr | foundation | active | 2026-12-25 | #foundation #architecture | ADR-0023. Границы настройки и управления мультиагентной разработкой | Разделение ответственности MUAGBA и подключённых систем. |
+| docs/definition-of-done.md | product | spec | foundation | active | 2026-12-25 | #foundation #checks | Критерии готовности MUAGBA | Техническая готовность, подтверждающие результаты и сдача работы. |
 | docs/permissions.md | product | spec | feature | active | 2026-12-16 | #permissions #night #opencode | Разрешения MUAGBA | Правила автономной работы, доступа агентов и проверки ночного режима. |
+| docs/project-configuration.md | product | spec | feature | active | 2026-12-25 | #configuration #yaml #compatibility | Конфигурация проекта MUAGBA | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. |
+| docs/reference/current-implementation.md | product | reference | foundation | active | 2026-12-25 | #foundation #opencode | Действующие технические ограничения MUAGBA | Правила работы с текущими хуками, каркасом и выпуском. |
+| docs/structure.md | product | spec | foundation | active | 2026-12-25 | #foundation #architecture | Архитектура и структура MUAGBA | Границы подсистем, конфигурация и размещение кода и данных. |
+| docs/tech-stack.md | product | spec | foundation | active | 2026-12-25 | #foundation #tech-stack | Технологический стек MUAGBA | Поддерживаемые технологии, версии и требования к зависимостям. |
+| docs/workflow.md | product | spec | foundation | active | 2026-12-25 | #foundation #workflow | Порядок разработки MUAGBA | Порядок работы с задачами, проверок, ревью и поставки. |
