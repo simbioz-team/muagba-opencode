@@ -234,7 +234,7 @@ def main(argv=None):
     try:
         schema = json.loads(args.schema.read_text(encoding="utf-8"))
         base_path = Path(os.path.abspath(args.base))
-        resolved_base = base_path.resolve()
+        resolved_base = args.base.resolve(strict=True)
         defaults = defaults_directory(base_path)
         if resolved_base != base_path and (defaults or defaults_directory(resolved_base)):
             raise _error(args.base, "", "конфигурация проекта не использует символические ссылки")
@@ -250,7 +250,7 @@ def main(argv=None):
             if result is None:
                 raise _error(defaults.parent / "manifest.json", "", "отсутствует манифест проекта")
         else:
-            base = {"file": str(args.base), "values": read_configuration(args.base, schema)}
+            base = {"file": str(args.base), "values": read_configuration(resolved_base, schema)}
             project = {
                 "file": str(args.project or args.base),
                 "values": parse_configuration(args.project.read_text(encoding="utf-8"), args.project)

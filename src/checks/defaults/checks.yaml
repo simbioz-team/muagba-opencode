@@ -17,33 +17,37 @@ question-bank:
 
 typescript:
   command: [npm, run, typecheck]
+  requires: [node]
   timeout: 60
   severity: blocking
   paths: ['src/**', 'scripts/**.mjs', 'package*.json', 'tsconfig.json']
 
 lint:
   command: [npm, run, lint]
+  requires: [node]
   timeout: 60
   severity: blocking
   paths: ['src/**', 'scripts/**.mjs', 'eslint.config.mjs', 'package*.json']
 
 node-tests:
   command: [npm, run, 'test:unit']
+  requires: [node]
   timeout: 120
   severity: blocking
   paths: ['src/**', 'scripts/**.mjs', 'tests/**', 'package*.json', 'night/**', 'template/**', 'scripts/project-sandbox.py']
 
 python-tests:
   command: [uv, run, --locked, --offline, --no-sync, pytest]
+  requires: [python]
   timeout: 120
   severity: blocking
-  paths: ['src/**.py', 'scripts/**.py', 'template/**.py', 'tests/**', 'pyproject.toml', 'uv.lock']
+  paths: ['src/**.py', 'scripts/**.py', 'template/**', 'tests/**', 'pyproject.toml', 'uv.lock']
 
 shell-and-hooks:
   command: [bash, scripts/tests/run.sh, --hooks-only]
   timeout: 360
   severity: blocking
-  paths: ['scripts/**.sh', 'scripts/**.py', 'template/**', 'sync/**', 'questions/**', 'night/**', '.opencode/**', '.claude/**', 'src/tui.tsx']
+  paths: ['scripts/**.sh', 'scripts/**.py', 'template/**', 'sync/**', 'questions/**', 'night/**', '.opencode/**', '.claude/**', 'src/tui.tsx', 'package.json']
 
 template-sync:
   command: [python3, scripts/template_sync.py, --check]

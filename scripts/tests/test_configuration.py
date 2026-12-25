@@ -139,6 +139,19 @@ def test_autonomous_reader_refuses_incompatible_project_manifest(tmp_path):
     assert result.returncode == 2
     assert "символические ссылки" in result.stderr
 
+    nested = base.parent / "nested"
+    nested.mkdir()
+    junction = tmp_path / "junction"
+    junction.symlink_to(nested, target_is_directory=True)
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "src/configuration/reader.py"), schema, junction / "../config.yaml"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "символические ссылки" in result.stderr
+
     # Verifying the lexical project path must also catch a managed default
     # replaced by a symlink outside .muagba/defaults.
     external = tmp_path / "external.yaml"
