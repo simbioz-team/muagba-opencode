@@ -1,4 +1,5 @@
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from src.checks.workflow import changed_files, evidence_key, load_configuration, load_previous, run_checks, select_checks
+from src.checks.workflow import (
+    changed_files, dependency_key, evidence_key, load_configuration, load_previous, run_checks, select_checks,
+)
 
 
 def test_documentation_pr_does_not_run_code_suites():
@@ -40,6 +43,8 @@ def test_legacy_hook_and_setup_registry_are_checked_for_the_files_they_consume()
     )
     for path in ("night/base.json", "template/.opencode/opencode-night", "scripts/project-sandbox.py"):
         assert "node-tests" in select_checks(configuration, "merge_to_develop", [path])
+    assert "python-tests" in select_checks(configuration, "merge_to_develop", ["template/.opencode/land"])
+    assert "shell-and-hooks" in select_checks(configuration, "merge_to_develop", ["package.json"])
 
 
 def test_changes_include_deleted_and_untracked_paths(tmp_path):
@@ -67,10 +72,15 @@ def test_evidence_reuse_only_accepts_current_successes(tmp_path):
     configuration = {"checks": {}}
     old_key = evidence_key(tmp_path, configuration, args, None)
     report = tmp_path / ".git/report.json"
-    report.write_text(
-        f'{{"key":"{old_key}","checks":[{{"check":"good","outcome":"passed","code":0}},'
-        '{"check":"bad","outcome":"failed","code":1},{"check":"inconsistent","outcome":"passed","code":3}]}'
-    )
+    passed = {
+        "check": "good", "outcome": "passed", "code": 0, "blocking": True, "dependencies": {},
+        "started_at": "2026-12-26T00:00:00+00:00", "duration_ms": 1,
+    }
+    malformed = {key: value for key, value in passed.items() if key != "blocking"}
+    report.write_text(json.dumps({"key": old_key, "checks": [
+        passed, {**passed, "check": "bad", "outcome": "failed", "code": 1},
+        {**passed, "check": "inconsistent", "code": 3}, {**malformed, "check": "missing-blocking"},
+    ]}))
     assert list(load_previous(report, old_key)) == ["good"]
     (tmp_path / "new.py").write_text("print('new')\n")
     assert not load_previous(report, evidence_key(tmp_path, configuration, args, None))
@@ -80,13 +90,44 @@ def test_evidence_reuse_only_accepts_current_successes(tmp_path):
 
 def test_blocking_and_informational_checks_keep_their_actual_outcome(tmp_path):
     settings = {"checks": {
-        "blocking": {"command": [sys.executable, "-c", "raise SystemExit(4)"], "timeout": 1, "severity": "blocking"},
+        "blocking": {
+            "command": [sys.executable, "-c", "raise SystemExit('specific failure')"],
+            "timeout": 1, "severity": "blocking",
+        },
         "info": {"command": [str(tmp_path / "missing")], "timeout": 1, "severity": "informational"},
     }}
     results = run_checks(tmp_path, settings, ["blocking", "info"])
     assert [(result["outcome"], result["blocking"]) for result in results] == [
         ("failed", True), ("unavailable", False),
     ]
+    assert "specific failure" in results[0]["reason"]
+
+
+def test_installed_dependencies_invalidate_only_affected_results(tmp_path):
+    modules = tmp_path / "node_modules"
+    package = modules / "example"
+    package.mkdir(parents=True)
+    entry = package / "index.js"
+    entry.write_text("export const ready = true\n")
+    (modules / ".package-lock.json").write_text("{}")
+    settings = {"checks": {
+        "docs": {"command": [sys.executable, "-c", "pass"], "timeout": 1, "severity": "blocking"},
+        "node": {
+            "command": [sys.executable, "-c", "from pathlib import Path; Path('node_modules/example/index.js').read_text()"],
+            "timeout": 1, "severity": "blocking", "requires": ["node"],
+        },
+    }}
+    checks = ["docs", "node"]
+    before = {"node": dependency_key(modules)}
+    original = {record["check"]: record for record in run_checks(tmp_path, settings, checks, dependency_keys=before)}
+    assert all(record["outcome"] == "passed" for record in original.values())
+    assert all(record["reused"] for record in run_checks(tmp_path, settings, checks, original, before))
+    entry.unlink()
+    after = {"node": dependency_key(modules)}
+    result = run_checks(tmp_path, settings, checks, original, after)
+    assert result[0]["reused"]
+    assert result[1]["outcome"] == "failed"
+    assert "FileNotFoundError" in result[1]["reason"]
 
 
 def test_bad_event_does_not_select_an_empty_success():

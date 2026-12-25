@@ -3,7 +3,8 @@
 import argparse
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
-from hashlib import sha256
+from hashlib import file_digest, sha256
+from io import TextIOWrapper
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryFile
 import time
 
 from src.configuration.manifest import read_project_configuration, read_project_manifest
@@ -19,6 +21,7 @@ from src.configuration.manifest import read_project_configuration, read_project_
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = Path(__file__).with_name("schema.json")
 FILES = ("config", "checks", "groups", "workflow", "readiness")
+DEPENDENCY_PATHS = {"node": "node_modules", "python": ".venv/lib"}
 
 
 def load_configuration(root):
@@ -80,23 +83,37 @@ def select_checks(configuration, event, changed=None):
     return [check for check in group if not checks[check].get("paths") or any(covers(check, path) for path in changed)]
 
 
-def run_checks(root, configuration, selected, reused=None):
+def run_checks(root, configuration, selected, reused=None, dependency_keys=None):
     reused = reused or {}
+    dependency_keys = dependency_keys or {}
     records = []
     for name in selected:
-        if name in reused:
+        check = configuration["checks"][name]
+        dependencies = {key: dependency_keys.get(key) for key in check.get("requires", [])}
+        if (name in reused and all(dependencies.values()) and reused[name]["dependencies"] == dependencies
+                and reused[name]["blocking"] == (check["severity"] == "blocking")):
             records.append({**reused[name], "reused": True})
             continue
-        check = configuration["checks"][name]
         started_at = datetime.now(timezone.utc).isoformat()
         start = time.monotonic()
         print(f"==> {name}", flush=True)
         reason = None
         try:
-            status = subprocess.run(check["command"], cwd=root, timeout=check["timeout"], check=False).returncode
-            outcome = "passed" if status == 0 else "failed"
-            if status:
-                reason = f"команда завершилась с кодом {status}"
+            with TemporaryFile() as output:
+                status = subprocess.run(
+                    check["command"], cwd=root, timeout=check["timeout"], check=False,
+                    stdout=output, stderr=subprocess.STDOUT,
+                ).returncode
+                outcome = "passed" if status == 0 else "failed"
+                if status:
+                    output.seek(max(0, output.tell() - 4096))
+                    tail = output.read().decode("utf-8", errors="replace").strip()
+                    reason = f"команда завершилась с кодом {status}"
+                    if tail:
+                        reason = f"{reason}\n{tail}"
+                output.seek(0)
+                shutil.copyfileobj(TextIOWrapper(output, encoding="utf-8", errors="replace"), sys.stdout)
+                sys.stdout.flush()
         except (OSError, subprocess.TimeoutExpired) as exc:
             print(exc, file=sys.stderr)
             status = None
@@ -107,11 +124,39 @@ def run_checks(root, configuration, selected, reused=None):
             "outcome": outcome,
             "code": status,
             "blocking": check["severity"] == "blocking",
+            "severity": check["severity"],
+            "dependencies": dependencies,
             "started_at": started_at,
             "reason": reason,
             "duration_ms": round((time.monotonic() - start) * 1000),
         })
     return records
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def dependency_key(directory):
+    if not directory.is_dir() or directory.is_symlink():
+        return None
+    digest = sha256()
+    try:
+        for root, dirs, files in os.walk(directory, onerror=raise_walk_error):
+            dirs[:] = sorted(name for name in dirs if name != "__pycache__")
+            for name in sorted(dirs + files):
+                path = Path(root) / name
+                digest.update(os.fsencode(path.relative_to(directory)) + b"\0")
+                if path.is_symlink():
+                    if not path.resolve(strict=True).is_relative_to(directory):
+                        return None
+                    digest.update(os.fsencode(path.readlink()) + b"\0")
+                elif path.is_file():
+                    with path.open("rb") as stream:
+                        digest.update(file_digest(stream, "sha256").digest())
+    except (OSError, RuntimeError):
+        return None
+    return digest.hexdigest()
 
 
 def evidence_key(root, configuration, args, changed):
@@ -127,9 +172,6 @@ def evidence_key(root, configuration, args, changed):
         file = root / name
         content = os.readlink(file).encode() if file.is_symlink() else file.read_bytes()
         digest.update(sha256(name.encode() + b"\0" + str(file.lstat().st_mode).encode() + b"\0" + content).digest())
-    installed_lock = root / "node_modules/.package-lock.json"
-    if installed_lock.is_file():
-        digest.update(sha256(installed_lock.read_bytes()).digest())
     tools = {}
     for name in ("git", "bash", "node", "npm", "uv"):
         path = shutil.which(name)
@@ -156,14 +198,17 @@ def load_previous(path, key):
         return {}
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
+    except (OSError, ValueError):
         return {}
     if not isinstance(report, dict) or report.get("key") != key or not isinstance(report.get("checks"), list):
         return {}
     return {
         item["check"]: item for item in report["checks"]
         if isinstance(item, dict) and isinstance(item.get("check"), str)
-        and item.get("outcome") == "passed" and item.get("code") == 0
+        and item.get("outcome") == "passed" and type(item.get("code")) is int and item["code"] == 0
+        and type(item.get("blocking")) is bool and isinstance(item.get("dependencies"), dict)
+        and isinstance(item.get("started_at"), str) and type(item.get("duration_ms")) is int
+        and item["duration_ms"] >= 0
     }
 
 
@@ -175,7 +220,9 @@ def main(argv=None):
     parser.add_argument("--base")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--changed", type=Path, help="Список затронутых путей, по одному на строку")
-    parser.add_argument("--list", action="store_true")
+    plan = parser.add_mutually_exclusive_group()
+    plan.add_argument("--list", action="store_true")
+    plan.add_argument("--plan-json", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--reuse", type=Path, help="Переиспользовать успешные результаты подходящего отчёта")
     args = parser.parse_args(argv)
@@ -191,14 +238,22 @@ def main(argv=None):
         if args.list:
             print("\n".join(selected))
             return 0
+        if args.plan_json:
+            print(json.dumps([
+                {"check": name, "requires": configuration["checks"][name].get("requires", [])}
+                for name in selected
+            ], indent=2))
+            return 0
         key = evidence_key(root, configuration, args, changed) if args.report or args.reuse else None
-        records = run_checks(root, configuration, selected, load_previous(args.reuse, key))
+        required = {item for name in selected for item in configuration["checks"][name].get("requires", [])}
+        dependencies = {item: dependency_key(root / DEPENDENCY_PATHS[item]) for item in required} if key else {}
+        records = run_checks(root, configuration, selected, load_previous(args.reuse, key), dependencies)
         if args.report:
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps({
                 "event": args.event, "level": args.level, "head": head, "base": args.base,
-                "key": key, "checks": records,
+                "changed": changed, "key": key, "checks": records,
             }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return int(any(record["blocking"] and record["outcome"] != "passed" for record in records))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
