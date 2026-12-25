@@ -13,8 +13,7 @@ import subprocess
 import sys
 import time
 
-from src.configuration.reader import parse_configuration, resolve_configuration
-from src.configuration.manifest import read_project_manifest, require_configuration_schema
+from src.configuration.manifest import read_project_configuration, read_project_manifest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,14 +30,9 @@ def load_configuration(root):
     result = {}
     for name in FILES:
         filename = f"checks/{name}.yaml"
-        require_configuration_schema(manifest, filename, installed, [1])
-        base = root / ".muagba/defaults" / filename
-        project = root / ".muagba" / filename
-        layers = [
-            {"file": str(file), "values": parse_configuration(file.read_text(encoding="utf-8"), file)}
-            for file in (base, project)
-        ]
-        result[name] = resolve_configuration(schema["$defs"][name], *layers)["value"]
+        result[name] = read_project_configuration(
+            root, filename, installed, [1], schema["$defs"][name], manifest=manifest,
+        )["value"]
     checks = result["checks"]
     groups = result["groups"]
     for name, members in groups.items():
