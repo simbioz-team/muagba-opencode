@@ -1,0 +1,193 @@
+"""Исполнение проектного набора проверок по событию и затронутым путям."""
+
+import argparse
+from fnmatch import fnmatchcase
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import time
+
+from src.configuration.reader import parse_configuration, resolve_configuration
+from src.configuration.manifest import read_project_manifest, require_configuration_schema
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = Path(__file__).with_name("schema.json")
+FILES = ("config", "checks", "groups", "workflow", "readiness")
+
+
+def load_configuration(root):
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    installed = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+    manifest = read_project_manifest(root)
+    if not manifest:
+        raise ValueError(".muagba/manifest.json: проектная конфигурация не настроена")
+    result = {}
+    for name in FILES:
+        filename = f"checks/{name}.yaml"
+        require_configuration_schema(manifest, filename, installed, [1])
+        base = root / ".muagba/defaults" / filename
+        project = root / ".muagba" / filename
+        layers = [
+            {"file": str(file), "values": parse_configuration(file.read_text(encoding="utf-8"), file)}
+            for file in (base, project)
+        ]
+        result[name] = resolve_configuration(schema["$defs"][name], *layers)["value"]
+    checks = result["checks"]
+    groups = result["groups"]
+    for name, members in groups.items():
+        unknown = set(members) - checks.keys()
+        if unknown:
+            raise ValueError(f"groups.yaml: {name}: неизвестные проверки: {', '.join(sorted(unknown))}")
+    for section in ("workflow", "readiness"):
+        for name, rule in result[section].items():
+            if rule["group"] not in groups:
+                raise ValueError(f"{section}.yaml: {name}: неизвестная группа {rule['group']}")
+    return result
+
+
+def changed_files(root, base):
+    if not base:
+        return None
+    result = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, "--"],
+        cwd=root,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    return sorted(set(filter(None, (result.stdout + untracked_paths(root)).decode().split("\0"))))
+
+
+def untracked_paths(root):
+    return subprocess.check_output(
+        ["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=root,
+    )
+
+
+def select_checks(configuration, event, changed=None):
+    workflow = configuration["workflow"][event]
+    group = configuration["groups"][workflow["group"]]
+    checks = configuration["checks"]
+    if workflow["scope"] != "affected" or changed is None:
+        return group
+
+    def covers(check, path):
+        return any(fnmatchcase(path, pattern) for pattern in checks[check].get("paths", []))
+
+    if any(not any(covers(check, path) for check in group) for path in changed):
+        # Новый или неизвестный путь не даёт оснований пропустить проверку.
+        return group
+    return [check for check in group if not checks[check].get("paths") or any(covers(check, path) for path in changed)]
+
+
+def run_checks(root, configuration, selected, reused=None):
+    reused = reused or {}
+    records = []
+    for name in selected:
+        if name in reused:
+            records.append({**reused[name], "reused": True})
+            continue
+        check = configuration["checks"][name]
+        start = time.monotonic()
+        print(f"==> {name}", flush=True)
+        try:
+            status = subprocess.run(check["command"], cwd=root, timeout=check["timeout"], check=False).returncode
+            outcome = "passed" if status == 0 else "failed"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(exc, file=sys.stderr)
+            status = None
+            outcome = "unavailable"
+        records.append({
+            "check": name,
+            "outcome": outcome,
+            "code": status,
+            "blocking": check["severity"] == "blocking",
+            "duration_ms": round((time.monotonic() - start) * 1000),
+        })
+    return records
+
+
+def evidence_key(root, configuration, args, changed):
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root)
+    diff = subprocess.check_output(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
+    untracked = untracked_paths(root)
+    digest = sha256(tree)
+    digest.update(sha256(diff).digest())
+    for name in filter(None, untracked.decode().split("\0")):
+        file = root / name
+        content = os.readlink(file).encode() if file.is_symlink() else file.read_bytes()
+        digest.update(sha256(name.encode() + b"\0" + content).digest())
+    tools = {}
+    for name in ("git", "bash", "node", "npm", "uv"):
+        path = shutil.which(name)
+        if path:
+            version = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5, check=False)
+            tools[name] = [path, version.stdout.splitlines()[:1], version.returncode]
+    digest.update(json.dumps({
+        "configuration": configuration,
+        "event": args.event,
+        "level": args.level,
+        "base": args.base,
+        "changed": changed,
+        "platform": platform.platform(),
+        "python": sys.version,
+        "tools": tools,
+    }, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def load_previous(path, key):
+    if not path or not path.is_file():
+        return {}
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if report.get("key") != key:
+        return {}
+    return {item["check"]: item for item in report["checks"] if item.get("outcome") == "passed"}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--event")
+    mode.add_argument("--level", help="Уровень готовности из readiness.yaml")
+    parser.add_argument("--base")
+    parser.add_argument("--project", type=Path, default=Path.cwd())
+    parser.add_argument("--changed", type=Path, help="Список затронутых путей, по одному на строку")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--reuse", type=Path, help="Переиспользовать успешные результаты подходящего отчёта")
+    args = parser.parse_args(argv)
+    try:
+        root = args.project.resolve()
+        configuration = load_configuration(root)
+        changed = args.changed.read_text().splitlines() if args.changed else changed_files(root, args.base)
+        selected = (
+            configuration["groups"][configuration["readiness"][args.level]["group"]]
+            if args.level
+            else select_checks(configuration, args.event, changed)
+        )
+        if args.list:
+            print("\n".join(selected))
+            return 0
+        key = evidence_key(root, configuration, args, changed) if args.report or args.reuse else None
+        records = run_checks(root, configuration, selected, load_previous(args.reuse, key))
+        if args.report:
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps({
+                "event": args.event, "level": args.level, "head": head, "base": args.base,
+                "key": key, "checks": records,
+            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return int(any(record["blocking"] and record["outcome"] != "passed" for record in records))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        print(f"Проверки MUAGBA: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,6 +17,8 @@ CLAUDE.local.md
 # Зависимости плагина
 node_modules/
 .venv/
+/.muagba/local/
+/.muagba/runtime/
 # Секреты
 .env
 .env.*
