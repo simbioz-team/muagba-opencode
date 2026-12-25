@@ -82,8 +82,9 @@ def test_pattern_normalization_preserves_properties_and_literal_values():
         "additionalProperties": False,
     }
     reader.validate_configuration({"pattern": "valid", "payload": {"pattern": "^literal$"}}, schema, FILE)
-    with pytest.raises(reader.ConfigurationError, match="/pattern"):
-        reader.validate_configuration({"pattern": "é", "payload": {"pattern": "^literal$"}}, schema, FILE)
+    for rejected in ("é", "valid\n"):
+        with pytest.raises(reader.ConfigurationError, match="/pattern"):
+            reader.validate_configuration({"pattern": rejected, "payload": {"pattern": "^literal$"}}, schema, FILE)
 
 
 def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
@@ -127,6 +128,17 @@ def test_autonomous_reader_refuses_incompatible_project_manifest(tmp_path):
     assert result.returncode == 2
     assert "несовместима" in result.stderr
 
+    alias = tmp_path / "alias.yaml"
+    alias.symlink_to(base)
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "src/configuration/reader.py"), schema, alias],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "символические ссылки" in result.stderr
+
     # Verifying the lexical project path must also catch a managed default
     # replaced by a symlink outside .muagba/defaults.
     external = tmp_path / "external.yaml"
@@ -158,3 +170,28 @@ def test_project_reader_inherits_default_without_override(tmp_path, monkeypatch)
         "value": {"timeout": 30},
         "sources": {"/timeout": str(base)},
     }
+
+
+def test_autonomous_reader_uses_managed_override_without_following_symlinks(tmp_path):
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps(FIXTURE["schema"]))
+    base = tmp_path / ".muagba/defaults/config.yaml"
+    base.parent.mkdir(parents=True)
+    base.write_text("timeout: 30\n")
+    (base.parent.parent / "manifest.json").write_text(json.dumps({
+        "muagbaVersion": json.loads((ROOT / "package.json").read_text())["version"],
+        "schemaVersions": {"config.yaml": 1},
+        "managedFiles": {"defaults/config.yaml": hashlib.sha256(base.read_bytes()).hexdigest()},
+    }))
+    override = base.parent.parent / "config.yaml"
+    override.write_text("timeout: 60\n")
+    command = [sys.executable, str(ROOT / "src/configuration/reader.py"), schema, base]
+    result = subprocess.run(command, capture_output=True, check=True, text=True)
+    assert json.loads(result.stdout) == {"value": {"timeout": 60}, "sources": {"/timeout": str(override)}}
+
+    external = tmp_path / "external.yaml"
+    override.rename(external)
+    override.symlink_to(external)
+    result = subprocess.run([*command, override], capture_output=True, check=False, text=True)
+    assert result.returncode == 2
+    assert "символические ссылки" in result.stderr
