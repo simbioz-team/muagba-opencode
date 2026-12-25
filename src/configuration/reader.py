@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from io import StringIO
@@ -89,11 +90,19 @@ def _source_file(sources, field, fallback):
 
 
 def _portable_patterns(schema):
-    if isinstance(schema, list):
-        return [_portable_patterns(item) for item in schema]
     if not isinstance(schema, dict):
         return schema
-    result = {key: _portable_patterns(value) for key, value in schema.items()}
+    result = schema.copy()
+    for key in ("$defs", "properties", "dependentSchemas"):
+        if isinstance(schema.get(key), dict):
+            result[key] = {name: _portable_patterns(value) for name, value in schema[key].items()}
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        if isinstance(schema.get(key), list):
+            result[key] = [_portable_patterns(item) for item in schema[key]]
+    for key in ("additionalProperties", "unevaluatedProperties", "propertyNames", "items", "contains",
+                "unevaluatedItems", "if", "then", "else", "not"):
+        if isinstance(schema.get(key), dict):
+            result[key] = _portable_patterns(schema[key])
     if isinstance(schema.get("pattern"), str):
         # JSON Schema uses ECMAScript: \w and \d do not match Unicode letters or digits.
         result["pattern"] = f"(?a){schema['pattern']}"
@@ -213,7 +222,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         schema = json.loads(args.schema.read_text(encoding="utf-8"))
-        base_path = args.base.resolve()
+        base_path = Path(os.path.abspath(args.base))
         defaults = next(
             (parent for parent in base_path.parents if parent.name == "defaults" and parent.parent.name == ".muagba"),
             None,

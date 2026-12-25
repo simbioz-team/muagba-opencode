@@ -1,0 +1,15 @@
+agent_turn_completed:
+  group: quick
+  scope: affected
+task_completed:
+  group: ready
+  scope: affected
+merge_to_develop:
+  group: ready
+  scope: affected
+merge_to_main:
+  group: full
+  scope: all
+scheduled:
+  group: full
+  scope: all
