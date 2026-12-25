@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { readPermissionRules, renderPermissions, syncPermissions } from "../../src/permissions-config.ts"
+import { readIntegrationPermissionLayers, readPermissionRules, renderPermissions, syncPermissions } from "../../src/permissions-config.ts"
 import { shellRule } from "../../src/policy.ts"
 import { collectPermissionSources } from "../../src/permission-sources.ts"
 import * as sourcesModule from "../../src/permissions/connection-rules.ts"
 
 const rule = (resource, effect = "allow") => ({action:"shell", resource, effect})
-const source = {name:"Docsys", rules:[rule("docsys check *")]}
+const source = {name:"Плагин Docsys", rules:[rule("docsys check *")]}
 const base = [rule("python3 *"), rule("git push * main*", "deny")]
 
 test("MCP rules follow a connection rather than a display name", t => {
@@ -113,6 +113,10 @@ test("refresh preserves project comments, overrides and native settings and is i
   const rules = readPermissionRules(first)
   assert.equal(shellRule("python3 -V", rules).effect, "ask")
   assert.equal(shellRule("docsys check .", rules).effect, "allow")
+  assert.deepEqual(readIntegrationPermissionLayers(first), {
+    project: [rule("python3 *", "ask")],
+    cached: [rule("docsys check *")],
+  })
   const next = renderPermissions(first, base, [])
   assert.doesNotMatch(next, /docsys check/)
   assert.equal(renderPermissions(next, base, []), next)

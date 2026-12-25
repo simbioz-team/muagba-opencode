@@ -6,6 +6,7 @@ import { shellParts } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import { connectionPolicyDir } from "./permissions/connection-rules.ts"
+import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 import {
   fileOperations, isInside, permissionsFile, projectEffect, protectedPathFile, protectedPaths,
   scopedPath, userFileInstruction, type ProjectPermissions,
@@ -24,12 +25,13 @@ export async function registerProjectPermissions(ctx: any, options: {
   main: string
   pluginRoot: string
   policy: ProjectPermissions
-  night: (sessionID?: string) => boolean
+  night: IsNight
+  profile?: ProfileEffect
   connection?: ResolveConnection
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
-  const { root, main, pluginRoot, policy, night, connection, defer } = options
-  const admitted = new Set<string>()
+  const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
+  const admitted = new Map<string, boolean>()
   const nativePrompts = new Map<string, number>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
@@ -43,9 +45,12 @@ export async function registerProjectPermissions(ctx: any, options: {
   async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", command?: string) {
     const integration = await connection?.(tool, resources)
     const configured = projectEffect(policy, tool, command, integration?.effect ?? fallback)
+    if (configured === "deny") return configured
+    const restricted = profile?.(tool, resources)?.effect
+    if (restricted === "deny") return restricted
     if (integration?.authoritative && (integration.effect === "deny" ||
         (integration.effect === "ask" && configured === "allow"))) return integration.effect
-    return configured
+    return restricted === "ask" ? restricted : configured
   }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
@@ -65,7 +70,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Dispatch, subagent and managed-run prompts enter child sessions through
     // this same API. A child prompt cannot be a grant from the operator.
     const session = await ctx.session.get({ sessionID: event.sessionID })
-    if (session.parentID || session.location?.directory !== root || night(event.sessionID)) return
+    if (session.parentID || session.location?.directory !== root || await night(event.sessionID)) return
     for (const path of [instruction.path, instruction.to]) {
       if (path && managedSettings(path)) deny("настройки политики меняет владелец")
     }
@@ -74,6 +79,7 @@ export async function registerProjectPermissions(ctx: any, options: {
 
   await ctx.tool.hook("execute.before", async (event: any) => {
     const { tool, sessionID, input = {} } = event
+    const isNight = await night(sessionID)
     if (tool === "opencode_session_move" || tool === "opencode_worktree_create")
       deny("рабочий каталог назначения меняет координатор")
     if (tool === "opencode_worktree_remove" &&
@@ -104,17 +110,18 @@ export async function registerProjectPermissions(ctx: any, options: {
       }
     }
     const resource = command ?? tool
-    const routine = command !== undefined && !night(sessionID) &&
+    const routine = command !== undefined && !isNight &&
       shellParts(command)?.length === 1 && isRoutineShell(command, true)
     const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
-    const effect = await resolveEffect(tool, [resource], fallback, command)
+    const resources = command === undefined ? [resource] : shellParts(command) ?? [resource]
+    const effect = await resolveEffect(tool, resources, fallback, command)
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     const prompt = nativeKey(sessionID, event, tool, input)
     const alreadyPrompted = nativePrompts.get(prompt) ?? 0
     if (alreadyPrompted === 1) nativePrompts.delete(prompt)
     else if (alreadyPrompted > 1) nativePrompts.set(prompt, alreadyPrompted - 1)
     if (effect === "ask" && !alreadyPrompted) {
-      if (night(sessionID)) {
+      if (isNight) {
         defer(tool, [resource], sessionID, event.agent)
         deny(`действие ${tool} отложено до утра`)
       }
@@ -127,7 +134,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (instructions.get(sessionID) !== consumed) deny("указание пользователя уже использовано")
       instructions.delete(sessionID)
     }
-    if (event.id && event.messageID) admitted.add(toolKey(sessionID, event, tool))
+    if (event.id && event.messageID) admitted.set(toolKey(sessionID, event, tool), effect === "ask")
   })
 
   await ctx.tool.hook("execute.after", (event: any) => { admitted.delete(toolKey(event.sessionID, event, event.tool)) })
@@ -137,38 +144,54 @@ export async function registerProjectPermissions(ctx: any, options: {
       event.effect = "ask"
       return
     }
+    const isNight = await night(event.sessionID)
+    const resources = event.resources ?? []
+    const restricted = profile?.(event.action, resources)
+    if (restricted?.effect === "deny") {
+      event.effect = "deny"
+      event.message = restricted.source
+      return
+    }
     if (!event.source?.id) {
-      const integration = await connection?.(event.action, event.resources ?? [])
-      if (integration && integration.effect !== "allow") {
-        event.effect = integration.effect
-        event.message = integration.source
-        if (night(event.sessionID) && event.effect === "ask") {
-          defer(event.action, event.resources ?? [], event.sessionID, event.agent)
-          event.effect = "deny"
-        }
+      const integration = await connection?.(event.action, resources)
+      const decision = integration?.effect === "deny" ? integration : restricted ?? integration
+      if (decision && decision.effect !== "allow") {
+        event.effect = decision.effect
+        event.message = decision.source
+      }
+      if (isNight && event.effect === "ask") {
+        defer(event.action, resources, event.sessionID, event.agent)
+        event.effect = "deny"
       }
       return
     }
-    const alreadyAdmitted = (tool: string) => admitted.has(toolKey(event.sessionID, event.source, tool))
-    if (alreadyAdmitted(event.action) || (event.action === "edit" && [...fileWrites].some(alreadyAdmitted))) {
+    const admittedFor = (tool: string) => {
+      const checked = admitted.get(toolKey(event.sessionID, event.source, tool))
+      return restricted?.effect === "ask" ? checked === true : checked !== undefined
+    }
+    if (admittedFor(event.action) || (event.action === "edit" && [...fileWrites].some(admittedFor))) {
       event.effect = "allow"
       return
     }
     // Code Mode can check an MCP permission before the nested tool hook.
     // An ask at this point must not produce a second prompt in execute.before.
     if (event.metadata?.input && !localTools.has(event.action) && event.action !== "shell") {
-      event.effect = await resolveEffect(event.action, event.resources ?? [event.action], "ask")
-      if (event.effect === "ask" && night(event.sessionID)) {
-        defer(event.action, [event.action], event.sessionID, event.agent)
-        event.effect = "deny"
-        event.message = `MUAGBA: действие ${event.action} отложено до утра`
-      } else if (event.effect === "ask") {
+      event.effect = await resolveEffect(event.action, resources, "ask")
+      if (event.effect === "ask" && !isNight) {
         const prompt = nativeKey(event.sessionID, event.source, event.action, event.metadata.input)
         if (nativePrompts.size >= 512) nativePrompts.delete(nativePrompts.keys().next().value!)
         nativePrompts.set(prompt, (nativePrompts.get(prompt) ?? 0) + 1)
       } else if (event.effect === "deny") {
         event.message = `MUAGBA: запрещено проектным правилом для ${event.action}`
       }
+    } else if (restricted?.effect === "ask") {
+      event.effect = "ask"
+      event.message = restricted.source
+    }
+    if (event.effect === "ask" && isNight) {
+      defer(event.action, resources, event.sessionID, event.agent)
+      event.effect = "deny"
+      event.message = `MUAGBA: действие ${event.action} отложено до утра`
     }
   })
 

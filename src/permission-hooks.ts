@@ -7,7 +7,7 @@ import { agentDir, guardsOff } from "./config.ts"
 import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied } from "./night.ts"
 import {
-  baseShell, checkCommand, gitConfigured, gitDirectory, mergeRules, needsApproval,
+  baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
   verifyInvocation, type Policy, type Rule,
 } from "./permissions.ts"
@@ -19,6 +19,7 @@ import { routineShell } from "./routine-shell.ts"
 import { isInside } from "./project-permissions.ts"
 import { connectionPolicyDir } from "./permissions/connection-rules.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
+import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 
 const READ_ONLY_ROLES = new Set([
   "architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance",
@@ -33,7 +34,8 @@ type Options = {
   templatePermissions: Rule[]
   invalidPolicy: () => boolean
   compiledPermissions: () => boolean
-  nightMode: (sessionID: string) => boolean
+  nightMode: IsNight
+  profile?: ProfileEffect
   sessionAgent: (sessionID: string) => string | undefined
   connection?: ResolveConnection
   noteMorning: (action: string, resources: string[], sessionID: string, role?: string) => void
@@ -43,7 +45,7 @@ type Options = {
 export function createPermissionHooks(ctx: any, options: Options) {
   const {
     root, main, pluginRoot, permissions, projectMode, templatePermissions,
-    invalidPolicy, compiledPermissions, nightMode, sessionAgent, connection, noteMorning, logEvent,
+    invalidPolicy, compiledPermissions, nightMode, profile, sessionAgent, connection, noteMorning, logEvent,
   } = options
   const nightDenyFiles = [
     join(pluginRoot, "night", "base.json"),
@@ -58,13 +60,28 @@ export function createPermissionHooks(ctx: any, options: Options) {
 
   const before = async (event: any) => {
     if (invalidPolicy()) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
-    if (event.tool === "question" && nightMode(event.sessionID)) {
+    const night = await nightMode(event.sessionID)
+    if (event.tool === "question" && night) {
       noteMorning("question", [], event.sessionID)
       throw new Error("muagba night: вопрос отложен до утра, продолжи независимую работу")
     }
     if (projectMode) return
-    if (!nightMode(event.sessionID) && guardsOff(root)) return
     const input = event.input ?? {}
+    if (profile) {
+      const { tool } = event
+      const action = ["edit", "write", "patch"].includes(tool) ? "edit" : tool
+      const command = tool === "shell" && typeof input.command === "string" ? input.command : undefined
+      const path = input.path ?? input.filePath
+      const resources = command === undefined ? (typeof path === "string" ? [path] : [tool])
+        : shellParts(command) ?? [command]
+      const restriction = profile(action, resources)
+      if (restriction?.effect === "deny") throw new Error(`MUAGBA: ${restriction.source}`)
+      if (restriction?.effect === "ask" && night) {
+        noteMorning(action, resources, event.sessionID, event.agent)
+        throw new Error(`MUAGBA: действие ${action} отложено до утра`)
+      }
+    }
+    if (!night && guardsOff(root)) return
     if (permissions && event.tool === "execute" && typeof input.code === "string") {
       const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
       if (move) await provisionSibling(main,resolve(root,move[2]))
@@ -188,10 +205,17 @@ export function createPermissionHooks(ctx: any, options: Options) {
       return
     }
     if (projectMode) return
-    const night = nightMode(event.sessionID)
+    const night = await nightMode(event.sessionID)
     const raw: string[] = (event.resources ?? []).map(String)
     if (event.effect === "deny") return
+    const restriction = profile?.(event.action, raw)
+    if (restriction?.effect === "deny") {
+      event.effect = "deny"
+      event.message = restriction.source
+      return
+    }
     const integration = await connection?.(event.action, raw)
+    const bindingRequiresConfirmation = integration?.effect === "ask" && integration.authoritative
     if (integration?.effect === "deny") {
       event.effect = "deny"
       event.message = integration.source
@@ -201,9 +225,23 @@ export function createPermissionHooks(ctx: any, options: Options) {
       event.effect = "ask"
       event.message = integration.source
     }
-    if (!night && guardsOff(root)) return
+    if (!night && guardsOff(root)) {
+      if (restriction?.effect === "ask") {
+        event.effect = "ask"
+        event.message = restriction.source
+      }
+      return
+    }
     const role = event.agent ?? sessionAgent(event.sessionID) ??
       ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
+    if (!night && !restriction && event.effect === "ask" && integration?.effect === "allow" && permissions && role) {
+      const [agent, session] = await Promise.all([
+        ctx.agent.get({agentID:role}).catch(() => undefined),
+        ctx.session.get({sessionID:event.sessionID}).catch(() => undefined),
+      ])
+      if (agent?.data?.permissions && session && inheritsToolFallback(permissions, role, root, event.action,
+        agent.data.permissions, session.permissions ?? [])) event.effect = "allow"
+    }
     if (compiledPermissions() && event.action === "shell" &&
         raw.some(cmd => shellRule(cmd,templatePermissions)?.effect === "deny")) {
       event.effect = "deny"
@@ -319,7 +357,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       } else if (policy && ((scoped && trusted) || policy.decision !== "allow" || event.effect === "allow" ||
           (!permissions && !night && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
         event.effect = policy.decision
-        if (night && policy.decision === "ask" && pending.length &&
+        if (night && !restriction && !bindingRequiresConfirmation && policy.decision === "ask" && pending.length &&
             nightAllowed("shell",pending,process.env.MUAGBA_NIGHT_APPROVED || "",role)) event.effect = "allow"
         if (policy.reason) event.message = `muagba branch_policy: ${policy.reason}`
         logEvent("branch_policy", {
@@ -329,12 +367,16 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
 
-    if (integration?.effect === "ask" && integration.authoritative && String(event.effect) === "allow") {
+    if (restriction?.effect === "ask" && String(event.effect) !== "deny") {
+      event.effect = "ask"
+      event.message = restriction.source
+    } else if (integration && bindingRequiresConfirmation && String(event.effect) === "allow") {
       event.effect = "ask"
       event.message = integration.source
     }
     if (night && event.effect === "ask") {
-      if ((!wrapped || trusted) && nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
+      if (!restriction && !bindingRequiresConfirmation && (!wrapped || trusted) &&
+          nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
         event.effect = "allow"
         event.message = "muagba night: действие утверждено на подготовке"
       } else {

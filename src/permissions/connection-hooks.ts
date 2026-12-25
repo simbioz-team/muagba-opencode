@@ -1,3 +1,4 @@
+import type { Plugin } from "@opencode/plugin"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { readIntegrationPermissionLayers } from "../permissions-config.ts"
@@ -7,9 +8,10 @@ import { connectionPermissions, matchingRule, type McpDefinition } from "./conne
 export type ResolveConnection = (action: string, resources: readonly string[]) =>
   Promise<{ effect: Rule["effect"]; source: string; authoritative?: boolean } | undefined>
 
-export async function registerConnectionPermissions(ctx: any, root: string, main: string, template: readonly Rule[]) {
+export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "command" | "mcp" | "plugin" | "session">,
+    root: string, main: string, template: readonly Rule[]) {
   let definitions = new Map<string, McpDefinition>()
-  await ctx.mcp.transform((editor: {list(): readonly (readonly [string, McpDefinition])[]}) => {
+  await ctx.mcp.transform(editor => {
     definitions = new Map(editor.list())
   })
 
@@ -43,14 +45,19 @@ export async function registerConnectionPermissions(ctx: any, root: string, main
       return {effect:"deny", source: `MUAGBA: ${error instanceof Error ? error.message : String(error)}`, authoritative:true}
     }
   }
-  await ctx.command.transform((editor: any) => editor.add({
+  await ctx.command.transform(editor => editor.add({
     name: "muagba-base/connection-permissions",
     description: "Показать источники правил MCP и плагинов; с аргументом — решение для action [resource]",
-    execute: async ({sessionID, prompt}: any) => {
-      const [action, ...parts] = String(prompt.text ?? "").trim().split(/\s+/)
+    execute: async ({sessionID, prompt}) => {
+      const [action, ...parts] = prompt.text.trim().split(/\s+/)
       const text = action
         ? JSON.stringify(await decide(action, parts.length ? [parts.join(" ")] : ["*"]) ?? null, null, 2)
-        : JSON.stringify((await snapshot()).connections, null, 2)
+        : JSON.stringify((await snapshot()).connections.map(connection => ({
+          ...connection,
+          proposal: connection.identity
+            ? `version: 1\nidentity: ${connection.identity}\n# rules: [{action: "...", resource: "*", effect: ask}]\n`
+            : undefined,
+        })), null, 2)
       await ctx.session.synthetic({sessionID, text, description:"Правила подключений MUAGBA", resume:false})
     },
   }))

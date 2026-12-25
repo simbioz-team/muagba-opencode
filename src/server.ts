@@ -10,6 +10,7 @@ import { projectRoot, loadPolicy } from "./permissions"
 import { hasCompiledPermissions, readPermissionRules } from "./permissions-config.ts"
 import { createPermissionHooks } from "./permission-hooks.ts"
 import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
+import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { environmentNames } from "./policy"
@@ -173,12 +174,16 @@ export default Plugin.define({
 
     const sessions = new Map<string, SessionMeta>()
     const connection = !invalidPolicy ? await registerConnectionPermissions(ctx, root, main, templatePermissions) : undefined
+    const launch = createLaunchProfiles(main, process.env.MUAGBA_MODE,
+      join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "muagba-night", "closed"),
+      async sessionID => ctx.session.get({sessionID}))
+    const nightMode = launch.isNight
     const policyHooks = createPermissionHooks(ctx, {
       root, main, pluginRoot, permissions, projectMode: !!projectPermissions, templatePermissions,
       invalidPolicy: () => invalidPolicy,
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, noteMorning, connection,
+      nightMode, profile: launch.restriction, noteMorning, connection,
       logEvent,
     })
     await ctx.tool.hook("execute.before", policyHooks.before)
@@ -513,12 +518,6 @@ export default Plugin.define({
     const journalReminder = new Map<string, number>()
     const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
     const invariantsPath = join(agentDir(root), "invariants.md")
-    function nightMode(sessionID?: string) {
-      if (process.env.MUAGBA_MODE !== "night") return false
-      if (!sessionID) return true
-      const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-      return !existsSync(join(base, "opencode", "muagba-night", "closed", `${sessionID}.json`))
-    }
     function noteMorning(action: string, resources: string[], sessionID: string, role?: string) {
       const dir = join(agentDir(main), "logs")
       const label = resources.map(r => /^(?:git|gh|docker) [a-z-]+(?= |$)/.exec(r)?.[0])
@@ -537,7 +536,7 @@ export default Plugin.define({
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, connection, defer: noteMorning })
+          night: nightMode, profile: launch.restriction, connection, defer: noteMorning })
       } catch {
         invalidPolicy = true
       }
@@ -724,7 +723,7 @@ export default Plugin.define({
               // Session instructions may not be ready yet; the marker still disables hooks.
             }
             try {
-              if (nightMode(data.sessionID)) {
+              if (await nightMode(data.sessionID)) {
                 await ctx.session.instructions.entry.put({
                   sessionID: data.sessionID,
                   key: "muagba-night",

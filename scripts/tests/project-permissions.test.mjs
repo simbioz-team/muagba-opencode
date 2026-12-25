@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import * as launch from "../../src/permissions/launch-profile.ts"
 import { PLUGIN_ROOT } from "../../src/config.ts"
 import { createPermissionHooks } from "../../src/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
@@ -41,6 +42,113 @@ function fixture(t) {
   symlinkSync(other, join(root, "link"))
   return { root, other }
 }
+
+test("launch profiles coexist; child sessions inherit the root mode, not their metadata or marker", async t => {
+  const { root } = fixture(t)
+  const directory = join(root, ".muagba/permissions")
+  const closed = join(root, "closed")
+  mkdirSync(directory, {recursive:true})
+  mkdirSync(closed)
+  writeFileSync(join(directory, "day.yaml"), `version: 1\nrules: [{action: "fixture_write", resource: "*", effect: ask}]\n`)
+  writeFileSync(join(directory, "night.yaml"), `version: 1\nrules: [{action: "fixture_write", resource: "*", effect: deny}]\n`)
+  const lookup = async id => ({
+    child: {parentID:"night-root", metadata: {muagbaMode:"day"}},
+    "night-root": {},
+    "other-night": {},
+    loop: {parentID:"loop"},
+  })[id]
+  const day = launch.createLaunchProfiles(root, "day", closed, lookup)
+  const night = launch.createLaunchProfiles(root, "night", closed, lookup)
+  writeFileSync(join(closed, "child.json"), "{}")
+  const [dayMode, nightMode] = await Promise.all([day.isNight("night-root"), night.isNight("child")])
+  assert.equal(dayMode, false)
+  assert.equal(nightMode, true)
+  assert.equal(day.restriction("fixture_write", ["*"]).effect, "ask")
+  assert.equal(night.restriction("fixture_write", ["*"]).effect, "deny")
+  assert.equal(night.restriction("fixture_read", ["*"]), undefined)
+  writeFileSync(join(closed, "night-root.json"), "{}")
+  assert.equal(await night.isNight("child"), false)
+  assert.equal(night.restriction("fixture_write", ["*"]).effect, "deny")
+  assert.equal(await night.isNight("other-night"), true)
+  assert.equal(await night.isNight("missing"), true)
+  assert.equal(await night.isNight("loop"), true)
+  assert.equal(readFileSync(join(directory, "day.yaml"), "utf8").includes("effect: ask"), true)
+})
+
+test("launch profiles can restrict but never admit an action denied by the project", async t => {
+  const { root } = fixture(t)
+  const dir = join(root, ".muagba/permissions")
+  mkdirSync(dir, {recursive:true})
+  writeFileSync(join(dir, "night.yaml"), `version: 1\nrules: [{action: "fixture_lookup", resource: "*", effect: ask}]\n`)
+  writeFileSync(join(dir, "day.yaml"), `version: 1\nrules: [{action: "fixture_lookup", resource: "*", effect: allow}]\n`)
+  const modes = launch.createLaunchProfiles(root, "night", join(root, "closed"), async () => ({}))
+  const invalid = launch.createLaunchProfiles(root, "day", join(root, "closed"), async () => ({}))
+  assert.equal(invalid.restriction("fixture_lookup", ["*"]).effect, "deny")
+  assert.match(invalid.restriction("fixture_lookup", ["*"]).source, /day\.yaml/)
+  const deferred = []
+  const legacy = createPermissionHooks({}, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, projectMode:false, templatePermissions:[],
+    compiledPermissions:() => false, invalidPolicy:() => false, nightMode:modes.isNight, profile:modes.restriction,
+    sessionAgent:() => "build", noteMorning:(action, resources, sid) => deferred.push([action, resources, sid]), logEvent:() => {},
+  })
+  const call = {action:"fixture_lookup", resources:["*"], sessionID:"night", effect:"allow"}
+  await assert.rejects(legacy.before({tool:"fixture_lookup", sessionID:"night", input:{}}), /отложено/)
+  assert.deepEqual(deferred.pop(), ["fixture_lookup", ["fixture_lookup"], "night"])
+  await legacy.evaluate(call)
+  assert.equal(call.effect, "deny")
+  assert.deepEqual(deferred, [["fixture_lookup", ["*"], "night"]])
+  let hook
+  await registerProjectPermissions({session:{hook:() => {}}, tool:{hook:() => {}},
+    permission:{hook:(_name, fn) => {hook = fn}}, shell:{hook:() => {}}}, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, policy, night:modes.isNight, profile:modes.restriction,
+    defer:(action, resources, sid) => deferred.push([action, resources, sid]),
+  })
+  await hook({...call, effect:"allow"})
+  assert.equal(deferred.length, 2)
+  await hook({...call, effect:"deny"})
+  assert.equal(deferred.length, 2)
+})
+
+test("a prepared night approval cannot follow a replaced connection or override the launch profile", async t => {
+  const { root } = fixture(t)
+  const approved = join(root, "approved.json")
+  writeFileSync(approved, JSON.stringify({
+    date: new Date().toLocaleDateString("sv-SE"),
+    allow_commands: [{role:"build", action:"fixture_lookup", resource:"data"}],
+  }))
+  const vars = ["MUAGBA_NIGHT_APPROVED", "MUAGBA_NIGHT_SHA256", "MUAGBA_NIGHT_START"]
+  const previous = vars.map(key => process.env[key])
+  t.after(() => vars.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key]
+    else process.env[key] = previous[index]
+  }))
+  vars.forEach(key => { delete process.env[key] })
+  process.env.MUAGBA_NIGHT_APPROVED = approved
+  const deferred = []
+  let replacement = false
+  let profile = false
+  const hooks = createPermissionHooks({}, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, projectMode:false, templatePermissions:[],
+    compiledPermissions:() => false, invalidPolicy:() => false, nightMode:() => true,
+    connection:async () => replacement ? {effect:"ask", source:"new identity", authoritative:true} : undefined,
+    profile:() => profile ? {effect:"ask", source:"night.yaml"} : undefined,
+    sessionAgent:() => "build", noteMorning:action => deferred.push(action), logEvent:() => {},
+  })
+  const call = () => ({action:"fixture_lookup", resources:["data"], sessionID:"night", effect:"ask"})
+  const original = call()
+  await hooks.evaluate(original)
+  assert.equal(original.effect, "allow")
+  replacement = true
+  const changed = call()
+  await hooks.evaluate(changed)
+  assert.equal(changed.effect, "deny")
+  replacement = false
+  profile = true
+  const restricted = call()
+  await hooks.evaluate(restricted)
+  assert.equal(restricted.effect, "deny")
+  assert.deepEqual(deferred, ["fixture_lookup", "fixture_lookup"])
+})
 
 test("v1 runtime keeps path protection, role restrictions and compiled denials", async t => {
   const { root } = fixture(t)
