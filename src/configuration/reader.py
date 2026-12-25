@@ -1,0 +1,188 @@
+"""Автономное чтение YAML и проверка конфигурации MUAGBA."""
+
+import argparse
+import json
+import math
+import sys
+from io import StringIO
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.error import YAMLError
+from ruamel.yaml.resolver import VersionedResolver
+from ruamel.yaml.tokens import AliasToken, DirectiveToken
+
+
+class ConfigurationError(ValueError):
+    """Некорректное содержимое конфигурационного файла."""
+
+
+class CoreResolver(VersionedResolver):
+    def resolve(self, kind, value, implicit):
+        tag = super().resolve(kind, value, implicit)
+        if tag in ("tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:merge"):
+            return self.DEFAULT_SCALAR_TAG
+        return tag
+
+
+def _error(file, field, message):
+    return ConfigurationError(f"{file}: {field or '/'}: {message}")
+
+
+def _pointer(field, key):
+    return f"{field}/{str(key).replace('~', '~0').replace('/', '~1')}"
+
+
+def _normalize(value, file, field=""):
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, int):
+        if abs(value) <= 2**53 - 1:
+            return value
+        raise _error(file, field, "число выходит за допустимые пределы")
+    if isinstance(value, float):
+        if math.isfinite(value) and (not value.is_integer() or abs(value) <= 2**53 - 1):
+            return value
+        raise _error(file, field, "число выходит за допустимые пределы")
+    if isinstance(value, list):
+        return [_normalize(item, file, _pointer(field, i)) for i, item in enumerate(value)]
+    if isinstance(value, dict):
+        for key in value:
+            if not isinstance(key, str):
+                raise _error(file, field, "ключ YAML должен быть строкой")
+        return {key: _normalize(item, file, _pointer(field, key)) for key, item in value.items()}
+    raise _error(file, field, "ожидается значение, представимое в JSON")
+
+
+def parse_configuration(text, file):
+    yaml = YAML(typ="safe", pure=True)
+    yaml.Resolver = CoreResolver
+    yaml.version = (1, 2)
+    try:
+        for token in yaml.scan(text):
+            if isinstance(token, AliasToken):
+                raise _error(file, "", "алиасы YAML не поддерживаются")
+            if isinstance(token, DirectiveToken) and token.name == "YAML" and token.value != (1, 2):
+                raise _error(file, "", "ожидается YAML 1.2")
+        if yaml.compose(text) is None:
+            return {}
+        value = yaml.load(text)
+    except YAMLError as exc:
+        raise _error(file, "", str(exc)) from exc
+    if not isinstance(value, dict):
+        raise _error(file, "", "ожидается объект YAML")
+    return _normalize(value, file)
+
+
+def validate_configuration(value, schema, file):
+    Draft202012Validator.check_schema(schema)
+    error = next(Draft202012Validator(schema).iter_errors(value), None)
+    if error is None:
+        return
+    field = ""
+    for key in error.absolute_path:
+        field = _pointer(field, key)
+    if error.validator == "required":
+        missing = next(key for key in error.validator_value if key not in error.instance)
+        field = _pointer(field, missing)
+    raise _error(file, field, error.message)
+
+
+def read_configuration(file, schema):
+    value = parse_configuration(Path(file).read_text(encoding="utf-8"), file)
+    validate_configuration(value, schema, file)
+    return value
+
+
+def write_override_value(text, path, value, file):
+    if not path:
+        raise _error(file, "", "укажите поле переопределения")
+    parse_configuration(text, file)
+    yaml = YAML(typ="rt")
+    yaml.Resolver = CoreResolver
+    document = yaml.load(text)
+    if document is None:
+        document = CommentedMap()
+        document.yaml_set_start_comment(text)
+    node = document
+    for key in path[:-1]:
+        if key not in node:
+            node[key] = CommentedMap()
+        node = node[key]
+        if not isinstance(node, dict):
+            raise _error(file, _pointer("", key), "ожидается объект YAML")
+    node[path[-1]] = value
+    stream = StringIO()
+    yaml.dump(document, stream)
+    return stream.getvalue()
+
+
+def _apply_layer(previous, current, file, sources, parent=""):
+    result = previous.copy()
+    for key, value in current.items():
+        field = _pointer(parent, key)
+        prior = result.get(key)
+        if isinstance(prior, dict) and isinstance(value, dict):
+            if value:
+                sources.pop(field, None)
+            result[key] = _apply_layer(prior, value, file, sources, field)
+            continue
+
+        for source in tuple(sources):
+            if source.startswith(f"{field}/"):
+                del sources[source]
+        if isinstance(value, dict) and value:
+            sources.pop(field, None)
+            result[key] = _apply_layer({}, value, file, sources, field)
+        else:
+            sources[field] = file
+            result[key] = value
+    return result
+
+
+def resolve_configuration(schema, base, project, local_layers=(), check_override=None):
+    sources = {}
+    baseline = _apply_layer({}, base["values"], base["file"], sources)
+    baseline = _apply_layer(baseline, project["values"], project["file"], sources)
+    validate_configuration(baseline, schema, project["file"])
+    value = baseline
+    for layer in local_layers:
+        if not layer["values"]:
+            continue
+        if check_override is None:
+            raise _error(layer["file"], "", "подсистема не разрешает локальные переопределения")
+        value = _apply_layer(value, layer["values"], layer["file"], sources)
+        validate_configuration(value, schema, layer["file"])
+        problem = check_override(baseline, value)
+        if problem:
+            raise _error(layer["file"], problem["field"], problem["message"])
+    return {"value": value, "sources": sources}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Проверка и просмотр YAML-настроек MUAGBA")
+    parser.add_argument("schema", type=Path, help="Схема JSON Draft 2020-12")
+    parser.add_argument("base", type=Path, help="Базовый YAML")
+    parser.add_argument("project", nargs="?", type=Path, help="Проектные переопределения YAML")
+    args = parser.parse_args(argv)
+    try:
+        schema = json.loads(args.schema.read_text(encoding="utf-8"))
+        base = {"file": str(args.base), "values": read_configuration(args.base, schema)}
+        project = {
+            "file": str(args.project or args.base),
+            "values": parse_configuration(args.project.read_text(encoding="utf-8"), args.project)
+            if args.project
+            else {},
+        }
+        result = resolve_configuration(schema, base, project)
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

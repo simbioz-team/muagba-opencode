@@ -81,6 +81,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run typecheck
           npm run lint
+          node --test scripts/tests/configuration.test.mjs
 
       - name: Тесты Python в зафиксированном окружении
         run: |

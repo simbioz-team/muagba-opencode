@@ -1,0 +1,76 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("configuration_reader", ROOT / "src/configuration/reader.py")
+reader = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(reader)
+FIXTURE = json.loads((ROOT / "tests/fixtures/configuration/read.json").read_text())
+FILE = ".muagba/example.yaml"
+
+
+@pytest.mark.parametrize("case", FIXTURE["valid"])
+def test_valid_yaml(case):
+    value = reader.parse_configuration(case["yaml"], FILE)
+    assert value == case["value"]
+    reader.validate_configuration(value, FIXTURE["schema"], FILE)
+
+
+@pytest.mark.parametrize("case", FIXTURE["invalid"])
+def test_invalid_yaml(case):
+    with pytest.raises(reader.ConfigurationError) as error:
+        value = reader.parse_configuration(case["yaml"], FILE)
+        reader.validate_configuration(value, FIXTURE["schema"], FILE)
+    assert str(error.value).startswith(f"{FILE}: {case['field']}:")
+
+
+def test_layers_preserve_provenance_and_apply_project_limits():
+    fixture = json.loads((ROOT / "tests/fixtures/configuration/merge.json").read_text())
+
+    def check_override(baseline, candidate):
+        if candidate["limit"] > baseline["limit"]:
+            return {"field": "/limit", "message": "превышен лимит проекта"}
+        return None
+
+    args = fixture["schema"], fixture["base"], fixture["project"]
+    actual = reader.resolve_configuration(*args, [fixture["local"]], check_override)
+    assert actual == fixture["expected"]
+    with pytest.raises(reader.ConfigurationError, match="launch: /limit"):
+        reader.resolve_configuration(*args, [fixture["local"], fixture["launch"]], check_override)
+    with pytest.raises(reader.ConfigurationError, match="local.yaml"):
+        reader.resolve_configuration(*args, [fixture["local"]])
+
+
+def test_overrides_retain_comments_and_neighboring_values():
+    initial = "# Настройки проекта\nquick:\n  # Интервал\n  timeout: 30\n  enabled: true\n"
+    actual = reader.write_override_value(initial, ["quick", "timeout"], 60, FILE)
+    assert "# Настройки проекта" in actual
+    assert "# Интервал" in actual
+    assert reader.parse_configuration(actual, FILE) == {"quick": {"timeout": 60, "enabled": True}}
+
+
+def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
+    schema = tmp_path / "schema.json"
+    base = tmp_path / "defaults.yaml"
+    project = tmp_path / "project.yaml"
+    schema.write_text(json.dumps(FIXTURE["schema"]))
+    base.write_text("timeout: 30\nchecks: [lint]\n")
+    project.write_text("timeout: 60\n")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "src/configuration/reader.py"), schema, base, project],
+        capture_output=True,
+        check=True,
+        env={**os.environ, "PATH": str(tmp_path)},
+        text=True,
+    )
+    assert json.loads(result.stdout) == {
+        "value": {"timeout": 60, "checks": ["lint"]},
+        "sources": {"/timeout": str(project), "/checks": str(base)},
+    }
