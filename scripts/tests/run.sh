@@ -2116,6 +2116,10 @@ rm -rf "$TP"
 
 # --- task_pairs land: вливание пачкой вместо ходов координатора --------------
 LD=$(mktemp -d); git -C "$LD" init -q -b main
+# land creates its own commits while simulating merges and rebasing. Set the
+# identity on the fixture so CI does not depend on the caller's Git settings.
+git -C "$LD" config user.name "MUAGBA tests"
+git -C "$LD" config user.email "muagba-tests@example.invalid"
 lc() { git -C "$1" -c user.name=t -c user.email=t@t commit -qm "$2"; }
 echo base > "$LD/shared.py"; git -C "$LD" add -A; lc "$LD" base; git -C "$LD" switch -q -c feat
 for b in a b c d; do git -C "$LD" switch -q -c "l$b" feat; echo "$b" > "$LD/own_$b.py"

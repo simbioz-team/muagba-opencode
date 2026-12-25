@@ -1,0 +1,48 @@
+{
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "label": { "type": ["string", "null"] },
+      "enabled": { "type": "boolean" },
+      "date": { "type": "string" },
+      "timeout": { "type": "integer", "minimum": 1 },
+      "checks": { "type": "array", "items": { "type": "string" } }
+    },
+    "additionalProperties": false
+  },
+  "valid": [
+    { "yaml": "# пустой файл переопределений\n", "value": {} },
+    {
+      "yaml": "label: null\nenabled: true\ntimeout: 30\nchecks: [lint, unit]\n",
+      "value": { "label": null, "enabled": true, "timeout": 30, "checks": ["lint", "unit"] }
+    },
+    {
+      "yaml": "label: yes\ndate: 2026-12-25\n",
+      "value": { "label": "yes", "date": "2026-12-25" }
+    },
+    {
+      "yaml": "label: 1_000\nchecks: [0b10]\n",
+      "value": { "label": "1_000", "checks": ["0b10"] }
+    },
+    {
+      "yaml": "label: -0x10\n",
+      "value": { "label": "-0x10" }
+    }
+  ],
+  "invalid": [
+    { "yaml": "timeout: 0\n", "field": "/timeout" },
+    { "yaml": "timeout: .inf\n", "field": "/timeout" },
+    { "yaml": "timeout: 999999999999999999999\n", "field": "/timeout" },
+    { "yaml": "enabled: yes\n", "field": "/enabled" },
+    { "yaml": "checks: [lint, false]\n", "field": "/checks/1" },
+    { "yaml": "unexpected: true\n", "field": "/unexpected" },
+    { "yaml": "label: a\nlabel: b\n", "field": "/" },
+    { "yaml": "label: !unexpected value\n", "field": "/" },
+    { "yaml": "label: &label a\nchecks: [*label]\n", "field": "/" },
+    { "yaml": "%YAML 1.1\n---\nlabel: yes\n", "field": "/" },
+    { "yaml": "1: label\n", "field": "/" },
+    { "yaml": "null\n", "field": "/" },
+    { "yaml": "[]\n", "field": "/" }
+  ]
+}

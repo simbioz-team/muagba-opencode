@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
+import { configurationSetupTool } from "./configuration/setup.ts"
 import { runScript } from "./adapter"
 import { projectRoot, loadPolicy } from "./permissions"
 import { hasCompiledPermissions, readPermissionRules, syncPermissions } from "./permissions-config.ts"
@@ -288,6 +289,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
+      editor.add(configurationSetupTool(root))
       editor.add({
         name: "muagba_models",
         description:

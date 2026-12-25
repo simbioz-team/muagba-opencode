@@ -10,10 +10,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # template_sync.py --check compares against the history of the files.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.18.0"
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
+          enable-cache: true
+
+      - name: Версии базовых утилит
+        run: |
+          bash -c '(( BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 ))'
+          git version | python3 -c 'import sys; version = sys.stdin.read().split()[2]; sys.exit(tuple(map(int, version.split(".")[:2])) < (2, 38))'
 
       - name: Синтаксис bash
         run: |
@@ -57,6 +75,18 @@ jobs:
               print("\n".join(bad)); sys.exit(1)
           print("JSON: ок")
           PY
+
+      - name: Инструменты TypeScript и JavaScript
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          node --test scripts/tests/configuration.test.mjs
+
+      - name: Тесты Python в зафиксированном окружении
+        run: |
+          uv sync --locked --python 3.12
+          uv run --locked --offline --no-sync pytest
 
   # main — выпущенное состояние: HEAD обязан стоять ровно на теге v<version>
   # из package.json. Проекты ставят базу по `#main`, поэтому коммит без тега
