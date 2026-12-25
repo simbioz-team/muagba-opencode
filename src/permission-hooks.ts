@@ -16,6 +16,9 @@ import {
   registeredPushWorktree, shellParts, shellRule, timeoutCommand,
 } from "./policy.ts"
 import { routineShell } from "./routine-shell.ts"
+import { isInside } from "./project-permissions.ts"
+import { connectionPolicyDir } from "./permissions/connection-rules.ts"
+import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 
 const READ_ONLY_ROLES = new Set([
   "architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance",
@@ -32,6 +35,7 @@ type Options = {
   compiledPermissions: () => boolean
   nightMode: (sessionID: string) => boolean
   sessionAgent: (sessionID: string) => string | undefined
+  connection?: ResolveConnection
   noteMorning: (action: string, resources: string[], sessionID: string, role?: string) => void
   logEvent: (event: string, extra: Record<string, unknown>) => void
 }
@@ -39,7 +43,7 @@ type Options = {
 export function createPermissionHooks(ctx: any, options: Options) {
   const {
     root, main, pluginRoot, permissions, projectMode, templatePermissions,
-    invalidPolicy, compiledPermissions, nightMode, sessionAgent, noteMorning, logEvent,
+    invalidPolicy, compiledPermissions, nightMode, sessionAgent, connection, noteMorning, logEvent,
   } = options
   const nightDenyFiles = [
     join(pluginRoot, "night", "base.json"),
@@ -74,6 +78,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
           : [payload.tool_input.file_path]
       for (const path of paths) {
         if (!path) continue
+        if ([main, root].some(dir => isInside(join(dir, connectionPolicyDir), resolve(root, path))))
+          throw new Error("muagba: правила подключений меняет владелец проекта")
         if (permissions && resolve(root,path) === join(main,".opencode","permissions.json"))
           throw new Error("muagba: политику разрешений меняет владелец проекта")
         const result = await runScript(join(pluginRoot, "scripts", "protect-paths.sh"), {
@@ -183,10 +189,21 @@ export function createPermissionHooks(ctx: any, options: Options) {
     }
     if (projectMode) return
     const night = nightMode(event.sessionID)
+    const raw: string[] = (event.resources ?? []).map(String)
+    if (event.effect === "deny") return
+    const integration = await connection?.(event.action, raw)
+    if (integration?.effect === "deny") {
+      event.effect = "deny"
+      event.message = integration.source
+      return
+    }
+    if (integration?.effect === "ask") {
+      event.effect = "ask"
+      event.message = integration.source
+    }
     if (!night && guardsOff(root)) return
     const role = event.agent ?? sessionAgent(event.sessionID) ??
       ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
-    const raw: string[] = (event.resources ?? []).map(String)
     if (compiledPermissions() && event.action === "shell" &&
         raw.some(cmd => shellRule(cmd,templatePermissions)?.effect === "deny")) {
       event.effect = "deny"
@@ -312,6 +329,10 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
 
+    if (integration?.effect === "ask" && integration.authoritative && String(event.effect) === "allow") {
+      event.effect = "ask"
+      event.message = integration.source
+    }
     if (night && event.effect === "ask") {
       if ((!wrapped || trusted) && nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
         event.effect = "allow"

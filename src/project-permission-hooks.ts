@@ -4,6 +4,8 @@ import { isAbsolute, join } from "node:path"
 import { runScript, type RunOptions } from "./adapter.ts"
 import { shellParts } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
+import type { ResolveConnection } from "./permissions/connection-hooks.ts"
+import { connectionPolicyDir } from "./permissions/connection-rules.ts"
 import {
   fileOperations, isInside, permissionsFile, projectEffect, protectedPathFile, protectedPaths,
   scopedPath, userFileInstruction, type ProjectPermissions,
@@ -23,9 +25,10 @@ export async function registerProjectPermissions(ctx: any, options: {
   pluginRoot: string
   policy: ProjectPermissions
   night: (sessionID?: string) => boolean
+  connection?: ResolveConnection
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
-  const { root, main, pluginRoot, policy, night, defer } = options
+  const { root, main, pluginRoot, policy, night, connection, defer } = options
   const admitted = new Set<string>()
   const nativePrompts = new Map<string, number>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
@@ -34,9 +37,16 @@ export async function registerProjectPermissions(ctx: any, options: {
   const settings = [permissionsFile, protectedPathFile, "opencode.json", "opencode.jsonc",
     ".opencode/opencode.json", ".opencode/opencode.jsonc",
     ...(common ? [".git"] : [".git/config", ".git/config.worktree"])].map(path => join(root, path))
-  const settingsDirs = [".opencode/plugins", ".git/hooks"].map(path => join(root, path))
+  const settingsDirs = [".opencode/plugins", ".git/hooks", connectionPolicyDir].map(path => join(root, path))
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
   const deny = (reason: string): never => { throw new Error(`MUAGBA: ${reason}`) }
+  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", command?: string) {
+    const integration = await connection?.(tool, resources)
+    const configured = projectEffect(policy, tool, command, integration?.effect ?? fallback)
+    if (integration?.authoritative && (integration.effect === "deny" ||
+        (integration.effect === "ask" && configured === "allow"))) return integration.effect
+    return configured
+  }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
   const nativeKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string, input: unknown) =>
@@ -97,7 +107,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     const routine = command !== undefined && !night(sessionID) &&
       shellParts(command)?.length === 1 && isRoutineShell(command, true)
     const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
-    const effect = projectEffect(policy, tool, command, fallback)
+    const effect = await resolveEffect(tool, [resource], fallback, command)
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     const prompt = nativeKey(sessionID, event, tool, input)
     const alreadyPrompted = nativePrompts.get(prompt) ?? 0
@@ -121,13 +131,24 @@ export async function registerProjectPermissions(ctx: any, options: {
   })
 
   await ctx.tool.hook("execute.after", (event: any) => { admitted.delete(toolKey(event.sessionID, event, event.tool)) })
-  await ctx.permission.hook("evaluate", (event: any) => {
+  await ctx.permission.hook("evaluate", async (event: any) => {
     if (event.effect === "deny") return
     if (event.action === approval) {
       event.effect = "ask"
       return
     }
-    if (!event.source?.id) return
+    if (!event.source?.id) {
+      const integration = await connection?.(event.action, event.resources ?? [])
+      if (integration && integration.effect !== "allow") {
+        event.effect = integration.effect
+        event.message = integration.source
+        if (night(event.sessionID) && event.effect === "ask") {
+          defer(event.action, event.resources ?? [], event.sessionID, event.agent)
+          event.effect = "deny"
+        }
+      }
+      return
+    }
     const alreadyAdmitted = (tool: string) => admitted.has(toolKey(event.sessionID, event.source, tool))
     if (alreadyAdmitted(event.action) || (event.action === "edit" && [...fileWrites].some(alreadyAdmitted))) {
       event.effect = "allow"
@@ -136,7 +157,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Code Mode can check an MCP permission before the nested tool hook.
     // An ask at this point must not produce a second prompt in execute.before.
     if (event.metadata?.input && !localTools.has(event.action) && event.action !== "shell") {
-      event.effect = projectEffect(policy, event.action)
+      event.effect = await resolveEffect(event.action, event.resources ?? [event.action], "ask")
       if (event.effect === "ask" && night(event.sessionID)) {
         defer(event.action, [event.action], event.sessionID, event.agent)
         event.effect = "deny"

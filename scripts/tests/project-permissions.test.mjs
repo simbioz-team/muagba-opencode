@@ -147,10 +147,10 @@ test("direct instruction is limited to one exact operation in the originating se
   await before("fixture_lookup", {})
   const nativeCall = { action: "fixture_lookup", effect: "ask", sessionID: "user-session",
     source: { id: "call", messageID: "message" }, metadata: { input: { id: "T-2553" } } }
-  hooks.evaluate(nativeCall)
+  await hooks.evaluate(nativeCall)
   assert.equal(nativeCall.effect, "allow")
   const externalAsk = { ...nativeCall, action: "fixture_update" }
-  hooks.evaluate(externalAsk)
+  await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "ask")
   await before("fixture_update", externalAsk.metadata.input)
   assert.equal(prompted.length, 0)
@@ -162,7 +162,7 @@ test("direct instruction is limited to one exact operation in the originating se
   assert.equal(deferred.length, 1)
   assert.equal(prompted.length, 1)
   hooks["execute.after"]({ tool: "fixture_update", sessionID: "user-session", id: "call", messageID: "message" })
-  hooks.evaluate(externalAsk)
+  await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "deny")
   assert.equal(deferred.length, 2)
 })

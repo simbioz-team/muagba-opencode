@@ -7,9 +7,9 @@ import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { runScript } from "./adapter"
 import { projectRoot, loadPolicy } from "./permissions"
-import { hasCompiledPermissions, readPermissionRules, syncPermissions } from "./permissions-config.ts"
-import { collectPermissionSources } from "./permission-sources.ts"
+import { hasCompiledPermissions, readPermissionRules } from "./permissions-config.ts"
 import { createPermissionHooks } from "./permission-hooks.ts"
+import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { environmentNames } from "./policy"
@@ -172,12 +172,13 @@ export default Plugin.define({
     })
 
     const sessions = new Map<string, SessionMeta>()
+    const connection = !invalidPolicy ? await registerConnectionPermissions(ctx, root, main, templatePermissions) : undefined
     const policyHooks = createPermissionHooks(ctx, {
       root, main, pluginRoot, permissions, projectMode: !!projectPermissions, templatePermissions,
       invalidPolicy: () => invalidPolicy,
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, noteMorning,
+      nightMode, noteMorning, connection,
       logEvent,
     })
     await ctx.tool.hook("execute.before", policyHooks.before)
@@ -536,43 +537,12 @@ export default Plugin.define({
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, defer: noteMorning })
+          night: nightMode, connection, defer: noteMorning })
       } catch {
         invalidPolicy = true
       }
     }
     const controller = new AbortController()
-    const syncEnabled = !invalidPolicy && !projectPermissions && existsSync(configFile)
-    let mcpDefinitions = new Map()
-    if (syncEnabled) await ctx.mcp.transform(editor => {
-      mcpDefinitions = new Map(editor.list())
-    })
-    let syncingPermissions = false
-    let refreshRequested = false
-    const refreshPermissions = async () => {
-      if (!syncEnabled || controller.signal.aborted) return
-      refreshRequested = true
-      if (syncingPermissions) return
-      syncingPermissions = true
-      try {
-        while (refreshRequested && !controller.signal.aborted) {
-          refreshRequested = false
-          const [plugins, mcp] = await Promise.all([ctx.plugin.list(),ctx.mcp.list()])
-          if (controller.signal.aborted) return
-          // A reload reconnects MCP servers. Do not write a temporary policy
-          // while a server is connecting: that edit would trigger another reload.
-          if (mcp.data.some(server => server.status.status === "pending")) return
-          const sources = collectPermissionSources(root,plugins.data,mcp.data,mcpDefinitions)
-          const changed = syncPermissions(configFile,configTemplate,sources)
-          compiledPermissions = hasCompiledPermissions(configFile)
-          if (changed) logEvent("permissions_sync",{sources:sources.map(source=>source.name)})
-        }
-      } catch {
-        logEvent("permissions_sync_failed",{message:"Не удалось обновить разрешения; существующий файл сохранён."})
-      } finally {
-        syncingPermissions = false
-      }
-    }
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {
@@ -687,8 +657,6 @@ export default Plugin.define({
     void (async () => {
       try {
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
-          if (e.type === "plugin.updated" || e.type === "mcp.status.changed" || e.type === "config.updated")
-            void refreshPermissions()
           const data: any = (e as any).data ?? {}
           if (managedRun && data.sessionID) {
             try {
@@ -1025,7 +993,6 @@ export default Plugin.define({
 
     // Wait until setup has returned; extension registries can be incomplete
     // while OpenCode is still activating plugins for this Location.
-    setImmediate(() => void refreshPermissions())
     return () => controller.abort()
   },
 })
