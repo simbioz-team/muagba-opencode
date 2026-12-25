@@ -74,16 +74,19 @@ def test_evidence_reuse_only_accepts_current_successes(tmp_path):
     report = tmp_path / ".git/report.json"
     passed = {
         "check": "good", "outcome": "passed", "code": 0, "blocking": True, "dependencies": {},
-        "started_at": "2026-12-26T00:00:00+00:00", "duration_ms": 1,
+        "started_at": "2026-12-26T00:00:00+00:00", "duration_ms": 1, "severity": "blocking", "reason": None,
     }
     malformed = {key: value for key, value in passed.items() if key != "blocking"}
     report.write_text(json.dumps({"key": old_key, "checks": [
         passed, {**passed, "check": "bad", "outcome": "failed", "code": 1},
         {**passed, "check": "inconsistent", "code": 3}, {**malformed, "check": "missing-blocking"},
+        {**passed, "check": "invalid-date", "started_at": "not-a-date"},
     ]}))
     assert list(load_previous(report, old_key)) == ["good"]
     (tmp_path / "new.py").write_text("print('new')\n")
     assert not load_previous(report, evidence_key(tmp_path, configuration, args, None))
+    report.write_text(json.dumps({"key": old_key, "checks": [passed, {**passed, "outcome": "failed", "code": 1}]}))
+    assert not load_previous(report, old_key)
     report.write_text("{")
     assert not load_previous(report, old_key)
 
@@ -128,6 +131,38 @@ def test_installed_dependencies_invalidate_only_affected_results(tmp_path):
     assert result[0]["reused"]
     assert result[1]["outcome"] == "failed"
     assert "FileNotFoundError" in result[1]["reason"]
+
+
+def test_dependency_fingerprint_includes_executable_permissions_and_venv_commands(tmp_path):
+    modules = tmp_path / "node_modules"
+    binaries = modules / ".bin"
+    binaries.mkdir(parents=True)
+    target = modules / "tool"
+    target.write_text("#!/bin/sh\n")
+    target.chmod(0o755)
+    (binaries / "tool").symlink_to("../tool")
+    allowed = dependency_key(modules)
+    target.chmod(0o644)
+    assert allowed and dependency_key(modules) != allowed
+
+    venv = tmp_path / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    script = venv / "bin/pytest"
+    script.write_text("#!/bin/sh\n")
+    before = dependency_key(venv)
+    script.unlink()
+    assert before and dependency_key(venv) != before
+
+
+def test_timeout_keeps_partial_output_in_report_and_console(tmp_path, capsys):
+    settings = {"checks": {"slow": {
+        "command": [sys.executable, "-c", "import time; print('started-check', flush=True); time.sleep(10)"],
+        "timeout": 1, "severity": "blocking",
+    }}}
+    [result] = run_checks(tmp_path, settings, ["slow"])
+    assert result["outcome"] == "unavailable"
+    assert "started-check" in result["reason"]
+    assert "started-check" in capsys.readouterr().out
 
 
 def test_bad_event_does_not_select_an_empty_success():

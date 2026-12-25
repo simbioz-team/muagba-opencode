@@ -21,7 +21,7 @@ from src.configuration.manifest import read_project_configuration, read_project_
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = Path(__file__).with_name("schema.json")
 FILES = ("config", "checks", "groups", "workflow", "readiness")
-DEPENDENCY_PATHS = {"node": "node_modules", "python": ".venv/lib"}
+DEPENDENCY_PATHS = {"node": "node_modules", "python": ".venv"}
 
 
 def load_configuration(root):
@@ -97,28 +97,29 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None)
         started_at = datetime.now(timezone.utc).isoformat()
         start = time.monotonic()
         print(f"==> {name}", flush=True)
-        reason = None
-        try:
-            with TemporaryFile() as output:
+        with TemporaryFile() as output:
+            reason = None
+            try:
                 status = subprocess.run(
                     check["command"], cwd=root, timeout=check["timeout"], check=False,
                     stdout=output, stderr=subprocess.STDOUT,
                 ).returncode
                 outcome = "passed" if status == 0 else "failed"
                 if status:
-                    output.seek(max(0, output.tell() - 4096))
-                    tail = output.read().decode("utf-8", errors="replace").strip()
                     reason = f"команда завершилась с кодом {status}"
-                    if tail:
-                        reason = f"{reason}\n{tail}"
-                output.seek(0)
-                shutil.copyfileobj(TextIOWrapper(output, encoding="utf-8", errors="replace"), sys.stdout)
-                sys.stdout.flush()
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            print(exc, file=sys.stderr)
-            status = None
-            outcome = "unavailable"
-            reason = str(exc)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(exc, file=sys.stderr)
+                status = None
+                outcome = "unavailable"
+                reason = str(exc)
+            if reason:
+                output.seek(max(0, output.tell() - 4096))
+                tail = output.read().decode("utf-8", errors="replace").strip()
+                if tail:
+                    reason = f"{reason}\n{tail}"
+            output.seek(0)
+            shutil.copyfileobj(TextIOWrapper(output, encoding="utf-8", errors="replace"), sys.stdout)
+            sys.stdout.flush()
         records.append({
             "check": name,
             "outcome": outcome,
@@ -141,16 +142,23 @@ def dependency_key(directory):
     if not directory.is_dir() or directory.is_symlink():
         return None
     digest = sha256()
+    interpreter = Path(sys.executable).resolve()
     try:
         for root, dirs, files in os.walk(directory, onerror=raise_walk_error):
             dirs[:] = sorted(name for name in dirs if name != "__pycache__")
             for name in sorted(dirs + files):
                 path = Path(root) / name
                 digest.update(os.fsencode(path.relative_to(directory)) + b"\0")
+                digest.update(str(path.lstat().st_mode).encode() + b"\0")
                 if path.is_symlink():
-                    if not path.resolve(strict=True).is_relative_to(directory):
+                    target = path.resolve(strict=True)
+                    if not target.is_relative_to(directory) and target != interpreter:
                         return None
                     digest.update(os.fsencode(path.readlink()) + b"\0")
+                    if target == interpreter:
+                        digest.update(str(target.stat().st_mode).encode() + b"\0")
+                        with target.open("rb") as stream:
+                            digest.update(file_digest(stream, "sha256").digest())
                 elif path.is_file():
                     with path.open("rb") as stream:
                         digest.update(file_digest(stream, "sha256").digest())
@@ -193,6 +201,22 @@ def evidence_key(root, configuration, args, changed):
     return digest.hexdigest()
 
 
+def valid_success(item):
+    severity = item.get("severity")
+    if severity not in ("blocking", "warning", "informational") or item.get("blocking") is not (severity == "blocking"):
+        return False
+    try:
+        started = datetime.fromisoformat(item.get("started_at", ""))
+    except (TypeError, ValueError):
+        return False
+    return (
+        started.tzinfo is not None
+        and item.get("outcome") == "passed" and type(item.get("code")) is int and item["code"] == 0
+        and "reason" in item and item["reason"] is None and isinstance(item.get("dependencies"), dict)
+        and type(item.get("duration_ms")) is int and item["duration_ms"] >= 0
+    )
+
+
 def load_previous(path, key):
     if not path or not path.is_file():
         return {}
@@ -202,14 +226,18 @@ def load_previous(path, key):
         return {}
     if not isinstance(report, dict) or report.get("key") != key or not isinstance(report.get("checks"), list):
         return {}
-    return {
-        item["check"]: item for item in report["checks"]
-        if isinstance(item, dict) and isinstance(item.get("check"), str)
-        and item.get("outcome") == "passed" and type(item.get("code")) is int and item["code"] == 0
-        and type(item.get("blocking")) is bool and isinstance(item.get("dependencies"), dict)
-        and isinstance(item.get("started_at"), str) and type(item.get("duration_ms")) is int
-        and item["duration_ms"] >= 0
-    }
+    records = {}
+    seen = set()
+    for item in report["checks"]:
+        if not isinstance(item, dict) or not isinstance(item.get("check"), str):
+            continue
+        name = item["check"]
+        if name in seen:
+            return {}
+        seen.add(name)
+        if valid_success(item):
+            records[name] = item
+    return records
 
 
 def main(argv=None):
