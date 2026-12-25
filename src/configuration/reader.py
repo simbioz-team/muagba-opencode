@@ -3,11 +3,12 @@
 import argparse
 import json
 import math
+import re
 import sys
 from io import StringIO
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, SchemaError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
@@ -24,6 +25,9 @@ class CoreResolver(VersionedResolver):
         tag = super().resolve(kind, value, implicit)
         if tag in ("tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:merge"):
             return self.DEFAULT_SCALAR_TAG
+        if tag in ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"):
+            if "_" in value or value.lstrip("+-").startswith("0b"):
+                return self.DEFAULT_SCALAR_TAG
         return tag
 
 
@@ -76,8 +80,20 @@ def parse_configuration(text, file):
     return _normalize(value, file)
 
 
-def validate_configuration(value, schema, file):
-    Draft202012Validator.check_schema(schema)
+def _source_file(sources, field, fallback):
+    while True:
+        if field in sources:
+            return sources[field]
+        if "/" not in field:
+            return fallback
+        field = field.rsplit("/", 1)[0]
+
+
+def validate_configuration(value, schema, file, sources=None):
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as exc:
+        raise _error(file, "", f"некорректная схема: {exc.message}") from exc
     error = next(Draft202012Validator(schema).iter_errors(value), None)
     if error is None:
         return
@@ -87,7 +103,13 @@ def validate_configuration(value, schema, file):
     if error.validator == "required":
         missing = next(key for key in error.validator_value if key not in error.instance)
         field = _pointer(field, missing)
-    raise _error(file, field, error.message)
+    elif error.validator == "additionalProperties":
+        properties = error.schema.get("properties", {})
+        patterns = error.schema.get("patternProperties", {})
+        unexpected = next(key for key in error.instance if key not in properties
+                          and not any(re.search(pattern, key) for pattern in patterns))
+        field = _pointer(field, unexpected)
+    raise _error(_source_file(sources or {}, field, file), field, error.message)
 
 
 def read_configuration(file, schema):
@@ -103,9 +125,10 @@ def write_override_value(text, path, value, file):
     yaml = YAML(typ="rt")
     yaml.Resolver = CoreResolver
     document = yaml.load(text)
+    prefix = ""
     if document is None:
         document = CommentedMap()
-        document.yaml_set_start_comment(text)
+        prefix = text if not text or text.endswith("\n") else text + "\n"
     node = document
     for key in path[:-1]:
         if key not in node:
@@ -116,7 +139,7 @@ def write_override_value(text, path, value, file):
     node[path[-1]] = value
     stream = StringIO()
     yaml.dump(document, stream)
-    return stream.getvalue()
+    return prefix + stream.getvalue()
 
 
 def _apply_layer(previous, current, file, sources, parent=""):
@@ -146,7 +169,7 @@ def resolve_configuration(schema, base, project, local_layers=(), check_override
     sources = {}
     baseline = _apply_layer({}, base["values"], base["file"], sources)
     baseline = _apply_layer(baseline, project["values"], project["file"], sources)
-    validate_configuration(baseline, schema, project["file"])
+    validate_configuration(baseline, schema, project["file"], sources)
     value = baseline
     for layer in local_layers:
         if not layer["values"]:
@@ -154,7 +177,7 @@ def resolve_configuration(schema, base, project, local_layers=(), check_override
         if check_override is None:
             raise _error(layer["file"], "", "подсистема не разрешает локальные переопределения")
         value = _apply_layer(value, layer["values"], layer["file"], sources)
-        validate_configuration(value, schema, layer["file"])
+        validate_configuration(value, schema, layer["file"], sources)
         problem = check_override(baseline, value)
         if problem:
             raise _error(layer["file"], problem["field"], problem["message"])

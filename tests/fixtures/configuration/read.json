@@ -20,6 +20,10 @@
     {
       "yaml": "label: yes\ndate: 2026-12-25\n",
       "value": { "label": "yes", "date": "2026-12-25" }
+    },
+    {
+      "yaml": "label: 1_000\nchecks: [0b10]\n",
+      "value": { "label": "1_000", "checks": ["0b10"] }
     }
   ],
   "invalid": [
@@ -28,6 +32,7 @@
     { "yaml": "timeout: 999999999999999999999\n", "field": "/timeout" },
     { "yaml": "enabled: yes\n", "field": "/enabled" },
     { "yaml": "checks: [lint, false]\n", "field": "/checks/1" },
+    { "yaml": "unexpected: true\n", "field": "/unexpected" },
     { "yaml": "label: a\nlabel: b\n", "field": "/" },
     { "yaml": "label: !unexpected value\n", "field": "/" },
     { "yaml": "label: &label a\nchecks: [*label]\n", "field": "/" },

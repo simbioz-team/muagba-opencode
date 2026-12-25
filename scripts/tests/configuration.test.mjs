@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -60,8 +61,10 @@ test("project defaults are stable and overrides link to their files", t => {
   writeFileSync(paths.user, "# Параметр проекта\ntimeout: 50\n")
   assert.deepEqual(initializeProjectConfiguration(project, "0.7.0", definitions), manifest)
   assert.equal(readFileSync(paths.user, "utf8"), "# Параметр проекта\ntimeout: 50\n")
-  requireConfigurationSchema(manifest, "checks/workflow.yaml", [1])
-  assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", [2]), /версия схемы 1/)
+  requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.1", [1])
+  requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.2", [1])
+  assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", "99.0.0", [1]), /несовместима/)
+  assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.1", [2]), /версия схемы 1/)
   writeFileSync(paths.base, "timeout: 60\n")
   assert.throws(() => readProjectManifest(project), /базовые настройки изменены/)
 })
@@ -72,4 +75,43 @@ test("overrides retain comments and neighboring values", () => {
   assert.match(next, /# Настройки проекта/)
   assert.match(next, /# Интервал/)
   assert.deepEqual(parseConfiguration(next, file), { quick: { timeout: 60, enabled: true } })
+  const list = writeOverrideValue("checks: lint # user note\n", ["checks"], ["lint", "types"], file)
+  assert.match(list, /# user note/)
+  assert.deepEqual(parseConfiguration(list, file), { checks: ["lint", "types"] })
+})
+
+test("configuration errors use the layer that contributed the value", () => {
+  const base = { file: "defaults.yaml", values: { timeout: 0 } }
+  const project = { file: "project.yaml", values: {} }
+  assert.throws(() => resolveConfiguration(fixture.schema, base, project), /defaults.yaml: \/timeout/)
+  validateConfiguration({ contact: "label" }, {
+    type: "object", properties: { contact: { type: "string", format: "email" } },
+  }, file)
+})
+
+test("initial setup creates a manifest and excludes local data from Git", t => {
+  const project = mkdtempSync(join(tmpdir(), "muagba-config-setup-"))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  execFileSync("git", ["init", "-q", project])
+  execFileSync(process.execPath, ["src/configuration/setup.ts", project])
+  assert.deepEqual(readProjectManifest(project).schemaVersions, { "config.yaml": 1 })
+  assert.match(readFileSync(join(project, ".muagba/config.yaml"), "utf8"), /\.\/defaults\/config.yaml/)
+  const local = ".muagba/local/demo.yaml"
+  mkdirSync(join(project, ".muagba/local"))
+  writeFileSync(join(project, local), "demo: true\n")
+  assert.equal(execFileSync("git", ["-C", project, "check-ignore", local], { encoding: "utf8" }).trim(), local)
+})
+
+test("conflicting destinations are rejected before creating defaults", t => {
+  const project = mkdtempSync(join(tmpdir(), "muagba-config-collision-"))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const check = { path: "checks.yaml", description: "Checks", example: "{}",
+    defaults: "{}\n", schema: fixture.schema, schemaVersion: 1 }
+  assert.throws(() => initializeProjectConfiguration(project, "0.6.1", [
+    check, { ...check, path: "checks.yaml/one.yaml" },
+  ]), /служебный путь/)
+  assert.equal(existsSync(join(project, ".muagba")), false)
+  mkdirSync(join(project, ".muagba/checks.yaml"), { recursive: true })
+  assert.throws(() => initializeProjectConfiguration(project, "0.6.1", [check]), /другим типом файла/)
+  assert.equal(existsSync(join(project, ".muagba/defaults")), false)
 })

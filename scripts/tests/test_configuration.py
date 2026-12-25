@@ -56,6 +56,16 @@ def test_overrides_retain_comments_and_neighboring_values():
     assert reader.parse_configuration(actual, FILE) == {"quick": {"timeout": 60, "enabled": True}}
 
 
+def test_configuration_errors_identify_the_inherited_layer():
+    base = {"file": "defaults.yaml", "values": {"timeout": 0}}
+    project = {"file": "project.yaml", "values": {}}
+    with pytest.raises(reader.ConfigurationError, match="defaults.yaml: /timeout"):
+        reader.resolve_configuration(FIXTURE["schema"], base, project)
+    reader.validate_configuration({"contact": "label"}, {
+        "type": "object", "properties": {"contact": {"type": "string", "format": "email"}},
+    }, FILE)
+
+
 def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
     schema = tmp_path / "schema.json"
     base = tmp_path / "defaults.yaml"

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import Ajv2020, { type AnySchema } from "ajv/dist/2020.js"
-import { parseDocument } from "yaml"
+import { isNode, parseDocument } from "yaml"
 
 export type ConfigurationValue =
   | null
@@ -16,7 +16,9 @@ export type LocalOverrideCheck = (
   candidate: Configuration,
 ) => { field: string; message: string } | undefined
 
-const schemas = new Ajv2020({ allErrors: false, ownProperties: true, addUsedSchema: false })
+const schemas = new Ajv2020({
+  allErrors: false, ownProperties: true, addUsedSchema: false, validateFormats: false,
+})
 
 function configurationError(file: string, field: string, message: string) {
   return new Error(`${file}: ${field || "/"}: ${message}`)
@@ -63,13 +65,34 @@ export function parseConfiguration(text: string, file: string): Configuration {
   return normalize(value, file, "") as Configuration
 }
 
-export function validateConfiguration(value: Configuration, schema: AnySchema, file: string) {
-  const validate = schemas.compile(schema)
+function sourceFile(sources: ReadonlyMap<string, string>, field: string, fallback: string) {
+  let path = field
+  for (;;) {
+    const source = sources.get(path)
+    if (source) return source
+    const cut = path.lastIndexOf("/")
+    if (cut < 0) return fallback
+    path = path.slice(0, cut)
+  }
+}
+
+export function validateConfiguration(
+  value: Configuration,
+  schema: AnySchema,
+  file: string,
+  sources = new Map<string, string>(),
+) {
+  let validate
+  try {
+    validate = schemas.compile(schema)
+  } catch (error) {
+    throw configurationError(file, "", `некорректная схема: ${error instanceof Error ? error.message : String(error)}`)
+  }
   if (validate(value)) return
   const error = validate.errors![0]
   const key = error.params.missingProperty ?? error.params.additionalProperty
   const field = typeof key === "string" ? pointer(error.instancePath, key) : error.instancePath
-  throw configurationError(file, field, error.message ?? error.keyword)
+  throw configurationError(sourceFile(sources, field, file), field, error.message ?? error.keyword)
 }
 
 export function readConfiguration(file: string, schema: AnySchema): Configuration {
@@ -82,7 +105,14 @@ export function writeOverrideValue(text: string, path: readonly string[], value:
   if (!path.length) throw configurationError(file, "", "укажите поле переопределения")
   parseConfiguration(text, file)
   const document = parseDocument(text, { version: "1.2", schema: "core" })
-  document.setIn(path, value)
+  const previous = document.getIn(path, true)
+  const replacement = document.createNode(value)
+  if (isNode(previous)) {
+    replacement.comment = previous.comment
+    replacement.commentBefore = previous.commentBefore
+    replacement.spaceBefore = previous.spaceBefore
+  }
+  document.setIn(path, replacement)
   return document.toString()
 }
 
@@ -130,7 +160,7 @@ export function resolveConfiguration(
 ) {
   const sources = new Map<string, string>()
   const baseline = applyLayer(applyLayer({}, base.values, base.file, sources), project.values, project.file, sources)
-  validateConfiguration(baseline, schema, project.file)
+  validateConfiguration(baseline, schema, project.file, sources)
   let value = baseline
   for (const layer of localLayers) {
     if (!Object.keys(layer.values).length) continue
@@ -138,7 +168,7 @@ export function resolveConfiguration(
       throw configurationError(layer.file, "", "подсистема не разрешает локальные переопределения")
     }
     value = applyLayer(value, layer.values, layer.file, sources)
-    validateConfiguration(value, schema, layer.file)
+    validateConfiguration(value, schema, layer.file, sources)
     const problem = checkOverride(baseline, value)
     if (problem) throw configurationError(layer.file, problem.field, problem.message)
   }
