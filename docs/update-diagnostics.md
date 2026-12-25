@@ -2,7 +2,7 @@
 title: Диагностика, обновление и откат MUAGBA
 scope: product
 type: spec
-status: draft
+status: active
 tier: feature
 updated: 2026-12-25
 tags: [diagnostics, migration, compatibility]

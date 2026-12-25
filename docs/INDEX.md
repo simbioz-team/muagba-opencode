@@ -13,8 +13,8 @@
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
 | (корень) | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
-| docs | 7 | 1 | 0 | 0 | 0 | 0 | 8 |
-| **Итого** | **8** | **1** | **0** | **0** | **0** | **0** | **9** |
+| docs | 8 | 0 | 0 | 0 | 0 | 0 | 8 |
+| **Итого** | **9** | **0** | **0** | **0** | **0** | **0** | **9** |
 
 ## Документы
 
@@ -27,5 +27,5 @@
 | [Действующие технические ограничения MUAGBA](reference/current-implementation.md) | reference | foundation | active | Правила работы с текущими хуками, каркасом и выпуском. | #foundation #opencode |
 | [Архитектура и структура MUAGBA](structure.md) | spec | foundation | active | Границы подсистем, конфигурация и размещение кода и данных. | #foundation #architecture |
 | [Технологический стек MUAGBA](tech-stack.md) | spec | foundation | active | Поддерживаемые технологии, версии и требования к зависимостям. | #foundation #tech-stack |
-| [Диагностика, обновление и откат MUAGBA](update-diagnostics.md) | spec | feature | draft | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. | #diagnostics #migration #compatibility |
+| [Диагностика, обновление и откат MUAGBA](update-diagnostics.md) | spec | feature | active | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. | #diagnostics #migration #compatibility |
 | [Порядок разработки MUAGBA](workflow.md) | spec | foundation | active | Порядок работы с задачами, проверок, ревью и поставки. | #foundation #workflow |

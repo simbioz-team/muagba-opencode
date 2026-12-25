@@ -13,5 +13,5 @@
 | docs/reference/current-implementation.md | product | reference | foundation | active | 2026-12-25 | #foundation #opencode | Действующие технические ограничения MUAGBA | Правила работы с текущими хуками, каркасом и выпуском. |
 | docs/structure.md | product | spec | foundation | active | 2026-12-25 | #foundation #architecture | Архитектура и структура MUAGBA | Границы подсистем, конфигурация и размещение кода и данных. |
 | docs/tech-stack.md | product | spec | foundation | active | 2026-12-25 | #foundation #tech-stack | Технологический стек MUAGBA | Поддерживаемые технологии, версии и требования к зависимостям. |
-| docs/update-diagnostics.md | product | spec | feature | draft | 2026-12-25 | #diagnostics #migration #compatibility | Диагностика, обновление и откат MUAGBA | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. |
+| docs/update-diagnostics.md | product | spec | feature | active | 2026-12-25 | #diagnostics #migration #compatibility | Диагностика, обновление и откат MUAGBA | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. |
 | docs/workflow.md | product | spec | foundation | active | 2026-12-25 | #foundation #workflow | Порядок разработки MUAGBA | Порядок работы с задачами, проверок, ревью и поставки. |
