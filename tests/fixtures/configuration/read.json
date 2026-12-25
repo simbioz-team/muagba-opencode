@@ -24,6 +24,10 @@
     {
       "yaml": "label: 1_000\nchecks: [0b10]\n",
       "value": { "label": "1_000", "checks": ["0b10"] }
+    },
+    {
+      "yaml": "label: -0x10\n",
+      "value": { "label": "-0x10" }
     }
   ],
   "invalid": [

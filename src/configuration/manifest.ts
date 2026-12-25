@@ -101,6 +101,10 @@ export function initializeProjectConfiguration(
   const root = resolve(project)
   const manifestPath = directoryPath(root, `.muagba/${manifestName}`)
   const ignorePath = directoryPath(root, ".muagba/.gitignore")
+  const projectIgnore = "/local/\n/runtime/\n"
+  if (existsSync(ignorePath) && !readFileSync(ignorePath, "utf8").endsWith(projectIgnore)) {
+    throw new Error(`${ignorePath}: добавьте /local/ и /runtime/ в конец файла, чтобы настройки остались локальными`)
+  }
   const previous = readProjectManifest(root)
   if (previous) return previous
 
@@ -116,6 +120,11 @@ export function initializeProjectConfiguration(
     const user = directoryPath(root, `.muagba/${definition.path}`)
     const parsed = parseConfiguration(definition.defaults, file)
     validateConfiguration(parsed, definition.schema, file)
+    if (existsSync(user)) {
+      resolveConfiguration(definition.schema, { file, values: parsed }, {
+        file: user, values: parseConfiguration(readFileSync(user, "utf8"), user),
+      })
+    }
     if (existsSync(file) && readFileSync(file, "utf8") !== definition.defaults) {
       throw new Error(`${file}: базовые настройки отличаются; требуется явное обновление`)
     }
@@ -127,7 +136,7 @@ export function initializeProjectConfiguration(
     schemaVersions: Object.fromEntries(definitions.map(entry => [entry.path, entry.schemaVersion])),
     managedFiles: Object.fromEntries(defaults.map(entry => [entry.defaultName, checksum(entry.definition.defaults)])),
   }
-  const pending = [{ file: ignorePath, text: "/local/\n/runtime/\n" }, ...defaults.flatMap(entry => [
+  const pending = [{ file: ignorePath, text: projectIgnore }, ...defaults.flatMap(entry => [
     { file: entry.file, text: entry.definition.defaults },
     { file: entry.user, text: userFile(entry.definition) },
   ])].filter(entry => !existsSync(entry.file))

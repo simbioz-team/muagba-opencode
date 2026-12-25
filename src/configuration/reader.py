@@ -15,7 +15,6 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.resolver import VersionedResolver
 from ruamel.yaml.tokens import AliasToken, DirectiveToken
 
-
 class ConfigurationError(ValueError):
     """Некорректное содержимое конфигурационного файла."""
 
@@ -26,7 +25,7 @@ class CoreResolver(VersionedResolver):
         if tag in ("tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:merge"):
             return self.DEFAULT_SCALAR_TAG
         if tag in ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"):
-            if "_" in value or value.lstrip("+-").startswith("0b"):
+            if "_" in value or value.lstrip("+-").startswith("0b") or re.match(r"[+-]0[xo]", value):
                 return self.DEFAULT_SCALAR_TAG
         return tag
 
@@ -89,12 +88,28 @@ def _source_file(sources, field, fallback):
         field = field.rsplit("/", 1)[0]
 
 
+def _portable_patterns(schema):
+    if isinstance(schema, list):
+        return [_portable_patterns(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result = {key: _portable_patterns(value) for key, value in schema.items()}
+    if isinstance(schema.get("pattern"), str):
+        # JSON Schema uses ECMAScript: \w and \d do not match Unicode letters or digits.
+        result["pattern"] = f"(?a){schema['pattern']}"
+    if isinstance(schema.get("patternProperties"), dict):
+        result["patternProperties"] = {
+            f"(?a){pattern}": _portable_patterns(value) for pattern, value in schema["patternProperties"].items()
+        }
+    return result
+
+
 def validate_configuration(value, schema, file, sources=None):
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as exc:
         raise _error(file, "", f"некорректная схема: {exc.message}") from exc
-    error = next(Draft202012Validator(schema).iter_errors(value), None)
+    error = next(Draft202012Validator(_portable_patterns(schema)).iter_errors(value), None)
     if error is None:
         return
     field = ""
@@ -185,13 +200,32 @@ def resolve_configuration(schema, base, project, local_layers=(), check_override
 
 
 def main(argv=None):
+    if __package__:
+        from .manifest import read_project_manifest, require_configuration_schema
+    else:
+        from manifest import read_project_manifest, require_configuration_schema
+
     parser = argparse.ArgumentParser(description="Проверка и просмотр YAML-настроек MUAGBA")
     parser.add_argument("schema", type=Path, help="Схема JSON Draft 2020-12")
     parser.add_argument("base", type=Path, help="Базовый YAML")
     parser.add_argument("project", nargs="?", type=Path, help="Проектные переопределения YAML")
+    parser.add_argument("--schema-version", type=int, default=1)
     args = parser.parse_args(argv)
     try:
         schema = json.loads(args.schema.read_text(encoding="utf-8"))
+        base_path = args.base.resolve()
+        defaults = next(
+            (parent for parent in base_path.parents if parent.name == "defaults" and parent.parent.name == ".muagba"),
+            None,
+        )
+        if defaults:
+            manifest = read_project_manifest(defaults.parent.parent)
+            if not manifest:
+                raise _error(defaults.parent / "manifest.json", "", "отсутствует манифест проекта")
+            package = Path(__file__).resolve().parents[2] / "package.json"
+            version = json.loads(package.read_text(encoding="utf-8"))["version"]
+            require_configuration_schema(manifest, base_path.relative_to(defaults).as_posix(), version,
+                                         [args.schema_version])
         base = {"file": str(args.base), "values": read_configuration(args.base, schema)}
         project = {
             "file": str(args.project or args.base),

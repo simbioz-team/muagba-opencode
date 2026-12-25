@@ -1,14 +1,12 @@
 import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { initializeProjectConfiguration, readProjectConfiguration } from "./index.ts"
 
-const root = resolve(process.argv[2] ?? ".")
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8")
-const { version } = JSON.parse(read("../../package.json"))
 
-try {
+export function setupProjectConfiguration(root: string) {
+  const { version } = JSON.parse(read("../../package.json"))
   const schema = JSON.parse(read("./schemas/config.schema.json"))
-  initializeProjectConfiguration(root, version, [{
+  const manifest = initializeProjectConfiguration(root, version, [{
     path: "config.yaml",
     description: "Общие настройки MUAGBA. Параметры подсистем находятся в одноимённых каталогах.",
     example: "{}",
@@ -17,7 +15,14 @@ try {
     schema,
   }])
   readProjectConfiguration(root, "config.yaml", version, [1], schema)
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error))
-  process.exitCode = 1
+  return manifest
+}
+
+export function configurationSetupTool(root: string) {
+  return {
+    name: "muagba_setup_configuration",
+    description: "Initialize .muagba defaults and configuration in the current project without overwriting existing files.",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    execute: async () => ({ content: JSON.stringify(setupProjectConfiguration(root)) }),
+  }
 }

@@ -10,6 +10,7 @@ import {
   validateConfiguration,
   writeOverrideValue,
 } from "../../src/configuration/index.ts"
+import { configurationSetupTool } from "../../src/configuration/setup.ts"
 import {
   initializeProjectConfiguration,
   readProjectManifest,
@@ -89,17 +90,30 @@ test("configuration errors use the layer that contributed the value", () => {
   }, file)
 })
 
-test("initial setup creates a manifest and excludes local data from Git", t => {
+test("initial setup creates a manifest and excludes local data from Git", async t => {
   const project = mkdtempSync(join(tmpdir(), "muagba-config-setup-"))
   t.after(() => rmSync(project, { recursive: true, force: true }))
   execFileSync("git", ["init", "-q", project])
-  execFileSync(process.execPath, ["src/configuration/setup.ts", project])
+  await configurationSetupTool(project).execute()
   assert.deepEqual(readProjectManifest(project).schemaVersions, { "config.yaml": 1 })
   assert.match(readFileSync(join(project, ".muagba/config.yaml"), "utf8"), /\.\/defaults\/config.yaml/)
   const local = ".muagba/local/demo.yaml"
   mkdirSync(join(project, ".muagba/local"))
   writeFileSync(join(project, local), "demo: true\n")
   assert.equal(execFileSync("git", ["-C", project, "check-ignore", local], { encoding: "utf8" }).trim(), local)
+})
+
+test("initial setup validates existing project files before writing the manifest", async t => {
+  const project = mkdtempSync(join(tmpdir(), "muagba-config-setup-invalid-"))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const directory = join(project, ".muagba")
+  mkdirSync(directory)
+  writeFileSync(join(directory, "config.yaml"), "unexpected: true\n")
+  await assert.rejects(configurationSetupTool(project).execute(), /\/unexpected/)
+  assert.equal(existsSync(join(directory, "manifest.json")), false)
+  assert.equal(existsSync(join(directory, "defaults")), false)
+  writeFileSync(join(directory, ".gitignore"), "/cache/\n")
+  await assert.rejects(configurationSetupTool(project).execute(), /\/local\/ и \/runtime\//)
 })
 
 test("conflicting destinations are rejected before creating defaults", t => {
