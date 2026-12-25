@@ -6,8 +6,17 @@
   "tiers": ["foundation", "feature", "feature-derived"],
   "types": [
     { "name": "spec", "template": "spec.md", "path": "docs/{slug}.md" },
+    { "name": "adr", "template": "adr.md", "path": "docs/decisions/{slug}.md" },
     { "name": "reference", "template": "reference.md", "path": "docs/reference/{slug}.md" }
   ],
-  "extra_roots": ["docs/permissions.md"],
+  "extra_roots": [
+    "docs/permissions.md",
+    "docs/constitution.md",
+    "docs/tech-stack.md",
+    "docs/structure.md",
+    "docs/workflow.md",
+    "docs/definition-of-done.md",
+    "docs/decisions/adr-0023-muagba-product-boundary.md"
+  ],
   "exclude": ["docs/INDEX.md", "docs/TAGS.md"]
 }
