@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
+import { configurationSetupTool } from "./configuration/setup.ts"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
@@ -604,6 +605,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
+      editor.add(configurationSetupTool(root))
       editor.add({
         name: "muagba_models",
         description:

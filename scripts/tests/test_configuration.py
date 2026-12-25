@@ -64,6 +64,10 @@ def test_configuration_errors_identify_the_inherited_layer():
     reader.validate_configuration({"contact": "label"}, {
         "type": "object", "properties": {"contact": {"type": "string", "format": "email"}},
     }, FILE)
+    with pytest.raises(reader.ConfigurationError, match="/label"):
+        reader.validate_configuration({"label": "é"}, {
+            "type": "object", "properties": {"label": {"type": "string", "pattern": r"^\w+$"}},
+        }, FILE)
 
 
 def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
@@ -84,3 +88,27 @@ def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
         "value": {"timeout": 60, "checks": ["lint"]},
         "sources": {"/timeout": str(project), "/checks": str(base)},
     }
+
+
+def test_autonomous_reader_refuses_incompatible_project_manifest(tmp_path):
+    import hashlib
+
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps(FIXTURE["schema"]))
+    base = tmp_path / ".muagba/defaults/config.yaml"
+    base.parent.mkdir(parents=True)
+    base.write_text("timeout: 30\n")
+    manifest = base.parent.parent / "manifest.json"
+    manifest.write_text(json.dumps({
+        "muagbaVersion": "99.0.0",
+        "schemaVersions": {"config.yaml": 1},
+        "managedFiles": {"defaults/config.yaml": hashlib.sha256(base.read_bytes()).hexdigest()},
+    }))
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "src/configuration/reader.py"), schema, base],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "несовместима" in result.stderr
