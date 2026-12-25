@@ -11,6 +11,7 @@
   ],
   "extra_roots": [
     "docs/permissions.md",
+    "docs/project-configuration.md",
     "docs/constitution.md",
     "docs/tech-stack.md",
     "docs/structure.md",
