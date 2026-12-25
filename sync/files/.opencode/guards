@@ -10,11 +10,25 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
 MARK="${COMMON:-$ROOT/.opencode}/muagba-guards-off"
-LOGDIR="$ROOT/.opencode/logs"
 
 log() {
-  [ -d "$LOGDIR" ] || return 0
-  python3 - "$1" <<'PY' >> "$LOGDIR/agents.jsonl" 2>/dev/null
+  local plugin file primary
+  plugin=$(bash "$ROOT/.opencode/plugin-root" 2>/dev/null) || plugin=""
+  if [ -n "$plugin" ] && [ -f "$plugin/scripts/runtime_paths.py" ]; then
+    file=$(python3 "$plugin/scripts/runtime_paths.py" journal "$ROOT" 2>/dev/null)
+    [ -n "$file" ] || return 0
+  else
+    # Автономный каркас без плагина: сохраняем старый путь в основном дереве.
+    primary="$ROOT"
+    if [ -n "$COMMON" ]; then
+      IFS= read -r -d '' primary < <(git -C "$ROOT" worktree list --porcelain -z) || return 0
+      [[ "$primary" == 'worktree '* ]] || return 0
+      primary="${primary#worktree }"
+    fi
+    [ -d "$primary/.opencode/logs" ] || return 0
+    file="$primary/.opencode/logs/agents.jsonl"
+  fi
+  python3 - "$1" <<'PY' >> "$file" 2>/dev/null
 import datetime, json, sys
 print(json.dumps({"ts": datetime.datetime.now().isoformat(timespec="seconds"),
                   "event": "guards", "decision": sys.argv[1]}, ensure_ascii=False))

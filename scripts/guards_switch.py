@@ -27,6 +27,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from runtime_paths import append_journal
 
 MARK = "muagba-guards-off"
 
@@ -60,17 +61,11 @@ def load(p: Path) -> dict:
 
 
 def log_event(cwd: Path, decision: str) -> None:
-    root = Path(git(cwd, "rev-parse", "--show-toplevel") or cwd)
-    d = root / ".opencode" / "logs"
-    if os.environ.get("MUAGBA_NO_LOG") or not d.is_dir():
+    if os.environ.get("MUAGBA_NO_LOG"):
         return
     rec = {"ts": datetime.datetime.now().isoformat(timespec="seconds"),
            "event": "guards", "decision": decision}
-    try:
-        with open(d / "agents.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
+    append_journal(cwd, rec)
 
 
 def cmd_off(cwd: Path) -> int:

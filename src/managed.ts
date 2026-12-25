@@ -9,6 +9,7 @@ import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, normalizeRoutingPolicy, route, type Policy } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 import type { Scope } from "./usage.ts"
+import { runtimePaths } from "./shared/runtime-paths.ts"
 
 const text = { type: "string", minLength: 1 }
 const list = { type: "array", items: text }
@@ -39,7 +40,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
   const dir = join(root, ".opencode")
   const path = join(dir, "routing.json")
   if (!existsSync(path)) return
-  const engine = orchestration(dir)
+  const engine = orchestration(dir, runtimePaths(root))
   const dispatching = new Set<string>()
   const policy = (): Policy => {
     const data = normalizeRoutingPolicy(JSON.parse(readFileSync(path, "utf8")))
@@ -164,7 +165,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       const before = treeState(location)
       const result = await runGate(location, "SubagentStop",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
-      const failure = result.ok ? undefined : recordGateFailure(root, result)
+      const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
       const after = treeState(location)
       const branch = git(location, "branch", "--show-current")
       const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&

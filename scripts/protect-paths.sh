@@ -12,7 +12,9 @@ FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители
 # Список берём у проекта, которому принадлежит файл; если определить не
 # вышло — у рабочей директории. Порядок именно такой: правила на файл
 # накладывает его проект, а не тот, из которого запущена сессия.
-WORK=$(owner_dir "$FILE_PATH") || WORK=$(work_dir)
+OWNER_PATH="$FILE_PATH"
+[[ "$OWNER_PATH" == /* ]] || OWNER_PATH="$(work_dir)/$OWNER_PATH"
+WORK=$(owner_dir "$OWNER_PATH") || WORK=$(work_dir)
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
 guards_off "$WORK" && exit 0
 LIST="$WORK/.opencode/protected-paths.txt"
@@ -57,7 +59,7 @@ for p in "${PATTERNS[@]}"; do
   if [ "$WRITE_ONCE" -eq 1 ]; then
     # Файла ещё нет — это создание, оно разрешено.
     [ -e "$FILE_PATH" ] || continue
-    log_event guard hook=protect-paths decision=deny class=write-once target="+$p"
+    log_event_at "$WORK" guard hook=protect-paths decision=deny class=write-once target="+$p"
     cat >&2 <<MSG
 Запрещено: $FILE_PATH попадает под шаблон '$p' — записывается один раз.
 Что делать: этот файл менять нельзя, его правят только руками человека.
@@ -67,7 +69,7 @@ MSG
     exit 2
   fi
 
-  log_event guard hook=protect-paths decision=deny class=write-protected target="$p"
+  log_event_at "$WORK" guard hook=protect-paths decision=deny class=write-protected target="$p"
   cat >&2 <<MSG
 Запрещено: $FILE_PATH попадает под защищённый шаблон '$p'.
 Что делать: правка этого файла — работа человека. Попроси внести её самому

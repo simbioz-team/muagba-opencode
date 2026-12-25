@@ -53,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import branch_rules  # noqa: E402
+from runtime_paths import RuntimePaths, has_project_history, storage_path  # noqa: E402
 
 TRIGGER = re.compile(r"\bgit\b[^|;&]*\bmerge\b|\bgh\s+pr\s+merge\b|(^|[\s/])land(\s|$)|\bworktree\s+remove\b")
 EVERY_S = 600
@@ -209,6 +210,8 @@ def run(main: Path, dry: bool) -> dict:
             skip("свежее"); continue
         if not env_copy(tree, main):
             skip("свой .env"); continue
+        if has_project_history(tree):
+            skip("проектная история в дереве"); continue
         st = git(tree, "status", "--porcelain")
         if st.returncode or st.stdout.strip():
             skip("с правками"); continue
@@ -252,6 +255,8 @@ def run(main: Path, dry: bool) -> dict:
                 continue
             if not env_copy(d, main):
                 skip("свой .env"); continue
+            if has_project_history(d):
+                skip("проектная история в дереве"); continue
             if dry:
                 res["removed"].append((d.name, "", "сирота")); continue
             why = drop_dir(d)
@@ -264,10 +269,10 @@ def run(main: Path, dry: bool) -> dict:
 def log(main: Path, res: dict) -> None:
     if not (res["removed"] or res["failed"] or res.get("stale")):
         return
-    d = main / ".opencode" / "logs"
     try:
-        d.mkdir(parents=True, exist_ok=True)
-        with open(d / "worktree-clean.log", "a", encoding="utf-8") as f:
+        path = storage_path(RuntimePaths(main).shared_file("logs", "worktree-clean.log"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} убрано {len(res['removed'])}"
                     f" ({', '.join(n for n, _, _ in res['removed'])}); пропущено {res['skipped']};"
                     f" отказов {len(res['failed'])} {res['failed']}"

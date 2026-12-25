@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import branch_rules  # noqa: E402
+from runtime_paths import shared_history  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Вердикты
@@ -1702,29 +1703,9 @@ def agents_ran(q: Path) -> bool:
 
 
 def pr_observe_log(c: Ctx) -> V:
-    p = c.p(".opencode/logs/agents.jsonl")
-    if agents_ran(p):
-        return ok()
-    # log-agent.sh намеренно пишет в каталог сессии, а не в дерево, где
-    # оказался сабагент: агент принадлежит запустившей его сессии. Если
-    # сессия открыта не в проекте — из worktree, из соседнего каталога, со
-    # стенда, — журнал непуст, но лежит не здесь. Требовать его здесь значит
-    # требовать невозможного: три прогона обкатки подряд не смогли закрыть
-    # Э10 именно так и правильно отказались подложить файл руками.
-    sess = os.environ.get("CLAUDE_PROJECT_DIR")
-    if sess:
-        q = Path(sess) / ".opencode" / "logs" / "agents.jsonl"
-        if q.resolve() != p.resolve() and agents_ran(q):
-            return ok(f"журнал ведётся в каталоге сессии: {q}")
-    # Пробы гоняют и в рабочем дереве — например, чтобы понять, что там
-    # покраснело. `.opencode/logs/` в игноре и в дерево не копируется, поэтому
-    # журнала там нет никогда. Спрашиваем основной checkout: журнал ведётся
-    # в проекте сессии, а дерево — лишь её временный checkout.
-    main = main_checkout(c)
-    if main:
-        q = main / ".opencode" / "logs" / "agents.jsonl"
-        if agents_ran(q):
-            return ok(f"журнал в основном checkout: {q}")
+    for path in shared_history(c.p(".")):
+        if agents_ran(path):
+            return ok(f"журнал проекта: {path}")
     return bad("в журнале нет ни одного запуска агента",
                "он непуст только если агенты уже работали — закроется на Э11")
 

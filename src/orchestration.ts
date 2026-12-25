@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, appendFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
+import type { RuntimePaths } from "./shared/runtime-paths.ts"
 
 export type Step = Work & {
   id: string; parent?: string; title: string; needs?: string[]
@@ -51,14 +52,29 @@ function validate(steps: Step[]) {
   }
 }
 
-export function orchestration(dir: string) {
+export function orchestration(dir: string, paths?: RuntimePaths) {
   const logs = join(dir, "logs")
-  const file = join(logs, "execution.json")
-  const usageFile = join(logs, "usage.jsonl")
-  const load = (): State => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { runs: [] }
-  const loadUsage = (): Usage[] => {
-    if (!existsSync(usageFile)) return []
-    const lines = readFileSync(usageFile, "utf8").split("\n")
+  const file = paths?.execution ?? join(logs, "execution.json")
+  const usageFile = paths?.usage ?? join(logs, "usage.jsonl")
+  const otherFiles = paths?.otherExecutions ?? []
+  const readIfPresent = (path: string): string | undefined => {
+    try {
+      return readFileSync(path, "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      return undefined
+    }
+  }
+  const readState = (path: string): State => {
+    const text = readIfPresent(path)
+    return text === undefined ? { runs: [] } : JSON.parse(text)
+  }
+  const load = () => readState(file)
+  const loadHistory = (): State => ({ runs: [file, ...otherFiles].flatMap(path => readState(path).runs) })
+  const loadUsage = (): Usage[] => (paths?.usageHistory ?? [usageFile]).flatMap(path => {
+    const text = readIfPresent(path)
+    if (text === undefined) return []
+    const lines = text.split("\n")
     return lines.flatMap((line, index) => {
       if (!line) return []
       try {
@@ -69,10 +85,12 @@ export function orchestration(dir: string) {
         throw error
       }
     })
-  }
+  })
   // No async work inside a transaction. Reserve the attempt before creating a tree/session.
   function update<T>(fn: (state: State) => T) {
-    mkdirSync(logs, { recursive: true })
+    const divergent = otherFiles.find(path => existsSync(path) || existsSync(path + ".lock"))
+    if (divergent) throw new Error(`Multiple orchestration stores: ${divergent}. Preserve and reconcile legacy state before updating.`)
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     const lock = file + ".lock"
     writeFileSync(lock, String(process.pid), { flag: "wx" })
     try {
@@ -85,8 +103,8 @@ export function orchestration(dir: string) {
     } finally { unlinkSync(lock) }
   }
   function find(state: State, scope: Scope, coordinator: string) {
-    const run = state.runs.find(r => same(r, scope))
-    if (!run || run.coordinator !== coordinator) throw new Error("Unknown run for this coordinator")
+    const run = state.runs.find(r => same(r, scope) && r.coordinator === coordinator)
+    if (!run) throw new Error("Unknown run for this coordinator")
     return run
   }
   function status(run: Run) {
@@ -102,7 +120,7 @@ export function orchestration(dir: string) {
     }
   }
   function binding(sessionID: string): Binding | undefined {
-    const state = load()
+    const state = loadHistory()
     const w = worker(state, sessionID)
     if (w) {
       const m = w.attempt.route.model
@@ -112,14 +130,17 @@ export function orchestration(dir: string) {
     const run = state.runs.find(r => !r.closed && r.coordinator === sessionID)
     if (run) return { ...scopeOf(run), step: "orchestration", attempt: 1, sessionID, role: "coordinator" }
   }
-  const collect = usageCollector(binding, row => appendFileSync(usageFile, JSON.stringify(row) + "\n", {mode: 0o600}))
+  const collect = usageCollector(binding, row => {
+    mkdirSync(dirname(usageFile), { recursive: true, mode: 0o700 })
+    appendFileSync(usageFile, JSON.stringify(row) + "\n", {mode: 0o600})
+  })
   return {
     collect,
-    snapshot: () => ({ runs: load().runs, usage: loadUsage() }),
-    worker: (id: string) => worker(load(), id),
+    snapshot: () => ({ runs: loadHistory().runs, usage: loadUsage() }),
+    worker: (id: string) => worker(loadHistory(), id),
     assertManagedDispatch(tool: string, sessionID: string) {
       if (tool !== "subagent" && tool !== "muagba_dispatch") return
-      const state = load()
+      const state = loadHistory()
       const coordinated = state.runs.some(run => !run.closed && (run.coordinator === sessionID ||
         run.coordinatorTransfers?.some(transfer => transfer.from === sessionID)))
       if (coordinated || worker(state, sessionID))
@@ -139,7 +160,7 @@ export function orchestration(dir: string) {
       })
     },
     control(scope: Scope, coordinator: string, action: string, input: any) {
-      if (action === "status") return status(find(load(), scope, coordinator))
+      if (action === "status") return status(find(loadHistory(), scope, coordinator))
       return update(state => {
         if (action === "plan") {
           if (!scopeKeys.every(k => validID(scope[k]))) throw new Error("Invalid task/assignment/run")

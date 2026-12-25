@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
+import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
+import { runtimePaths } from "./shared/runtime-paths.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
@@ -111,21 +112,25 @@ export default Plugin.define({
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
-      const logRoot = event === "shell_recheck" ? main : root
-      if (!hasLogs(logRoot)) return
+      const cwd = typeof extra.cwd === "string" ? extra.cwd : root
       const record = {
         ts: new Date().toISOString(),
         event,
-        cwd: root,
+        cwd,
         ...extra,
       }
       try {
-        appendFileSync(join(agentDir(logRoot), "logs", "agents.jsonl"), JSON.stringify(record) + "\n")
+        const path = cwd === root ? paths?.journal : runtimePaths(cwd).journal
+        if (!path) return
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        appendFileSync(path, JSON.stringify(record) + "\n", { mode: 0o600 })
       } catch {
         // Logging must never break a tool call.
       }
     }
 
+    let paths: ReturnType<typeof runtimePaths> | undefined
+    try { paths = runtimePaths(root) } catch { /* Logging is best-effort. */ }
     logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
 
     // Корень плагина для скриптов вне сессии (land, night-switch). При
@@ -217,7 +222,9 @@ export default Plugin.define({
             timeoutMs: 15_000,
           })
           if (result.code === 2) {
-            logEvent("guard", { hook: "protect-paths", tool: event.tool, path })
+            let owner = dirname(resolve(root, path))
+            while (!existsSync(owner) && dirname(owner) !== owner) owner = dirname(owner)
+            logEvent("guard", { hook: "protect-paths", tool: event.tool, path, cwd: owner })
             throw new Error(result.stderr.trim() || `muagba: path is protected: ${path}`)
           }
         }
@@ -255,7 +262,7 @@ export default Plugin.define({
           timeoutMs: 15_000,
         })
         if (result.code === 2) {
-          logEvent("guard", { hook: "guard-bash", tool: "shell" })
+          logEvent("guard", { hook: "guard-bash", tool: "shell", cwd: workdir })
           throw new Error(result.stderr.trim() || "muagba: command is blocked")
         }
         // Имя новой ветки — после разбора опасных команд: запрет на ветку
@@ -271,7 +278,7 @@ export default Plugin.define({
           timeoutMs: 15_000,
         })
         if (branchResult.code === 2) {
-          logEvent("guard", { hook: "branch-guard", tool: "shell" })
+          logEvent("guard", { hook: "branch-guard", tool: "shell", cwd: workdir })
           throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
         if (event.id && event.messageID && (permissions || /\btimeout\b|git -[cC] /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
@@ -328,15 +335,16 @@ export default Plugin.define({
         return
       }
       const initial = event.effect
+      const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
       const recheck = (reason:string) => {
         event.effect = shellRecheck(permissions,night,initial,event.effect,reason,code => {
           logEvent("shell_recheck", {
             session_id:event.sessionID, call_id:event.source?.id, role, reason:code,
             proposed:"ask", effect:"allow", stages:raw.length,
+            cwd: call?.cwd ?? root,
           })
         })
       }
-      const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
       const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
       const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
       const parts = call ? shellParts(call.command) : null
@@ -455,7 +463,7 @@ export default Plugin.define({
           event.effect = "deny"
           event.message =
             "muagba night: человека нет, действие не утверждено на подготовке. " +
-            "Отложи его в .opencode/logs/morning.md и возьми независимую задачу."
+            "Отложи его в утренний журнал (morning.md) и возьми независимую задачу."
           logEvent("night_deferred", { action: event.action, role })
           noteMorning(String(event.action), resources, event.sessionID, role)
         }
@@ -841,14 +849,16 @@ export default Plugin.define({
       join(agentDir(root), "night", "settings.json"),
     ]
     const noteMorning = (action: string, resources: string[], sessionID: string, role?: string) => {
-      const dir = join(agentDir(main), "logs")
+      const path = paths?.morning
+      if (!path) return
       const label = resources.map(r => /^(?:git|gh|docker) [a-z-]+(?= |$)/.exec(r)?.[0])
         .filter(Boolean).join(", ")
       try {
-        mkdirSync(dir, { recursive: true })
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
         appendFileSync(
-          join(dir, "morning.md"),
+          path,
           `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${label}; ${role ?? "—"} ${sessionID}; ${root}\n`,
+          { mode: 0o600 },
         )
       } catch {
         // Morning report is best-effort.
@@ -949,7 +959,7 @@ export default Plugin.define({
       }
 
       const result = await runGate(location, event, gateTimeoutMs, projectRunner)
-      const failure = result.ok ? undefined : recordGateFailure(root, result)
+      const failure = result.ok ? undefined : recordGateFailure(location, result, state.head)
       const diagnostic = failure ? {
         output_tail: failure.outputTail.slice(-400),
         output_log: failure.logPath,
@@ -1085,7 +1095,7 @@ export default Plugin.define({
                   value:
                     "Ночной режим: человека нет до утра. Всё, что требует его — вопрос или " +
                     "действие сверх утверждённого на подготовке, — получит отказ и попадёт в " +
-                    ".opencode/logs/morning.md. Обратимое реши по умолчанию с «Спросить: да», " +
+                     "утреннем журнале (morning.md). Обратимое реши по умолчанию с «Спросить: да», " +
                     "необратимое отложи и возьми следующую независимую задачу.",
                 })
               } else {
