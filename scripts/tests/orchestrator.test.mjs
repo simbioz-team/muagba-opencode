@@ -10,6 +10,7 @@ import {route} from "../../src/routing.ts"
 import {managed} from "../../src/managed.ts"
 import {orchestrationDefinitions} from "../../src/orchestration/configuration.ts"
 import {initializeProjectConfiguration} from "../../src/configuration/index.ts"
+import {configurationSetupTool} from "../../src/configuration/setup.ts"
 
 const catalog = ["cheap","deep"].map(id => ({
   providerID:"p",id,capabilities:{tools:true},variants:[{id:"low"},{id:"high"}],limit:{context:8000},
@@ -43,6 +44,22 @@ assert.throws(() => route(presets,mixedCatalog,work,false,"missing"), /Unknown r
 assert.throws(() => route({...presets,active:"missing"},mixedCatalog,work), /Unknown routing preset/)
 const dir = mkdtempSync(join(tmpdir(),"muagba-orchestration-"))
 try {
+  await test("initial project setup records all orchestration defaults and creates override files", async () => {
+    const root = join(dir, "setup")
+    const definitions = orchestrationDefinitions()
+    const tool = configurationSetupTool(root, orchestrationDefinitions)
+    const {schemaVersions} = JSON.parse((await tool.execute()).content)
+    assert.deepEqual(Object.keys(schemaVersions).sort(), ["config.yaml", ...definitions.map(definition => definition.path)].sort())
+    for (const definition of definitions) {
+      const {path, defaults} = definition
+      assert.equal(readFileSync(join(root, ".muagba", "defaults", path), "utf8"), defaults)
+      assert.ok(readFileSync(join(root, ".muagba", path), "utf8").includes(`../defaults/${path}`))
+    }
+
+    const existing = join(dir, "setup-existing")
+    const previous = await configurationSetupTool(existing).execute()
+    assert.deepEqual(await configurationSetupTool(existing, orchestrationDefinitions).execute(), previous)
+  })
   let e = orchestration(dir)
   const scope = {task:"T",assignment:"A",run:"R"}
   const steps = ["S03","S03.01","S03.02"].map((id,i) => ({
@@ -485,7 +502,7 @@ presets:
   const installedTools = {}
   managed(ctx,installed,async()=>catalog).register({add:t=>{installedTools[t.name]=t}})
   assert.equal(JSON.parse((await installedTools.muagba_route.execute(work)).content).model.variant,"high")
-  await test("installed orchestration inherits a verified base without a project override",async t => {
+  await test("installed orchestration inherits a verified base without a project override",async () => {
     const optionalOverride = join(installedProfile,"review.yaml")
     rmSync(optionalOverride)
     try {
@@ -497,11 +514,6 @@ presets:
       try {
         await assert.rejects(installedTools.muagba_route.execute(work),/review\.yaml.*базовые настройки изменены/)
       } finally { writeFileSync(installedBase,originalBase) }
-    } catch (error) {
-      // The parent stack supplies this API change; all other errors stay blocking.
-      if (error.code === "ENOENT" && error.path === optionalOverride)
-        t.todo("requires T-2609 f86dccd: missing project override resolves to {}")
-      throw error
     } finally { writeFileSync(optionalOverride,"# No overrides\n") }
   })
   writeFileSync(join(installed,".muagba/defaults/orchestration/parallelism.yaml"),"workers: 100\n")
