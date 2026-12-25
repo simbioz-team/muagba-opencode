@@ -30,12 +30,16 @@ export function parseProjectPermissions(value: unknown): ProjectPermissions | un
   return policy
 }
 
-export function projectEffect(policy: ProjectPermissions, tool: string, command?: string, fallback: Effect = "ask") {
+export function projectRuleEffect(policy: ProjectPermissions, tool: string, command?: string) {
   const subject = command ?? tool
   const qualified = `${tool}:${command ?? "*"}`
   return effects.find(effect => policy[effect].some(pattern =>
     ruleMatches(pattern, subject) || ruleMatches(pattern, qualified) ||
-    (pattern.endsWith(" *") && (pattern.slice(0, -2) === subject || pattern.slice(0, -2) === qualified)))) ?? fallback
+    (pattern.endsWith(" *") && (pattern.slice(0, -2) === subject || pattern.slice(0, -2) === qualified))))
+}
+
+export function projectEffect(policy: ProjectPermissions, tool: string, command?: string, fallback: Effect = "ask") {
+  return projectRuleEffect(policy, tool, command) ?? fallback
 }
 
 export function isInside(root: string, path: string) {

@@ -23,11 +23,13 @@ export default { id: 'permissions.probe', async setup(ctx) {
     name: 'probe-permission',
     description: 'Probe the real permission kernel without a model',
     execute: async ({sessionID, prompt}) => {
-      const { action, resource = "*", label } = JSON.parse(prompt.text)
+      const { action, resource = "*", label, nested } = JSON.parse(prompt.text)
       const log = (effect) => appendFileSync(ctx.location.directory + "/probe.log",
         JSON.stringify({label, effect}) + "\\n")
       try {
-        await ctx.permission.assert({sessionID, agent:"build", action, resources: [resource], save: []})
+        const origin = nested ? {source:{type:"tool",id:"probe-call",messageID:"probe-message"},
+                                 metadata:{input:{label}}} : {}
+        await ctx.permission.assert({sessionID, agent:"build", action, resources: [resource], save: [], ...origin})
         log("allow")
       } catch {
         log("deny")
@@ -64,7 +66,7 @@ def wait(check, description):
 
 
 def wait_connected(request):
-    expected_servers = {"fixture", "narta", "narta-agent", "identity_fixture"}
+    expected_servers = {"fixture", "narta", "narta-agent", "identity_fixture", "legacy_fixture"}
     def connected():
         servers = request("GET", "mcp")
         return {server["name"] for server in servers if server["status"]["status"] == "connected"} == expected_servers
@@ -75,15 +77,15 @@ def wait_connected(request):
         raise
 
 
-def check_permissions(project, request):
+def check_permissions(project, request, policy_version):
     def session(title, rules=None):
         return request("POST", "session", {"title": title, "location": {"directory": str(project)},
                                             "permissions": rules})["id"]
 
-    def call(sid, action, label, resource="*"):
+    def call(sid, action, label, resource="*", nested=False):
         return request("POST", f"session/{sid}/command",
-                       {"name": "probe-permission", "text": json.dumps({"action": action,
-                                                                       "resource": resource, "label": label})})
+                       {"name": "probe-permission", "text": json.dumps(
+                           {"action": action, "resource": resource, "label": label, "nested": nested})})
 
     a = session("Connection defaults")
     b = session("Independent native rules", [{"action": "fixture_read", "resource": "*", "effect": "deny"},
@@ -111,6 +113,9 @@ def check_permissions(project, request):
     call(a, "fixture_day_blocked", "day profile deny")
     call(a, "fixture_profile", "day profile allows night-specific match")
     call(a, "identity_fixture_read", "bound identity allows")
+    call(a, "legacy_fixture_remove", "legacy rule denies")
+    if policy_version == 2:
+        call(a, "fixture_project_denied", "project denies without source")
     with concurrent.futures.ThreadPoolExecutor() as pool:
         owner = pool.submit(call, a, "narta_read", "owner confirmed")
         approvals = wait(lambda: request("GET", f"session/{a}/permission"), "owner ask")
@@ -118,7 +123,7 @@ def check_permissions(project, request):
         request("POST", f"session/{a}/permission/{approvals[0]['id']}/reply", {"decision": "once"})
         owner.result()
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        native = pool.submit(call, b, "fixture_request", "explicit session ask")
+        native = pool.submit(call, b, "fixture_request", "explicit session ask", nested=True)
         approvals = wait(lambda: request("GET", f"session/{b}/permission"), "native session ask")
         request("POST", f"session/{b}/permission/{approvals[0]['id']}/reply", {"decision": "once"})
         native.result()
@@ -134,7 +139,10 @@ def check_permissions(project, request):
     expected = {"default": "allow", "session deny": "deny", "explicit session ask": "allow", "agent default": "allow",
                 "mandatory deny": "deny", "day profile deny": "deny",
                 "day profile allows night-specific match": "allow", "owner confirmed": "allow",
-                "bound identity allows": "allow", "replacement needs new approval": "allow"}
+                "bound identity allows": "allow", "replacement needs new approval": "allow",
+                "legacy rule denies": "deny"}
+    if policy_version == 2:
+        expected["project denies without source"] = "deny"
     assert_results(project, expected)
     return expected
 
@@ -158,6 +166,12 @@ def check_night(project, request):
         })
         assert not request("GET", f"session/{session}/permission"), "night must not wait for approval"
     expected = {"night owner deferred": "deny", "night child deferred": "deny"}
+    request("POST", f"session/{child}/command", {
+        "name": "probe-permission", "text": json.dumps({
+            "action": "shell", "resource": "fixture-night check", "label": "legacy night deny without source",
+        }),
+    })
+    expected["legacy night deny without source"] = "deny"
     assert_results(project, expected)
     morning = (project / ".opencode/logs/morning.md").read_text()
     assert "narta_read" in morning and parent in morning, morning
@@ -170,8 +184,7 @@ def serve(project, root, mode):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("OPENCODE_", "MUAGBA_", "XDG_"))}
+    env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
     root.mkdir()
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root.parent / "data"),
                XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
@@ -223,9 +236,15 @@ def main():
         (project / ".opencode").mkdir()
         policy = project / ".opencode/permissions.json"
         if policy_version == 2:
-            policy.write_text('{"version":2,"allow":[],"ask":[],"deny":[]}\n')
+            policy.write_text('{"version":2,"allow":["fixture-night *"],"ask":[],"deny":["fixture_project_denied"]}\n')
         else:
             policy.write_text('{"version":1,"profiles":[]}\n')
+        (project / ".opencode/night").mkdir()
+        (project / ".opencode/night/settings.json").write_text('{"permissions":{"deny":["fixture-night *"]}}\n')
+        legacy = project / ".opencode/mcp-permissions/legacy_fixture"
+        legacy.mkdir(parents=True)
+        (legacy / "opencode.jsonc").write_text(
+            '{"permissions":[{"action":"legacy_fixture_remove","resource":"*","effect":"deny"}]}\n')
         subprocess.run(["git", "init", "-q", str(project)], check=True)
         probe, mcp = project / "probe-plugin", project / "mcp-fixture.py"
         probe.mkdir()
@@ -236,7 +255,7 @@ def main():
         config.write_text(json.dumps({
             "plugins": [str(repo), str(probe)],
             "mcp": {"servers": {name: {"type": "local", "command": ["python3", str(mcp), name]}
-                                for name in ("fixture", "narta", "narta-agent", "identity_fixture")}},
+                                for name in ("fixture", "narta", "narta-agent", "identity_fixture", "legacy_fixture")}},
         }, indent=2) + "\n")
         profiles = project / ".muagba/permissions"
         profiles.mkdir(parents=True)
@@ -247,16 +266,19 @@ def main():
         identity = hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
         (profiles / "mcp/identity_fixture.yaml").write_text(
             f'version: 1\nidentity: sha256:{identity}\nrules: [{{action: "*", resource: "*", effect: allow}}]\n')
-        subprocess.run(["git", "-C", str(project), "add", "opencode.jsonc", ".muagba/permissions"], check=True)
+        tracked = ["opencode.jsonc", ".muagba/permissions", ".opencode/permissions.json",
+                   ".opencode/mcp-permissions", ".opencode/night/settings.json"]
+        subprocess.run(["git", "-C", str(project), "add", *tracked], check=True)
         subprocess.run(["git", "-C", str(project), "-c", "user.name=probe", "-c",
-                        "user.email=probe@example.invalid", "commit", "-qm", "permission fixture"], check=True)
+                        "user.email=probe@example.invalid", "-c", "core.hooksPath=/dev/null",
+                        "commit", "-qm", "permission fixture"], check=True)
         with serve(project, root / "day", "day") as day, serve(project, root / "night", "night") as night:
             with concurrent.futures.ThreadPoolExecutor() as pool:
-                day_result = pool.submit(check_permissions, project, day)
+                day_result = pool.submit(check_permissions, project, day, policy_version)
                 night_result = pool.submit(check_night, project, night)
                 result = day_result.result() | night_result.result()
         assert not subprocess.check_output(
-            ["git", "-C", str(project), "status", "--short", "--", "opencode.jsonc", ".muagba/permissions"])
+            ["git", "-C", str(project), "status", "--short", "--", *tracked])
         print(f"PASS: policy V{policy_version}; parallel isolated day/night OpenCode, including a night child; "
               f"{result}; tracked config unchanged")
 

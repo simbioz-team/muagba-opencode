@@ -35,8 +35,9 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
       // ambiguous or was replaced, and where the owner chose a bound YAML rule.
       const projectRule = native && matchingRule(native.project.filter(rule =>
         rule.action !== "*" || rule.resource !== "*"), action, resources)
-      if (projectRule && (!current?.authoritative ||
-          (current.effect === "allow" && projectRule.effect !== "allow")))
+      if (projectRule && (projectRule.effect === "deny" ||
+          (projectRule.effect === "ask" && current?.effect !== "deny") ||
+          (projectRule.effect === "allow" && !current?.authoritative && current?.effect !== "deny")))
         return {effect:projectRule.effect, source:config, authoritative:projectRule.effect !== "allow"}
       if (current) return current
       if (cached)

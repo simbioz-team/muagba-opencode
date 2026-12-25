@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
-import { lstatSync, readdirSync, realpathSync } from "node:fs"
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { readConfiguration } from "../configuration/index.ts"
 import { ruleMatches } from "../night.ts"
+import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import schema from "./connection-rules.schema.json" with { type: "json" }
 
@@ -22,13 +23,14 @@ export type McpInventory = {name: string; status: {status?: string; type?: strin
 export type PluginInventory = {
   id?: string
   state?: {status: string}
-  source: {type: string; path?: string; target?: string}
+  source: {type: string; path?: string; target?: string; version?: string}
 }
 
 type Effect = Rule["effect"]
 type Decision = {effect: Effect; source: string; authoritative?: boolean}
 const rank = { allow: 0, ask: 1, deny: 2 }
 export const connectionPolicyDir = ".muagba/permissions"
+export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
 const namespace = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_") + "_"
 const stable = (_: string, value: unknown) =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -57,11 +59,11 @@ function mcpIdentity(root: string, definition: McpDefinition | undefined) {
 }
 
 function pluginIdentity(root: string, plugin: PluginInventory) {
-  const { type, path, target } = plugin.source
+  const { type, path, target, version } = plugin.source
   if (type === "local" && path && isAbsolute(path))
     return fingerprint(["plugin", "local", portablePath(root, path)])
-  if (type === "package" && target)
-    return fingerprint(["plugin", "package", target])
+  if (type === "package" && target && version)
+    return fingerprint(["plugin", "package", target, version, path && (isAbsolute(path) ? portablePath(root, path) : path)])
 }
 
 function entries(directory: string) {
@@ -87,6 +89,39 @@ function loadRules(file: string, identity?: string) {
   return {rules: (values.rules ?? []) as Rule[]}
 }
 
+function scopedRules(rules: Rule[], prefix: string, name: string) {
+  return rules.map(rule => {
+    if (rule.action === "*") return {...rule, action: `${prefix}*`}
+    if (!rule.action.startsWith(prefix)) throw new Error(`правило вне набора инструментов MCP ${name}`)
+    return rule
+  })
+}
+
+function legacyDirectory(root: string) {
+  const base = join(root, legacyMcpPolicyDir)
+  const parent = lstatSync(base, {throwIfNoEntry:false})
+  if (!parent) return
+  if (!parent.isDirectory() || realpathSync(base) !== base)
+    throw new Error(`${base}: ожидается каталог правил проекта`)
+  return base
+}
+
+function readLegacyRules(root: string, prefix: string, name: string) {
+  const base = legacyDirectory(root)
+  if (!base) return
+  const directory = join(base, prefix.slice(0, -1))
+  const file = join(directory, "opencode.jsonc")
+  const stat = lstatSync(directory, {throwIfNoEntry:false})
+  if (!stat) return
+  if (!stat.isDirectory() || realpathSync(directory) !== directory)
+    throw new Error(`${directory}: ожидается каталог правил проекта`)
+  const entry = lstatSync(file, {throwIfNoEntry:false})
+  if (!entry?.isFile() || realpathSync(file) !== file) throw new Error(`${file}: недоступен файл старых правил`)
+  const rules = readPermissionRules(readFileSync(file, "utf8"))
+  if (!rules) throw new Error(`${file}: нет массива permissions`)
+  return {file, rules: scopedRules(rules.filter(rule => rule.effect !== "allow"), prefix, name)}
+}
+
 export function matchingRule(rules: readonly Rule[], action: string, resources: readonly string[]) {
   const matched = (resources.length ? resources : ["*"]).map(resource => rules.findLast(rule =>
     ruleMatches(rule.action, action) && ruleMatches(rule.resource, resource)))
@@ -99,6 +134,14 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     servers: readonly McpInventory[], definitions: ReadonlyMap<string, McpDefinition>, policyRoot = root) {
   const status = new Map(servers.map(({name, status}) => [name, status.status ?? status.type]))
   const mcpNames = new Set([...status.keys(), ...definitions.keys(), ...entries(join(policyRoot, connectionPolicyDir, "mcp"))])
+  const roots = [...new Set([policyRoot, root])]
+  const namespaces = new Set([...mcpNames].map(namespace))
+  for (const directory of roots.map(legacyDirectory)) {
+    if (!directory) continue
+    for (const name of readdirSync(directory)) {
+      if (/^[A-Za-z0-9_-]+$/.test(name) && !namespaces.has(namespace(name))) mcpNames.add(name)
+    }
+  }
   const mcp = [...mcpNames].sort().map(name => {
     const definition = definitions.get(name)
     const identity = mcpIdentity(root, definition)
@@ -108,23 +151,24 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     let source = file
     let fallback: Effect = "ask"
     let authoritative = false
+    let legacy: NonNullable<ReturnType<typeof readLegacyRules>>[] = []
     if (definition?.disabled || status.get(name) === "disabled" || !definition) {
       fallback = "deny"
       source = `MCP ${name}: отключён или удалён`
       authoritative = true
     } else {
       try {
+        legacy = roots.flatMap(directory => readLegacyRules(directory, prefix, name) ?? [])
         const saved = loadRules(file, identity)
         if (saved?.changed) {
           authoritative = true
           source += ": идентичность подключения изменилась"
         } else if (saved?.rules) {
-          rules = saved.rules.map(rule => {
-            if (rule.action === "*") return {...rule, action: `${prefix}*`}
-            if (!rule.action.startsWith(prefix)) throw new Error(`правило вне набора инструментов MCP ${name}`)
-            return rule
-          })
+          rules = scopedRules(saved.rules, prefix, name)
           authoritative = true
+        } else if (legacy.length) {
+          authoritative = true
+          source = `${legacy.map(entry => entry.file).join(", ")}: старые разрешения allow требуют привязки`
         } else {
           if (identity && status.get(name) === "connected" && name !== "narta") fallback = "allow"
           authoritative = name === "narta" || !identity || status.get(name) !== "connected"
@@ -136,7 +180,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         source += `: ${error instanceof Error ? error.message : String(error)}`
       }
     }
-    return {name, identity, file, prefix, rules, fallback, authoritative, source, status: status.get(name)}
+    return {name, identity, file, prefix, rules, legacy, fallback, authoritative, source, status: status.get(name)}
   })
 
   const pluginRules = plugins.flatMap(plugin => {
@@ -162,6 +206,13 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         const effects = (resources.length ? resources : ["*"]).map(resource =>
           (server.rules && matchingRule(server.rules, action, [resource]))?.effect ?? server.fallback)
         const strongest = effects.reduce((a, b) => rank[a] > rank[b] ? a : b)
+        const legacy = server.legacy.flatMap(entry => {
+          // A legacy grant is not an exception to a legacy restriction after migration.
+          const applicable = entry.rules.filter(rule => ruleMatches(rule.action, action) &&
+            (!resources.length || resources.some(resource => resource === "*" || ruleMatches(rule.resource, resource))))
+          return applicable.map(rule => ({effect:rule.effect, source:entry.file, authoritative:true}))
+        }).sort((a, b) => rank[b.effect] - rank[a.effect])[0]
+        if (legacy && rank[legacy.effect] >= rank[strongest]) return legacy
         // A retained rule is not proof that the connection is currently live.
         const effect = strongest === "allow" && (server.status !== "connected" || server.name === "narta")
           ? "ask" : strongest

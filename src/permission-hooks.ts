@@ -5,7 +5,7 @@ import { claudeToolInput, runScript } from "./adapter.ts"
 import { loadRules } from "./branches.ts"
 import { agentDir, guardsOff } from "./config.ts"
 import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
-import { nightAllowed, nightDenied } from "./night.ts"
+import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
@@ -17,7 +17,7 @@ import {
 } from "./policy.ts"
 import { routineShell } from "./routine-shell.ts"
 import { isInside } from "./project-permissions.ts"
-import { connectionPolicyDir } from "./permissions/connection-rules.ts"
+import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 
@@ -47,11 +47,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     root, main, pluginRoot, permissions, projectMode, templatePermissions,
     invalidPolicy, compiledPermissions, nightMode, profile, sessionAgent, connection, noteMorning, logEvent,
   } = options
-  const nightDenyFiles = [
-    join(pluginRoot, "night", "base.json"),
-    join(agentDir(main), "night", "settings.json"),
-    join(agentDir(root), "night", "settings.json"),
-  ]
+  const nightDenyFiles = nightPolicyFiles(pluginRoot, main, root)
   const calls = new Map<string,{command:string; cwd:string}>()
   const treeLists = new Map<string,Set<string>>()
   const trees = () => new Set(execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
@@ -95,7 +91,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
           : [payload.tool_input.file_path]
       for (const path of paths) {
         if (!path) continue
-        if ([main, root].some(dir => isInside(join(dir, connectionPolicyDir), resolve(root, path))))
+        if ([main, root].some(dir => [connectionPolicyDir, legacyMcpPolicyDir].some(setting =>
+          isInside(join(dir, setting), resolve(root, path)))))
           throw new Error("muagba: правила подключений меняет владелец проекта")
         if (permissions && resolve(root,path) === join(main,".opencode","permissions.json"))
           throw new Error("muagba: политику разрешений меняет владелец проекта")

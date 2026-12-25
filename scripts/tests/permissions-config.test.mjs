@@ -94,6 +94,55 @@ test("plugin rules apply only while the matching installation is active", t => {
   assert.equal(readFileSync(file, "utf8"), yaml)
 })
 
+test("legacy MCP restrictions survive migration without carrying over name-only grants", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-legacy-mcp-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const directory = join(root, ".opencode/mcp-permissions/doc_server")
+  mkdirSync(directory, {recursive:true})
+  const file = join(directory, "opencode.jsonc")
+  const source = JSON.stringify({permissions:[
+    {action:"*", resource:"*", effect:"allow"},
+    {action:"doc_server_write", resource:"*", effect:"ask"},
+    {action:"doc_server_remove", resource:"*", effect:"deny"},
+  ]})
+  writeFileSync(file, source)
+  const definitions = new Map([["doc server", {type:"remote", url:"https://first.example/mcp"}]])
+  const states = [{name:"doc server",status:{status:"connected"}}]
+  const decision = action => sourcesModule.connectionPermissions(root, [], states, definitions).decision(action, ["*"])
+  assert.equal(decision("doc_server_read").effect, "ask")
+  assert.equal(decision("doc_server_write").effect, "ask")
+  assert.equal(decision("doc_server_remove").effect, "deny")
+  definitions.set("doc server", {type:"remote", url:"https://next.example/mcp"})
+  assert.equal(decision("doc_server_remove").effect, "deny")
+  states[0].status.status = "failed"
+  assert.equal(decision("doc_server_remove").effect, "deny")
+  assert.equal(decision("doc_server_read").effect, "ask")
+  assert.equal(readFileSync(file, "utf8"), source)
+  writeFileSync(file, "{ unreadable")
+  states[0].status.status = "connected"
+  assert.equal(decision("doc_server_read").effect, "deny")
+})
+
+test("a package revision or installation change invalidates a reviewed grant", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-package-identity-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const plugin = {id:"fixture",state:{status:"active"},source:{
+    type:"package",target:"fixture@latest",version:"1.0.0",path:join(root,"installed-v1"),
+  }}
+  const load = () => sourcesModule.connectionPermissions(root, [plugin], [], new Map())
+  const reviewed = load().connections[0]
+  mkdirSync(join(root, ".muagba/permissions/plugins"), {recursive:true})
+  writeFileSync(reviewed.file, `version: 1\nidentity: ${reviewed.identity}\nrules: [{action: "fixture_read", resource: "*", effect: allow}]\n`)
+  assert.equal(load().decision("fixture_read", ["*"])?.effect, "allow")
+  plugin.source.version = "1.1.0"
+  assert.notEqual(load().connections[0].identity, reviewed.identity)
+  assert.notEqual(load().decision("fixture_read", ["*"])?.effect, "allow")
+  plugin.source.version = "1.0.0"
+  plugin.source.path = join(root, "replacement")
+  assert.notEqual(load().connections[0].identity, reviewed.identity)
+  assert.notEqual(load().decision("fixture_read", ["*"])?.effect, "allow")
+})
+
 test("refresh preserves project comments, overrides and native settings and is idempotent", () => {
   const project = `{
   "providers": {"fixture": "url://example,]"},

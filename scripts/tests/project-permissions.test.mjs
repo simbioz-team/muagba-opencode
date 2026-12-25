@@ -253,10 +253,13 @@ test("direct instruction is limited to one exact operation in the originating se
   await before("edit", { path: "protected.md" })
   await assert.rejects(before("edit", { path: "protected.md" }), /прямое указание/)
   await before("fixture_lookup", {})
-  const nativeCall = { action: "fixture_lookup", effect: "ask", sessionID: "user-session",
+  const nativeCall = { action: "fixture_lookup", effect: "allow", sessionID: "user-session",
     source: { id: "call", messageID: "message" }, metadata: { input: { id: "T-2553" } } }
   await hooks.evaluate(nativeCall)
   assert.equal(nativeCall.effect, "allow")
+  const admittedNativeAsk = {...nativeCall, effect:"ask", metadata:undefined}
+  await hooks.evaluate(admittedNativeAsk)
+  assert.equal(admittedNativeAsk.effect, "ask")
   const externalAsk = { ...nativeCall, action: "fixture_update" }
   await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "ask")
@@ -273,6 +276,43 @@ test("direct instruction is limited to one exact operation in the originating se
   await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "deny")
   assert.equal(deferred.length, 2)
+})
+
+test("v2 evaluation preserves native decisions and checks project and night denies without a tool source", async t => {
+  const { root } = fixture(t)
+  let evaluate
+  let isNight = false
+  const deferred = []
+  mkdirSync(join(root, ".opencode/night"))
+  writeFileSync(join(root, ".opencode/night/settings.json"), JSON.stringify({permissions:{deny:["fixture-night *"]}}))
+  const localPolicy = parseProjectPermissions({
+    version:2, allow:["fixture_read", "fixture-night *"], ask:["fixture_confirm"],
+    deny:["fixture_blocked", "fixture-shell block"],
+  })
+  await registerProjectPermissions({session:{hook:() => {}}, tool:{hook:() => {}}, shell:{hook:() => {}},
+    permission:{hook:(_name, fn) => {evaluate = fn}}},
+  {root, main:root, pluginRoot:PLUGIN_ROOT, policy:localPolicy, night:() => isNight,
+    defer:(...args) => deferred.push(args)})
+  const event = async (action, effect, resources, extra) => {
+    const request = {sessionID:"fixture", action, resources, effect, ...extra}
+    await evaluate(request)
+    return request.effect
+  }
+  const source = {id:"call", messageID:"message"}
+  for (const extra of [{}, {source}, {metadata:{input:{}}}, {source,metadata:{input:{}}}]) {
+    assert.equal(await event("fixture_read", "ask", ["*"], extra), "ask")
+    assert.equal(await event("fixture_read", "deny", ["*"], extra), "deny")
+  }
+  assert.equal(await event("fixture_read", "allow", ["*"]), "allow")
+  assert.equal(await event("fixture_confirm", "allow", ["*"]), "ask")
+  assert.equal(await event("unknown", "ask", ["*"], {source,metadata:{input:{}}}), "ask")
+  assert.equal(await event("shell", "allow", []), "ask")
+  assert.equal(await event("fixture_blocked", "allow", ["*"]), "deny")
+  assert.equal(await event("shell", "allow", ["fixture-shell block"]), "deny")
+  isNight = true
+  assert.equal(await event("shell", "allow", ["fixture-night check"]), "deny")
+  assert.equal(await event("fixture_read", "ask", ["*"], {source,metadata:{input:{}}}), "deny")
+  assert.deepEqual(deferred.map(([action]) => action), ["fixture_read"])
 })
 
 test("routine shell defaults are daytime fallbacks for single commands", async t => {

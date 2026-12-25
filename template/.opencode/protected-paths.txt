@@ -18,6 +18,7 @@
 # но лаунчер показывает его человеку перед стартом.
 .opencode/night/settings.json
 .opencode/claude-night
+.opencode/opencode-night
 # Переключатель ночи: агенту разрешено его запускать (settings.json), и
 # правка файла превратила бы это разрешение в запуск чего угодно.
 .opencode/night-switch
