@@ -354,8 +354,13 @@ export default Plugin.define({
       })
       const resources = wrapped ? inner.map((r,i) => directories[i]?.command ?? gitConfigured(r) ?? r) : inner
       const localPolicy = join(agentDir(root), "hooks", "branch_policy.py")
-      const path = permissions && !existsSync(localPolicy) ? join(agentDir(main),"hooks","branch_policy.py") : localPolicy
-      const scoped = !!permissions && event.action === "shell" && publication && existsSync(path)
+      const basePolicy = join(pluginRoot,"template/.opencode/hooks/branch_policy.py")
+      const canonicalPolicy = join(agentDir(main),"hooks","branch_policy.py")
+      const customPolicy = existsSync(localPolicy) ? localPolicy : existsSync(canonicalPolicy) ? canonicalPolicy : undefined
+      const path = customPolicy ?? basePolicy
+      const scoped = !!permissions && event.action === "shell" && publication &&
+        !!(customPolicy || existsSync(join(agentDir(root),"branch-rules.json")) ||
+          existsSync(join(agentDir(main),"branch-rules.json")))
       const python = !night && initial === "ask" && permissions && call && raw.length === 1 &&
         raw[0] === call.command && projectPython(permissions,role,call.command,main,call.cwd)
       const rules = (scoped || wrapped || python) && permissions && role
@@ -414,9 +419,13 @@ export default Plugin.define({
 
       // Проектная политика веток — образец `.opencode/hooks/branch_policy.py`.
       // Файла нет — нет и правила: схему веток проект выбирает сам.
-      if (event.action === "shell" && String(event.effect) !== "deny") {
+      if (event.action === "shell" && String(event.effect) !== "deny" && (customPolicy || publication)) {
         const pending: string[] = []
-        const policy = await evaluateBranchPolicy(
+        const context = {cwd:call?.cwd ?? root, env:{MUAGBA_PLUGIN_ROOT:pluginRoot}}
+        const protection = publication && (customPolicy || wrapped)
+          ? await evaluateBranchPolicy(basePolicy,[call?.command ?? raw.join(" ")],{...context,protectedPushOnly:true})
+          : null
+        const policy = protection && protection.decision !== "allow" ? protection : await evaluateBranchPolicy(
           path, resources,
           { cwd: call?.cwd ?? root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
             local: scoped && trusted ? (cmd,branch) => {
