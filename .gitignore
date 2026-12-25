@@ -16,6 +16,7 @@ CLAUDE.local.md
 
 # Зависимости плагина
 node_modules/
+.venv/
 # Секреты
 .env
 .env.*
