@@ -5,16 +5,23 @@ import json
 from pathlib import Path
 import re
 
+if __package__:
+    from .reader import parse_configuration, resolve_configuration
+else:
+    from reader import parse_configuration, resolve_configuration
+
 
 def _project_path(root, relative):
     parts = relative.split("/")
     if any(not re.fullmatch(r"[a-zA-Z0-9._-]+", part) or part in (".", "..") for part in parts):
         raise ValueError(f"Недопустимый путь конфигурации: {relative}")
     path = root
-    for part in parts:
+    for index, part in enumerate(parts):
         path /= part
         if path.is_symlink():
             raise ValueError(f"Конфигурация не использует символические ссылки: {path}")
+        if path.exists() and not (path.is_dir() if index < len(parts) - 1 else path.is_file()):
+            raise ValueError(f"Путь конфигурации занят другим типом файла: {path}")
     return path
 
 
@@ -24,12 +31,15 @@ def read_project_manifest(project):
     if not path.exists():
         return None
     value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict) or not isinstance(value.get("muagbaVersion"), str) or not all(
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: неверная структура манифеста")
+    installed = value.get("muagbaVersion")
+    if not isinstance(installed, str) or not installed.strip() or not all(
         isinstance(value.get(key), dict) for key in ("schemaVersions", "managedFiles")
     ):
         raise ValueError(f"{path}: неверная структура манифеста")
     for filename, version in value["schemaVersions"].items():
-        if type(version) is not int or version < 1 or f"defaults/{filename}" not in value["managedFiles"]:
+        if type(version) is not int or not 1 <= version <= 2**53 - 1 or f"defaults/{filename}" not in value["managedFiles"]:
             raise ValueError(f"{path}: неверная версия схемы {filename}")
     for filename, checksum in value["managedFiles"].items():
         if not filename.startswith("defaults/") or not isinstance(checksum, str) or not re.fullmatch(
@@ -55,3 +65,19 @@ def require_configuration_schema(manifest, file, installed_version, supported_ve
     schema_version = manifest["schemaVersions"].get(file)
     if schema_version not in supported_versions:
         raise ValueError(f"{file}: версия схемы {schema_version} не поддерживается")
+
+
+def read_project_configuration(project, file, installed_version, supported_versions, schema, *, manifest=None):
+    root = Path(project).resolve()
+    if manifest is None:
+        manifest = read_project_manifest(root)
+    if manifest is None:
+        return None
+    require_configuration_schema(manifest, file, installed_version, supported_versions)
+
+    def layer(name, optional=False):
+        path = _project_path(root, f".muagba/{name}")
+        values = {} if optional and not path.exists() else parse_configuration(path.read_text(encoding="utf-8"), path)
+        return {"file": str(path), "values": values}
+
+    return resolve_configuration(schema, layer(f"defaults/{file}"), layer(file, optional=True))

@@ -2,6 +2,11 @@
 # Прогон проверок хуков. Вызывается из CI и руками.
 # Без него файлы случаев — декорация: лежат, но ничего не ловят.
 set -uo pipefail
+case "${1:-}" in
+  "") ;;
+  --hooks-only) ;;
+  *) printf 'Использование: %s [--hooks-only]\n' "$0" >&2; exit 2 ;;
+esac
 # Тесты — песочница: не наследуем корень живой сессии из OpenCode-плагина,
 # иначе журналы пишутся в настоящий проект, а в песочнице их нет.
 unset MUAGBA_PROJECT_DIR
@@ -23,7 +28,9 @@ export CLAUDE_PROJECT_DIR="$SANDBOX"
 
 bash "$HERE/paths.sh" || FAILED=1
 cmp "$SCRIPTS/../.opencode/doc-config.json" "$SCRIPTS/../.claude/doc-config.json" || FAILED=1
-python3 "$HERE/test_delivery.py" || FAILED=1
+if [ "${1:-}" != --hooks-only ]; then
+  python3 "$HERE/test_delivery.py" || FAILED=1
+fi
 
 fail() { printf 'СБОЙ  %s\n      %s\n' "$1" "$2"; FAILED=1; }
 
@@ -2420,8 +2427,10 @@ rm -rf "$JW"
 # --- образец branch_policy в каркасе ----------------------------------------
 # Лежит выключенным, но проект, включивший его, получает ровно этот код —
 # значит, его тесты обязаны быть зелёными здесь.
-OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS/../template/.opencode/hooks" -q 2>&1) \
-  || fail "branch_policy: тесты образца красные" "$OUT"
+if [ "${1:-}" != --hooks-only ]; then
+  OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS/../template/.opencode/hooks" -q 2>&1) \
+    || fail "branch_policy: тесты образца красные" "$OUT"
+fi
 
 # --- guards_switch: человек снимает и возвращает ограничения агентов -------
 # Пометка одна на репозиторий, во всех рабочих деревьях; агенту снять нельзя;
@@ -2942,17 +2951,19 @@ rm -rf "$HG"
 # nightDenied меняет эффект permission.evaluate, поэтому проверяется отдельно
 # от switch/launcher: правило base.json и проекта должно срабатывать на
 # shell-команду, а read — не трогать.
-OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
-OUT=$(node "$HERE/location-policy.test.mjs" 2>&1) || fail "location: роли и права" "$OUT"
-OUT=$(node "$HERE/permissions.test.mjs" 2>&1) || fail "permissions: профили ролей" "$OUT"
-OUT=$(node --test "$HERE/project-permissions.test.mjs" 2>&1) || fail "permissions: шаблоны и границы рабочего каталога" "$OUT"
-OUT=$(node --test "$HERE/permissions-config.test.mjs" 2>&1) || fail "permissions: сборка проектного JSONC" "$OUT"
-OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
-OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
-OUT=$(node "$HERE/branch.test.mjs" 2>&1) || fail "branch: единый источник правил веток и деревьев" "$OUT"
-OUT=$(node "$HERE/orchestrator.test.mjs" 2>&1) || fail "orchestrator: маршруты, шаги и расходы" "$OUT"
-OUT=$(node --test "$HERE/narta_handoff.test.mjs" 2>&1) || fail "orchestrator: сдача карточек Narta" "$OUT"
-OUT=$(node "$HERE/task-progress.test.mjs" 2>&1) || fail "панель задач: фичи, статусы и токены" "$OUT"
+if [ "${1:-}" != --hooks-only ]; then
+  OUT=$(node "$HERE/night.test.mjs" 2>&1) || fail "night: ночные запреты" "$OUT"
+  OUT=$(node "$HERE/location-policy.test.mjs" 2>&1) || fail "location: роли и права" "$OUT"
+  OUT=$(node "$HERE/permissions.test.mjs" 2>&1) || fail "permissions: профили ролей" "$OUT"
+  OUT=$(node --test "$HERE/project-permissions.test.mjs" 2>&1) || fail "permissions: шаблоны и границы рабочего каталога" "$OUT"
+  OUT=$(node --test "$HERE/permissions-config.test.mjs" 2>&1) || fail "permissions: сборка проектного JSONC" "$OUT"
+  OUT=$(node "$HERE/policy.test.mjs" 2>&1) || fail "policy: проектная политика веток" "$OUT"
+  OUT=$(node "$HERE/worktree.test.mjs" 2>&1) || fail "worktree: имена веток и деревьев" "$OUT"
+  OUT=$(node "$HERE/branch.test.mjs" 2>&1) || fail "branch: единый источник правил веток и деревьев" "$OUT"
+  OUT=$(node "$HERE/orchestrator.test.mjs" 2>&1) || fail "orchestrator: маршруты, шаги и расходы" "$OUT"
+  OUT=$(node --test "$HERE/narta_handoff.test.mjs" 2>&1) || fail "orchestrator: сдача карточек Narta" "$OUT"
+  OUT=$(node "$HERE/task-progress.test.mjs" 2>&1) || fail "панель задач: фичи, статусы и токены" "$OUT"
+fi
 
 # --- shell_split: класс команды без текста (журнал ожиданий) ----------------
 # Плагин зовёт этот CLI на permission.asked, чтобы preflight считал простой
@@ -3014,10 +3025,12 @@ rel
 rm -rf "$RC"
 
 # --- setup_state: согласованность базы с самой собой ------------------------
-python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \
-  || fail "setup_state --check-spec" "реестр проб разошёлся с docs/gates.md"
-python3 "$SCRIPTS/setup_state.py" --check-questions >/dev/null 2>&1 \
-  || fail "setup_state --check-questions" "есть машинная проба без вопроса в банке"
+if [ "${1:-}" != --hooks-only ]; then
+  python3 "$SCRIPTS/setup_state.py" --check-spec >/dev/null 2>&1 \
+    || fail "setup_state --check-spec" "реестр проб разошёлся с docs/gates.md"
+  python3 "$SCRIPTS/setup_state.py" --check-questions >/dev/null 2>&1 \
+    || fail "setup_state --check-questions" "есть машинная проба без вопроса в банке"
+fi
 
 [ -z "$(ls -A "$SANDBOX")" ] || fail "прогон насорил в песочницу проекта сессии" "$(ls -A "$SANDBOX")"
 # --- check-run: продолжение проверки с упавшего шага ------------------------
