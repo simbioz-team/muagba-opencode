@@ -1,13 +1,18 @@
 import { execFileSync } from "node:child_process";
 
 export function diagnosticGit(root: string, ...args: string[]) {
-  const env = { ...process.env };
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" } as NodeJS.ProcessEnv;
   for (const key of [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
     "GIT_INDEX_FILE",
     "GIT_PREFIX",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   ])
     delete env[key];
   return execFileSync(

@@ -9,7 +9,6 @@ import {
 } from "../branches.ts";
 import { agentDir, guardsOff } from "../config.ts";
 import { readProjectManifest } from "../configuration/index.ts";
-import { greenKeys, runGate, treeState } from "../gate.ts";
 import { readPermissionRules } from "../permissions-config.ts";
 import { checkCommand, loadPolicy, projectRoot } from "../permissions.ts";
 import {
@@ -26,12 +25,15 @@ import {
   type CatalogModel,
 } from "../routing.ts";
 import { inspectGit } from "./git.ts";
+import { identify, identityMatches, type Identity } from "./identity.ts";
+import { runIsolatedCheck, registeredGateResult } from "./isolated-check.ts";
 import {
   generalConfigurationFile,
   readGeneralConfiguration,
 } from "./configuration.ts";
 
 export { inspectGit } from "./git.ts";
+export { identify, runningPackageRoot } from "./identity.ts";
 export { readGeneralConfiguration } from "./configuration.ts";
 export const subsystems = [
   "configuration",
@@ -62,6 +64,7 @@ type PermissionCase = {
   observed?: Effect;
 };
 type Evidence = {
+  identity?: Identity;
   permissionCases?: PermissionCase[];
   models?: CatalogModel[];
   roles?: string[];
@@ -71,8 +74,13 @@ export type DiagnosticOptions = {
   subsystem?: Subsystem;
   evidence?: Evidence;
   runChecksInCopy?: boolean;
+  profile?: string;
 };
-type Context = DiagnosticOptions & { root: string; version: string };
+type Context = DiagnosticOptions & {
+  root: string;
+  version: string;
+  identity?: Identity;
+};
 
 const readPackage = (path: string) =>
   JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -214,22 +222,23 @@ function permissions({ root, evidence }: Context): Probe[] {
   const file = join(main, permissionsFile);
   const repair =
     "Исправьте политику в её источнике; не меняйте полномочия для обхода отказа.";
-  if (guardsOff(root) || guardsOff(main))
-    return [
-      probe(
-        "project-policy",
-        "defect",
-        "Защита MUAGBA отключена.",
-        "Сверьте переключатель защиты с владельцем.",
-      ),
-    ];
+  const disabled = guardsOff(root) || guardsOff(main);
+  const checks: Probe[] = disabled
+    ? [
+        probe(
+          "project-policy",
+          "defect",
+          "Защита MUAGBA отключена.",
+          "Сверьте переключатель защиты с владельцем.",
+        ),
+      ]
+    : [];
   const configFiles = [
     join(root, "opencode.jsonc"),
     join(root, "opencode.json"),
     join(root, ".opencode/opencode.jsonc"),
     join(root, ".opencode/opencode.json"),
   ];
-  const checks: Probe[] = [];
   for (const config of configFiles) {
     if (!existsSync(config)) continue;
     try {
@@ -257,20 +266,24 @@ function permissions({ root, evidence }: Context): Probe[] {
     }
   }
   try {
-    const raw = readPolicyFile(file);
+    const raw = disabled ? undefined : readPolicyFile(file);
     const v2 = parseProjectPermissions(raw);
-    const v1 = v2 ? undefined : loadPolicy(main);
+    const v1 = v2 || disabled ? undefined : loadPolicy(main);
     if (!v1 && !v2) {
-      checks.push(
-        probe(
-          "project-policy",
-          "not_applicable",
-          "Дополнительная проектная политика MUAGBA не подключена.",
-          "",
-          file,
-        ),
-      );
-      if (checks.some((check) => check.check === "opencode-rules"))
+      if (!disabled)
+        checks.push(
+          probe(
+            "project-policy",
+            "not_applicable",
+            "Дополнительная проектная политика MUAGBA не подключена.",
+            "",
+            file,
+          ),
+        );
+      if (
+        !evidence?.permissionCases?.length &&
+        checks.some((check) => check.check === "opencode-rules")
+      )
         checks.push(
           probe(
             "controls",
@@ -279,18 +292,17 @@ function permissions({ root, evidence }: Context): Probe[] {
             "Выполните контрольные операции в изолированной сессии.",
           ),
         );
-      return checks;
-    }
-    checks.push(
-      probe(
-        "project-policy",
-        "ok",
-        `Прочитана проектная политика v${v2 ? 2 : 1}.`,
-        "",
-        file,
-      ),
-    );
-    if (!evidence?.permissionCases?.length)
+    } else
+      checks.push(
+        probe(
+          "project-policy",
+          "ok",
+          `Прочитана проектная политика v${v2 ? 2 : 1}.`,
+          "",
+          file,
+        ),
+      );
+    if ((v1 || v2) && !evidence?.permissionCases?.length)
       checks.push(
         probe(
           "controls",
@@ -342,6 +354,7 @@ function permissions({ root, evidence }: Context): Probe[] {
           { observed, expected },
         ),
       );
+      if (!v1 && !v2) continue;
       if (!v2 && (!v1 || tool !== "shell" || !command || !role)) {
         checks.push(
           probe(
@@ -521,11 +534,7 @@ async function checks({ root, runChecksInCopy }: Context): Promise<Probe[]> {
       );
     }
     if (git) {
-      const state = treeState(root);
-      const registeredAt =
-        git.dirty || state.dirty || state.head !== git.revision
-          ? undefined
-          : greenKeys(root)[state.key];
+      const registeredAt = registeredGateResult(git);
       report.push(
         typeof registeredAt === "number" && registeredAt > 0
           ? probe(
@@ -557,19 +566,12 @@ async function checks({ root, runChecksInCopy }: Context): Promise<Probe[]> {
       );
       return report;
     }
-    if (
-      !git ||
-      git.top !== root ||
-      git.common !== join(root, ".git") ||
-      git.directory !== git.common ||
-      !lstatSync(git.common, { throwIfNoEntry: false })?.isDirectory() ||
-      existsSync(join(git.common, "objects/info/alternates"))
-    ) {
+    if (!git || git.top !== root || git.dirty) {
       report.push(
         probe(
           "execution",
           "unavailable",
-          "Для запуска нужна самостоятельная копия Git, не связанное рабочее дерево.",
+          "Для запуска нужна зафиксированная чистая ревизия проекта; локальные изменения не копируются.",
           repair,
           file,
         ),
@@ -577,27 +579,19 @@ async function checks({ root, runChecksInCopy }: Context): Promise<Probe[]> {
       return report;
     }
     const startedAt = new Date().toISOString();
-    // Delivery evidence, if produced by the gate, stays in this copy's Git directory.
-    const result = await runGate(root, "SubagentStop", 120_000);
-    let unchanged = false;
-    try {
-      const after = inspectGit(root);
-      unchanged = !git.dirty && !after.dirty && git.revision === after.revision;
-    } catch {
-      // The command ran, but no verified revision can be assigned to its result.
-    }
+    const result = await runIsolatedCheck(root, git.revision);
     const status =
       result.timedOut || [126, 127].includes(result.code)
         ? "unavailable"
         : !result.ok
           ? "defect"
-          : unchanged
+          : !result.skipped
             ? "ok"
             : "unavailable";
     const reason = result.timedOut
       ? "Истекло время выполнения."
-      : result.ok && !unchanged
-        ? "Команда завершилась успешно, но чистота и ревизия копии не подтверждены."
+      : result.ok && result.skipped
+        ? "Быстрый профиль пропущен: нет подходящих изменений."
         : `Команда завершилась с кодом ${result.code}.`;
     report.push(
       probe("execution", status, reason, status === "ok" ? "" : repair, file, {
@@ -608,6 +602,7 @@ async function checks({ root, runChecksInCopy }: Context): Promise<Probe[]> {
         startedAt,
         durationMs: result.durationMs,
         code: result.code,
+        changedFiles: result.changedFiles,
       }),
     );
     return report;
@@ -698,9 +693,9 @@ function git({ root }: Context): Probe[] {
   }
 }
 
-function integrations({ evidence }: Context): Probe[] {
+function integrations({ evidence, identity }: Context): Probe[] {
   const statuses = evidence?.integrations;
-  if (!statuses)
+  if (!statuses || !identity)
     return [
       probe(
         "connections",
@@ -709,7 +704,7 @@ function integrations({ evidence }: Context): Probe[] {
         "Перенесите статусы из изолированной сессии, не передавая секреты.",
       ),
     ];
-  if (!Object.keys(statuses).length)
+  if (!Object.keys(statuses).length && !identity.mcp.length)
     return [
       probe(
         "connections",
@@ -717,40 +712,50 @@ function integrations({ evidence }: Context): Probe[] {
         "В предоставленном состоянии нет настроенных подключений.",
       ),
     ];
-  return Object.entries(statuses).map(([name, value]) => {
-    switch (value) {
-      case "connected":
-        return probe(
-          name,
-          "ok",
-          "Подключение доступно по предоставленному состоянию.",
-        );
-      case "disabled":
-        return probe(name, "not_applicable", "Подключение отключено.");
-      case "denied":
-      case "needs_auth":
-        return probe(
-          name,
-          "denied",
-          "Доступ не предоставлен.",
-          "Проверьте разрешения или аутентификацию без повышения полномочий.",
-        );
-      case "failed":
-        return probe(
-          name,
-          "defect",
-          "Подключение сообщило об ошибке.",
-          "Проверьте настройки и журнал подключения.",
-        );
-      default:
+  return [...new Set([...identity.mcp, ...Object.keys(statuses)])]
+    .sort()
+    .map((name) => {
+      if (!identity.mcp.includes(name))
         return probe(
           name,
           "unavailable",
-          "Нет подтверждённого результата подключения.",
-          "Получите статус и выполните разрешённую контрольную операцию.",
+          "Подключение не найдено в привязанных источниках этого проекта.",
+          "Сверьте Location и конфигурацию сервера.",
         );
-    }
-  });
+      const value = Object.hasOwn(statuses, name) ? statuses[name] : undefined;
+      switch (value) {
+        case "connected":
+          return probe(
+            name,
+            "ok",
+            "Подключение доступно по предоставленному состоянию.",
+          );
+        case "disabled":
+          return probe(name, "not_applicable", "Подключение отключено.");
+        case "denied":
+        case "needs_auth":
+          return probe(
+            name,
+            "denied",
+            "Доступ не предоставлен.",
+            "Проверьте разрешения или аутентификацию без повышения полномочий.",
+          );
+        case "failed":
+          return probe(
+            name,
+            "defect",
+            "Подключение сообщило об ошибке.",
+            "Проверьте настройки и журнал подключения.",
+          );
+        default:
+          return probe(
+            name,
+            "unavailable",
+            "Нет подтверждённого результата подключения.",
+            "Получите статус и выполните разрешённую контрольную операцию.",
+          );
+      }
+    });
 }
 
 export async function diagnose(
@@ -761,6 +766,20 @@ export async function diagnose(
   if (!lstatSync(root).isDirectory())
     throw new Error("Требуется каталог проекта.");
   const { version } = readPackage("../../package.json") as { version: string };
+  let identity: Identity | undefined;
+  let evidence: Evidence | undefined;
+  function verifiedIdentity() {
+    try {
+      const current = identify(root, { profile: options.profile });
+      if (identityMatches(options.evidence?.identity, current)) return current;
+    } catch {
+      // These observations cannot be tied to a known source and state.
+    }
+  }
+  if (options.evidence) {
+    identity = verifiedIdentity();
+    if (identity) evidence = options.evidence;
+  }
   const runners = {
     configuration,
     permissions,
@@ -769,17 +788,41 @@ export async function diagnose(
     git,
     integrations,
   };
-  const results: Result[] = [];
-  for (const subsystem of options.subsystem
-    ? [options.subsystem]
-    : subsystems) {
-    for (const result of await runners[subsystem]({
-      ...options,
-      root,
-      version,
-    }))
-      results.push({ subsystem, ...result });
+  const selected = options.subsystem ? [options.subsystem] : subsystems;
+  const runtimeSubsystem = (subsystem: Subsystem) =>
+    ["permissions", "orchestration", "integrations"].includes(subsystem);
+  async function collect(subsystem: Subsystem) {
+    const results: Result[] = (
+      await runners[subsystem]({
+        ...options,
+        evidence,
+        identity,
+        root,
+        version,
+      })
+    ).map((result) => ({ subsystem, ...result }));
+    if (options.evidence && !evidence && runtimeSubsystem(subsystem)) {
+      results.push({
+        subsystem,
+        ...probe(
+          "evidence",
+          "unavailable",
+          "Наблюдения не относятся к текущему проекту, пакету или состоянию.",
+          "Заново получите идентификатор и наблюдения в одной изолированной Location.",
+        ),
+      });
+    }
+    return results;
   }
+  const bySubsystem = new Map<Subsystem, Result[]>();
+  for (const subsystem of selected)
+    bySubsystem.set(subsystem, await collect(subsystem));
+  if (evidence && !verifiedIdentity()) {
+    identity = evidence = undefined;
+    for (const subsystem of selected.filter(runtimeSubsystem))
+      bySubsystem.set(subsystem, await collect(subsystem));
+  }
+  const results = [...bySubsystem.values()].flat();
   const priority: Status[] = [
     "defect",
     "denied",

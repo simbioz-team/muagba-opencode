@@ -15,7 +15,11 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { resolveConfiguration } from "../../src/configuration/index.ts";
 import { setupProjectConfiguration } from "../../src/configuration/setup.ts";
-import { diagnose } from "../../src/diagnostics/index.ts";
+import {
+  diagnose,
+  identify,
+  runningPackageRoot,
+} from "../../src/diagnostics/index.ts";
 import { previewUpdate } from "../../src/updates/index.ts";
 
 const git = (root, ...args) =>
@@ -125,6 +129,12 @@ test("selected gate is read-only by default and records an opt-in run in the rep
   assert.equal(
     cli("../../src/diagnostics/cli.ts", [...args, "--run-checks-in-copy"])
       .status,
+    3,
+  );
+  commit(root, "broken launcher");
+  assert.equal(
+    cli("../../src/diagnostics/cli.ts", [...args, "--run-checks-in-copy"])
+      .status,
     1,
   );
 });
@@ -132,15 +142,22 @@ test("selected gate is read-only by default and records an opt-in run in the rep
 test("configured access refusal, integration failure and absent runtime evidence are distinct", async (t) => {
   const root = temporary(t);
   repo(root);
+  json(root, "opencode.jsonc", {
+    plugins: [runningPackageRoot],
+    mcp: { servers: { narta: {}, docsys: {}, optional: {} } },
+  });
   json(root, ".opencode/permissions.json", {
     version: 2,
     allow: [],
     ask: [],
     deny: ["shell:git status *"],
   });
+  commit(root, "synthetic policy");
+  const identity = identify(root);
   const denied = await diagnose(root, {
     subsystem: "permissions",
     evidence: {
+      identity,
       permissionCases: [
         { tool: "shell", command: "git status --short", expected: "deny" },
       ],
@@ -158,6 +175,7 @@ test("configured access refusal, integration failure and absent runtime evidence
   const unexpected = await diagnose(root, {
     subsystem: "permissions",
     evidence: {
+      identity,
       permissionCases: [
         {
           tool: "shell",
@@ -175,6 +193,7 @@ test("configured access refusal, integration failure and absent runtime evidence
   const integrations = await diagnose(root, {
     subsystem: "integrations",
     evidence: {
+      identity,
       integrations: {
         narta: "needs_auth",
         docsys: "failed",
@@ -205,21 +224,29 @@ test("preflight compares effective settings, not masked defaults, and never modi
   const parent = temporary(t);
   const before = join(parent, "before");
   const after = join(parent, "after");
+  const baseline = join(parent, "baseline-package");
+  json(baseline, "package.json", {
+    name: "muagba-opencode",
+    version: "0.6.1",
+    files: ["src"],
+  });
+  write(baseline, "src/server.ts", "// old package fixture");
   repo(before);
   write(before, ".gitignore", ".muagba/local/\n");
-  write(before, "opencode.jsonc", '{"plugins":["muagba@0.6.1"]}\n');
+  json(before, "opencode.jsonc", { plugins: [baseline] });
   write(before, ".muagba/local/test-data", "synthetic");
   commit(before, "baseline settings");
   cpSync(before, after, { recursive: true });
-  write(after, "opencode.jsonc", '{"plugins":["candidate"]}\n');
-  const snapshot = (root, version, effect, layer) => ({
+  json(after, "opencode.jsonc", { plugins: [runningPackageRoot] });
+  commit(after, "prepared candidate");
+  const snapshot = (root, packageRoot, effect, layer) => ({
     root,
-    version,
+    identity: identify(root, { packageRoot }),
     effective: effective({ shell: { effect } }),
     sources: { "/permissions/shell/effect": layer },
   });
-  const old = snapshot(before, "0.6.1", "ask", "project");
-  const current = snapshot(after, "candidate", "deny", "local");
+  const old = snapshot(before, baseline, "ask", "project");
+  const current = snapshot(after, runningPackageRoot, "deny", "local");
   const report = previewUpdate(old, current);
   assert.equal(report.before.revision, git(before, "rev-parse", "HEAD"));
   assert.equal(report.before.dataOutsideGit, "review_required");
@@ -234,7 +261,8 @@ test("preflight compares effective settings, not masked defaults, and never modi
     },
   ]);
   assert.deepEqual(
-    previewUpdate(old, snapshot(after, "candidate", "ask", "local")).changes,
+    previewUpdate(old, snapshot(after, runningPackageRoot, "ask", "local"))
+      .changes,
     [],
   );
   const config = (defaultBudget, override) =>
@@ -269,7 +297,7 @@ test("preflight compares effective settings, not masked defaults, and never modi
     ["before:permissions", "before:costs", "before:checks"],
   );
   assert.equal(git(before, "status", "--porcelain"), "");
-  assert.equal(git(after, "status", "--porcelain"), "M opencode.jsonc");
+  assert.equal(git(after, "status", "--porcelain"), "");
   assert.equal(
     readFileSync(join(before, ".muagba/local/test-data"), "utf8"),
     "synthetic",
@@ -279,10 +307,12 @@ test("preflight compares effective settings, not masked defaults, and never modi
     /separate/,
   );
   write(before, "opencode.jsonc", "modified baseline");
-  assert.throws(() => previewUpdate(old, current), /not clean/);
+  assert.ok(
+    previewUpdate(old, current).missingEvidence.includes("before:uncommitted"),
+  );
 });
 
-test("legacy gate shadowing and linked worktrees are not reported as healthy runs", async (t) => {
+test("legacy gate shadowing is detected and linked worktrees are never used as execution directories", async (t) => {
   const root = temporary(t);
   const main = join(root, "main");
   const linked = join(root, "linked");
@@ -290,11 +320,11 @@ test("legacy gate shadowing and linked worktrees are not reported as healthy run
   write(main, ".claude/check.sh", "printf ran > marker\n");
   commit(main, "control copy");
   git(main, "worktree", "add", "-qb", "feature/test", linked);
-  const refused = await diagnose(linked, {
+  const copy = await diagnose(linked, {
     subsystem: "checks",
     runChecksInCopy: true,
   });
-  assert.equal(result(refused, "checks", "execution").status, "unavailable");
+  assert.equal(result(copy, "checks", "execution").status, "ok");
   assert.equal(existsSync(join(linked, "marker")), false);
   mkdirSync(join(main, ".opencode"));
   const shadowed = await diagnose(main, { subsystem: "checks" });

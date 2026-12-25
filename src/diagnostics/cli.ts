@@ -2,12 +2,13 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   diagnose,
+  identify,
   subsystems,
   type DiagnosticOptions,
   type Subsystem,
 } from "./index.ts";
 
-const usage = `Usage: node src/diagnostics/cli.ts --project DIR [--subsystem ${subsystems.join("|")}] [--evidence FILE] [--run-checks-in-copy]`;
+const usage = `Usage: node src/diagnostics/cli.ts --project DIR [--profile DIR] [--identify | --subsystem ${subsystems.join("|")} [--evidence FILE] [--run-checks-in-copy]]`;
 
 async function main() {
   const { values } = parseArgs({
@@ -15,6 +16,8 @@ async function main() {
       project: { type: "string" },
       subsystem: { type: "string" },
       evidence: { type: "string" },
+      identify: { type: "boolean" },
+      profile: { type: "string" },
       "run-checks-in-copy": { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -29,6 +32,18 @@ async function main() {
     (subsystem !== undefined && !subsystems.includes(subsystem))
   )
     throw new Error(usage);
+  if (values.identify) {
+    if (values.subsystem || values.evidence || values["run-checks-in-copy"])
+      throw new Error(usage);
+    console.log(
+      JSON.stringify(
+        identify(values.project, { profile: values.profile }),
+        null,
+        2,
+      ),
+    );
+    return;
+  }
   if (
     values["run-checks-in-copy"] &&
     subsystem !== undefined &&
@@ -60,6 +75,7 @@ async function main() {
   const report = await diagnose(values.project, {
     subsystem,
     evidence,
+    profile: values.profile,
     runChecksInCopy: values["run-checks-in-copy"],
   });
   console.log(JSON.stringify(report, null, 2));
