@@ -15,4 +15,5 @@
 | docs/reference/migrate-v0.6.1-to-t2610.md | product | reference | feature-derived | active | 2026-12-26 | #diagnostics #migration #compatibility | Переход с MUAGBA v0.6.1 на кандидат диагностики | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. |
 | docs/structure.md | product | spec | foundation | active | 2026-12-25 | #foundation #architecture | Архитектура и структура MUAGBA | Границы подсистем, конфигурация и размещение кода и данных. |
 | docs/tech-stack.md | product | spec | foundation | active | 2026-12-25 | #foundation #tech-stack | Технологический стек MUAGBA | Поддерживаемые технологии, версии и требования к зависимостям. |
+| docs/update-diagnostics.md | product | spec | feature | active | 2026-12-25 | #diagnostics #migration #compatibility | Диагностика, обновление и откат MUAGBA | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. |
 | docs/workflow.md | product | spec | foundation | active | 2026-12-25 | #foundation #workflow | Порядок разработки MUAGBA | Порядок работы с задачами, проверок, ревью и поставки. |
