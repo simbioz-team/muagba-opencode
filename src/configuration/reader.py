@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from io import StringIO
@@ -221,7 +222,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         schema = json.loads(args.schema.read_text(encoding="utf-8"))
-        base_path = args.base.resolve()
+        base_path = Path(os.path.abspath(args.base))
         defaults = next(
             (parent for parent in base_path.parents if parent.name == "defaults" and parent.parent.name == ".muagba"),
             None,
