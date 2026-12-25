@@ -1847,6 +1847,8 @@ def pr_dry_baseline(c: Ctx) -> V:
 # Реестр
 # --------------------------------------------------------------------------
 M = "docs/product/mission.md"
+PRESET_CONFIRMATION = "setup.presets"
+
 PROBES = [
     Probe("git.repo", "Э0", "это git-репозиторий", run=pr_git_repo),
     Probe("git.ignore", "Э0", "агентские записи в .gitignore",
@@ -1856,6 +1858,8 @@ PROBES = [
           run=pr_git_branch_rules),
     Probe("git.protected", "Э0", "основная ветка защищена", kind=HUMAN, needs="remote",
           fills=("правило защиты ветки на хостинге", None)),
+    Probe(PRESET_CONFIRMATION, "Э0", "владелец принял операционные рекомендации",
+          kind=HUMAN, applies=lambda c: c.p(".muagba/manifest.json").is_file()),
 
     Probe("entry.files", "Э1", "свод правил существует",
           fills=("решение З1.1 — AGENTS.md либо CLAUDE.md", None), run=pr_entry_files),
@@ -2358,6 +2362,23 @@ def question_targets() -> dict[str, list[str]]:
     return out
 
 
+def preset_topics() -> dict[str, list[str]]:
+    """Реестр тем и вопросов детализации; рекомендации остаются прозой для помощника."""
+    catalog = HERE.parent / "questions" / "presets.md"
+    text = catalog.read_text(encoding="utf-8")
+    topics = {}
+    used = set()
+    for topic, ids in re.findall(r"^## ([a-z]+)\n\n\*\*Детализация:\*\* (.+)$", text, re.M):
+        questions = ids.split(", ")
+        if topic in topics or len(questions) != len(set(questions)) or used.intersection(questions):
+            raise StateError(f"{catalog}: повтор темы или вопроса в теме {topic}")
+        topics[topic] = questions
+        used.update(questions)
+    if not topics:
+        raise StateError(f"{catalog}: нет тем детализации")
+    return topics
+
+
 def norm_target(s: str) -> str:
     s = s.replace("→", " ").replace("|", " ")
     return norm(s)
@@ -2398,6 +2419,15 @@ def cmd_check_questions() -> int:
         print("нет каталога questions/ рядом со скриптом")
         return 2
     targets = question_targets()
+    try:
+        topics = preset_topics()
+    except (OSError, StateError) as exc:
+        print(exc)
+        return 2
+    known_questions = {qid for qids in targets.values() for qid in qids}
+    unknown_questions = {qid for qids in topics.values() for qid in qids} - known_questions
+    for qid in sorted(unknown_questions):
+        print(f"в presets.md указан неизвестный вопрос: {qid}")
     probe_fills = {norm_target(f"{d} {s or ''}"): p.id
                    for p in PROBES if p.fills for d, s in [p.fills]}
 
@@ -2425,7 +2455,7 @@ def cmd_check_questions() -> int:
     print(f"вопросов: {sum(len(v) for v in targets.values())}, "
           f"машинных проб с целью: {sum(1 for p in PROBES if p.kind == MACHINE and p.fills)}, "
           f"проб без вопроса: {len(holes)}, разделов без спроса: {len(orphans)}")
-    return 1 if (holes or orphans) else 0
+    return 1 if (holes or orphans or unknown_questions) else 0
 
 
 # --------------------------------------------------------------------------
@@ -2444,6 +2474,9 @@ def cmd_confirm(ctx: Ctx, state: State, probe_id: str, note: str) -> int:
     if probe.kind == MACHINE:
         print(f"{probe_id} — машинная проба, её нельзя закрыть словом. "
               f"Она пересчитывается при каждом запуске.")
+        return 2
+    if probe_id == PRESET_CONFIRMATION and not note.strip():
+        print(f"{probe_id}: укажи, что владелец принял, в --note")
         return 2
     state.confirmed[probe_id] = {"at": today(), "note": note,
                                  "fingerprint": fingerprint(ctx, probe.watch)}
@@ -2487,6 +2520,27 @@ def cmd_trait(ctx: Ctx, state: State, expr: str) -> int:
     return 0
 
 
+def cmd_interview(ctx: Ctx, state: State, selection: str) -> int:
+    try:
+        topics = preset_topics()
+    except (OSError, StateError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    selected = {topic.strip() for topic in selection.split(",")} if selection else set()
+    unknown = selected - topics.keys()
+    if unknown:
+        print(f"неизвестные темы: {', '.join(sorted(unknown))}; выбери из {', '.join(topics)}",
+              file=sys.stderr)
+        return 2
+    consent = check_confirmation(BY_ID[PRESET_CONFIRMATION], ctx, state)
+    print(json.dumps({
+        "accepted": consent.verdict == OK,
+        "topics": topics,
+        "detail_questions": [qid for topic, ids in topics.items() if topic in selected for qid in ids],
+    }, ensure_ascii=False))
+    return 0
+
+
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
@@ -2494,7 +2548,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Где остановилась настройка проекта.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", nargs="?", choices=["confirm", "unconfirm", "trait"])
+    ap.add_argument("command", nargs="?", choices=["confirm", "unconfirm", "trait", "interview"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--note", default="")
     ap.add_argument("--json", action="store_true", dest="as_json")
@@ -2545,6 +2599,8 @@ def main(argv=None) -> int:
         return cmd_unconfirm(ctx, state, a.arg or "")
     if a.command == "trait":
         return cmd_trait(ctx, state, a.arg or "")
+    if a.command == "interview":
+        return cmd_interview(ctx, state, a.arg or "")
 
     if a.stage and a.stage not in STAGE_TITLE:
         print(f"нет такого этапа: {a.stage}. Известны: " + ", ".join(STAGE_ORDER))
