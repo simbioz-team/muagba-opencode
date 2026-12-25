@@ -70,6 +70,21 @@ def test_configuration_errors_identify_the_inherited_layer():
         }, FILE)
 
 
+def test_pattern_normalization_preserves_properties_and_literal_values():
+    schema = {
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string", "pattern": r"^\w+$"},
+            "payload": {"const": {"pattern": "^literal$"}},
+        },
+        "required": ["pattern", "payload"],
+        "additionalProperties": False,
+    }
+    reader.validate_configuration({"pattern": "valid", "payload": {"pattern": "^literal$"}}, schema, FILE)
+    with pytest.raises(reader.ConfigurationError, match="/pattern"):
+        reader.validate_configuration({"pattern": "é", "payload": {"pattern": "^literal$"}}, schema, FILE)
+
+
 def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
     schema = tmp_path / "schema.json"
     base = tmp_path / "defaults.yaml"
