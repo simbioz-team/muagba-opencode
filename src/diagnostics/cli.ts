@@ -2,13 +2,13 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   diagnose,
-  identify,
+  identityReport,
   subsystems,
   type DiagnosticOptions,
   type Subsystem,
 } from "./index.ts";
 
-const usage = `Usage: node src/diagnostics/cli.ts --project DIR [--profile DIR] [--identify | --subsystem ${subsystems.join("|")} [--evidence FILE] [--run-checks-in-copy]]`;
+const usage = `Usage: node src/diagnostics/cli.ts --project DIR [--profile DIR] [--identify | --subsystem ${subsystems.join("|")} [--evidence FILE] [--run-checks-in-copy --check-base SHA]]`;
 
 async function main() {
   const { values } = parseArgs({
@@ -19,6 +19,7 @@ async function main() {
       identify: { type: "boolean" },
       profile: { type: "string" },
       "run-checks-in-copy": { type: "boolean" },
+      "check-base": { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -33,24 +34,26 @@ async function main() {
   )
     throw new Error(usage);
   if (values.identify) {
-    if (values.subsystem || values.evidence || values["run-checks-in-copy"])
+    if (
+      values.subsystem ||
+      values.evidence ||
+      values["run-checks-in-copy"] ||
+      values["check-base"]
+    )
       throw new Error(usage);
-    console.log(
-      JSON.stringify(
-        identify(values.project, { profile: values.profile }),
-        null,
-        2,
-      ),
-    );
+    const report = identityReport(values.project, { profile: values.profile });
+    console.log(JSON.stringify(report, null, 2));
+    if ("status" in report) process.exitCode = 3;
     return;
   }
   if (
-    values["run-checks-in-copy"] &&
-    subsystem !== undefined &&
-    subsystem !== "checks"
+    (values["check-base"] && !values["run-checks-in-copy"]) ||
+    (values["run-checks-in-copy"] &&
+      subsystem !== undefined &&
+      subsystem !== "checks")
   )
     throw new Error(
-      "--run-checks-in-copy applies only to checks or whole-project diagnosis",
+      "--check-base requires --run-checks-in-copy; active checks apply only to checks or whole-project diagnosis",
     );
   const evidence: DiagnosticOptions["evidence"] = values.evidence
     ? JSON.parse(readFileSync(values.evidence, "utf8"))
@@ -77,6 +80,7 @@ async function main() {
     evidence,
     profile: values.profile,
     runChecksInCopy: values["run-checks-in-copy"],
+    checkBase: values["check-base"],
   });
   console.log(JSON.stringify(report, null, 2));
   process.exitCode = {

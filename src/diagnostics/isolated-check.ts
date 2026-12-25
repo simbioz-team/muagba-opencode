@@ -2,18 +2,23 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  closeSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readlinkSync,
+  readSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { agentDir } from "../config.ts";
-import { diagnosticGit, inspectGit } from "./git.ts";
+import type { inspectGit } from "./git.ts";
 
 export function registeredGateResult(git: ReturnType<typeof inspectGit>) {
   if (git.dirty) return;
@@ -29,12 +34,65 @@ export function registeredGateResult(git: ReturnType<typeof inspectGit>) {
 }
 
 const execute = promisify(execFile);
-const noChanges =
-  /^\s*(?:check\.sh:\s*)?(?:изменений нет|нет изменений|no changes(?: to check)?)\s*[.!]?\s*$/im;
+const noChecks =
+  /^\s*(?:check\.sh:\s*)?(?:изменений нет|нет изменений|no changes(?: to check)?|no (?:applicable checks|checks applicable))\s*[.!]?\s*$/im;
+
+function sawExecutedChecks(output: string) {
+  // Recognize positive results, not just a command announcement or a list of skipped hooks.
+  return (
+    !noChecks.test(output) &&
+    (/^.+\.{3,}Passed\s*$/m.test(output) ||
+      (/^Ran [1-9]\d* tests?\b/m.test(output) &&
+        /^OK(?:\s*\(.*\))?\s*$/m.test(output)))
+  );
+}
+
+function trackedState(root: string, index: string, files: string[]) {
+  if (!lstatSync(index).isFile() || realpathSync(index) !== index)
+    throw new Error("Unbound clone index.");
+  const hash = createHash("sha256").update(readFileSync(index));
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  for (const name of files) {
+    const file = join(root, name);
+    if (
+      relative(root, file) !== name ||
+      realpathSync(dirname(file)) !== dirname(file)
+    )
+      throw new Error("Unbound tracked path.");
+    const stat = lstatSync(file);
+    hash.update(JSON.stringify([name, stat.mode, stat.size]) + "\0");
+    if (stat.isSymbolicLink())
+      hash.update(readlinkSync(file, { encoding: "buffer" }));
+    else if (stat.isFile()) {
+      const fd = openSync(file, "r");
+      try {
+        let count;
+        while ((count = readSync(fd, buffer, 0, buffer.length, null)) > 0)
+          hash.update(buffer.subarray(0, count));
+      } finally {
+        closeSync(fd);
+      }
+    } else throw new Error("Unsupported tracked file type.");
+  }
+  return hash.digest("hex");
+}
 
 /** Never run the check command in the caller's checkout or reuse its Git metadata. */
-export async function runIsolatedCheck(root: string, revision: string) {
-  const storage = mkdtempSync(join(tmpdir(), "muagba-check-"));
+export async function runIsolatedCheck(
+  root: string,
+  revision: string,
+  base: string,
+) {
+  const result = {
+    code: null as number | null,
+    changedFiles: 0,
+    durationMs: 0,
+    statePreserved: undefined as boolean | undefined,
+    unavailable: undefined as string | undefined,
+  };
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))
+    return { ...result, unavailable: "Укажите полный SHA базового коммита." };
+  const storage = realpathSync(mkdtempSync(join(tmpdir(), "muagba-check-")));
   const copy = join(storage, "project");
   const home = join(storage, "home");
   const env = {
@@ -52,6 +110,7 @@ export async function runIsolatedCheck(root: string, revision: string) {
       cwd: storage,
       env,
       timeout: 60_000,
+      maxBuffer: 8 * 1024 * 1024,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -71,33 +130,59 @@ export async function runIsolatedCheck(root: string, revision: string) {
     );
     git("-C", copy, "remote", "remove", "origin");
     git("-C", copy, "checkout", "--detach", revision);
-    const changed = diagnosticGit(
-      copy,
-      "diff-tree",
-      "--root",
-      "--no-commit-id",
-      "-r",
+    const inCopy = (...args: string[]) => git("-C", copy, ...args);
+    try {
+      inCopy("merge-base", "--is-ancestor", base, revision);
+    } catch {
+      return {
+        ...result,
+        unavailable:
+          "Базовый SHA не подтверждён как предок проверяемой ревизии.",
+      };
+    }
+    const changed = inCopy(
+      "diff",
+      "--no-ext-diff",
+      "--no-renames",
       "--name-only",
       "-z",
+      base,
       revision,
+      "--",
     )
       .split("\0")
       .filter(Boolean);
-    const skipped = {
-      ok: true,
-      skipped: true,
-      timedOut: false,
-      code: 0,
-      durationMs: 0,
-      changedFiles: changed.length,
-    };
+    result.changedFiles = changed.length;
     if (!changed.length || changed.some((name) => /[\r\n]/.test(name)))
-      return skipped;
+      return {
+        ...result,
+        unavailable:
+          "Область проверки пуста или её невозможно передать штатному лаунчеру.",
+      };
     const file = join(agentDir(copy), "check.sh");
-    if (!existsSync(file) || realpathSync(file) !== file) return skipped;
+    if (!existsSync(file) || realpathSync(file) !== file)
+      return {
+        ...result,
+        unavailable: "Штатный лаунчер не найден в проверяемой ревизии.",
+      };
+    const index = join(copy, ".git/index");
+    const files = inCopy("ls-files", "--cached", "-z")
+      .split("\0")
+      .filter(Boolean);
+    let before;
+    try {
+      before = trackedState(copy, index, files);
+    } catch {
+      return {
+        ...result,
+        unavailable:
+          "Не удалось подтвердить исходное состояние отслеживаемых файлов и индекса клона.",
+      };
+    }
     const paths = join(storage, "changed");
     writeFileSync(paths, changed.join("\n") + "\n", { mode: 0o600 });
     const started = Date.now();
+    let observed = false;
     try {
       const { stdout, stderr } = await execute("bash", [file], {
         cwd: copy,
@@ -106,29 +191,42 @@ export async function runIsolatedCheck(root: string, revision: string) {
           MUAGBA_GATE_EVENT: "SubagentStop",
           MUAGBA_GATE_TIMEOUT: "120",
           MUAGBA_GATE_CHANGED: paths,
+          MUAGBA_GATE_BASE: base,
         },
         timeout: 120_000,
         killSignal: "SIGKILL",
         maxBuffer: 2 * 1024 * 1024,
       });
-      return {
-        ...skipped,
-        durationMs: Date.now() - started,
-        skipped:
-          noChanges.test(`${stdout}\n${stderr}`) ||
-          inspectGit(copy).revision !== revision,
-      };
+      result.code = 0;
+      observed = sawExecutedChecks(`${stdout}\n${stderr}`);
     } catch (error) {
       const execution = error as { code?: number; killed?: boolean };
-      return {
-        ...skipped,
-        ok: false,
-        skipped: false,
-        timedOut: execution.killed === true,
-        code: typeof execution.code === "number" ? execution.code : 127,
-        durationMs: Date.now() - started,
-      };
+      result.code = typeof execution.code === "number" ? execution.code : null;
+      if (execution.killed) result.unavailable = "Истекло время выполнения.";
+      else if (result.code === null || [126, 127].includes(result.code))
+        result.unavailable = "Команду не удалось выполнить.";
     }
+    result.durationMs = Date.now() - started;
+    try {
+      result.statePreserved =
+        trackedState(copy, index, files) === before &&
+        inCopy("rev-parse", "HEAD").trim() === revision;
+    } catch {
+      result.statePreserved = false;
+    }
+    if (result.code === 0 && !result.statePreserved)
+      result.unavailable =
+        "После запуска не сохранено исходное состояние отслеживаемых файлов или индекса клона.";
+    else if (result.code === 0 && !observed)
+      result.unavailable =
+        "Быстрый профиль пропущен или нет подтверждения выполнения применимых проверок.";
+    return result;
+  } catch {
+    return {
+      ...result,
+      unavailable:
+        "Не удалось создать или проверить независимую копию заданной ревизии.",
+    };
   } finally {
     rmSync(storage, { recursive: true, force: true });
   }

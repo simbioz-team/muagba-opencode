@@ -33,7 +33,7 @@ import {
 } from "./configuration.ts";
 
 export { inspectGit } from "./git.ts";
-export { identify, runningPackageRoot } from "./identity.ts";
+export { identify, identityReport, runningPackageRoot } from "./identity.ts";
 export { readGeneralConfiguration } from "./configuration.ts";
 export const subsystems = [
   "configuration",
@@ -74,6 +74,7 @@ export type DiagnosticOptions = {
   subsystem?: Subsystem;
   evidence?: Evidence;
   runChecksInCopy?: boolean;
+  checkBase?: string;
   profile?: string;
 };
 type Context = DiagnosticOptions & {
@@ -476,10 +477,14 @@ function orchestration({ root, evidence }: Context): Probe[] {
   }
 }
 
-async function checks({ root, runChecksInCopy }: Context): Promise<Probe[]> {
+async function checks({
+  root,
+  runChecksInCopy,
+  checkBase,
+}: Context): Promise<Probe[]> {
   const file = join(agentDir(root), "check.sh");
   const repair =
-    "Запустите штатную быструю проверку в доверенной отдельной копии.";
+    "Укажите полный SHA проверенной базы (--check-base) и запустите штатную быструю проверку в доверенной копии.";
   try {
     const script = lstatSync(file, { throwIfNoEntry: false });
     if (!script) {
@@ -578,31 +583,39 @@ async function checks({ root, runChecksInCopy }: Context): Promise<Probe[]> {
       );
       return report;
     }
+    if (!checkBase) {
+      report.push(
+        probe(
+          "execution",
+          "unavailable",
+          "Не задана явная база области проверки.",
+          repair,
+          file,
+        ),
+      );
+      return report;
+    }
     const startedAt = new Date().toISOString();
-    const result = await runIsolatedCheck(root, git.revision);
-    const status =
-      result.timedOut || [126, 127].includes(result.code)
-        ? "unavailable"
-        : !result.ok
-          ? "defect"
-          : !result.skipped
-            ? "ok"
-            : "unavailable";
-    const reason = result.timedOut
-      ? "Истекло время выполнения."
-      : result.ok && result.skipped
-        ? "Быстрый профиль пропущен: нет подходящих изменений."
-        : `Команда завершилась с кодом ${result.code}.`;
+    const result = await runIsolatedCheck(root, git.revision, checkBase);
+    const status = result.unavailable
+      ? "unavailable"
+      : result.code === 0
+        ? "ok"
+        : "defect";
+    const reason =
+      result.unavailable ?? `Команда завершилась с кодом ${result.code}.`;
     report.push(
       probe("execution", status, reason, status === "ok" ? "" : repair, file, {
         recordedIn: "diagnostic-report",
         revision: git.revision,
+        base: checkBase,
         dirty: git.dirty,
         event: "SubagentStop",
         startedAt,
         durationMs: result.durationMs,
         code: result.code,
         changedFiles: result.changedFiles,
+        statePreserved: result.statePreserved,
       }),
     );
     return report;

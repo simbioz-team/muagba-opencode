@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { resolveConfiguration } from "../../src/configuration/index.ts";
 import { setupProjectConfiguration } from "../../src/configuration/setup.ts";
 import {
@@ -35,6 +35,17 @@ const temporary = (t) => {
   t.after(() => rmSync(root, { force: true, recursive: true }));
   return root;
 };
+const testHome = mkdtempSync(join(tmpdir(), "muagba-diagnostics-home-"));
+process.env.HOME = testHome;
+process.env.XDG_CONFIG_HOME = join(testHome, ".config");
+for (const name of Object.keys(process.env))
+  if (
+    /^OPENCODE_(CONFIG|DISABLE_PROJECT|DISABLE_MANAGED|MANAGED_CONFIG|TEST_HOME)/.test(
+      name,
+    )
+  )
+    delete process.env[name];
+after(() => rmSync(testHome, { force: true, recursive: true }));
 const repo = (root) => {
   mkdirSync(root, { recursive: true });
   git(root, "init", "-qb", "main");
@@ -101,10 +112,12 @@ test("standalone diagnosis distinguishes empty, installed, and broken configurat
 test("selected gate is read-only by default and records an opt-in run in the report", async (t) => {
   const root = temporary(t);
   repo(root);
+  write(root, "README.md", "baseline test fixture");
+  const base = commit(root, "baseline");
   write(
     root,
     ".opencode/check.sh",
-    'test "$MUAGBA_GATE_EVENT" = SubagentStop\n',
+    'test "$MUAGBA_GATE_EVENT" = SubagentStop || exit 4\nprintf "fixture..............Passed\\n"\n',
   );
   write(root, ".opencode/routing.json", "bad");
   commit(root, "control copy");
@@ -114,10 +127,8 @@ test("selected gate is read-only by default and records an opt-in run in the rep
   const passive = JSON.parse(inspect.stdout);
   assert.equal(result(passive, "checks", "execution").status, "unavailable");
   assert.ok(passive.results.every((entry) => entry.subsystem === "checks"));
-  const active = cli("../../src/diagnostics/cli.ts", [
-    ...args,
-    "--run-checks-in-copy",
-  ]);
+  const activeArgs = [...args, "--run-checks-in-copy", "--check-base", base];
+  const active = cli("../../src/diagnostics/cli.ts", activeArgs);
   assert.equal(active.status, 0, active.stderr);
   const execution = result(JSON.parse(active.stdout), "checks", "execution");
   assert.equal(execution.status, "ok");
@@ -126,17 +137,9 @@ test("selected gate is read-only by default and records an opt-in run in the rep
   assert.equal(git(root, "status", "--porcelain"), "");
 
   write(root, ".opencode/check.sh", "exit 4\n");
-  assert.equal(
-    cli("../../src/diagnostics/cli.ts", [...args, "--run-checks-in-copy"])
-      .status,
-    3,
-  );
+  assert.equal(cli("../../src/diagnostics/cli.ts", activeArgs).status, 3);
   commit(root, "broken launcher");
-  assert.equal(
-    cli("../../src/diagnostics/cli.ts", [...args, "--run-checks-in-copy"])
-      .status,
-    1,
-  );
+  assert.equal(cli("../../src/diagnostics/cli.ts", activeArgs).status, 1);
 });
 
 test("configured access refusal, integration failure and absent runtime evidence are distinct", async (t) => {
@@ -317,12 +320,19 @@ test("legacy gate shadowing is detected and linked worktrees are never used as e
   const main = join(root, "main");
   const linked = join(root, "linked");
   repo(main);
-  write(main, ".claude/check.sh", "printf ran > marker\n");
+  write(main, "README.md", "baseline test fixture");
+  const checkBase = commit(main, "baseline");
+  write(
+    main,
+    ".claude/check.sh",
+    'printf ran > marker\nprintf "fixture..............Passed\\n"\n',
+  );
   commit(main, "control copy");
   git(main, "worktree", "add", "-qb", "feature/test", linked);
   const copy = await diagnose(linked, {
     subsystem: "checks",
     runChecksInCopy: true,
+    checkBase,
   });
   assert.equal(result(copy, "checks", "execution").status, "ok");
   assert.equal(existsSync(join(linked, "marker")), false);

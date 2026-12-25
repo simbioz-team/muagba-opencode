@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { inspectGit } from "./git.ts";
 
@@ -28,15 +29,16 @@ function jsonc(text: string) {
     (token) => (token.startsWith('"') ? token : " "),
   );
   try {
-    return object(
-      JSON.parse(
-        clean
-          .replace(/"(?:\\[\s\S]|[^"\\])*"|,(?=\s*[}\]])/g, (token) =>
-            token === "," ? "" : token,
-          )
-          .replace(/^\uFEFF/, ""),
-      ),
+    const parsed: unknown = JSON.parse(
+      clean
+        .replace(/"(?:\\[\s\S]|[^"\\])*"|,(?=\s*[}\]])/g, (token) =>
+          token === "," ? "" : token,
+        )
+        .replace(/^\uFEFF/, ""),
     );
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error("Expected an object.");
+    return object(parsed);
   } catch {
     throw new Error("Cannot identify a malformed configuration source.");
   }
@@ -137,84 +139,167 @@ function configInputs(root: string, profile?: string) {
     directories.unshift(dir);
     if (dir === dirname(dir)) break;
   }
-  return [
-    ...(profile ? nativeNames.map((name) => join(profile, name)) : []),
-    ...directories.flatMap((dir) => nativeNames.map((name) => join(dir, name))),
-    ...directories.flatMap((dir) =>
-      nativeNames.map((name) => join(dir, ".opencode", name)),
-    ),
-    join(root, ".mcp.json"),
-    ...nativeNames.map((name) => join("/etc/opencode", name)),
-  ];
+  const home = absolute(process.env.HOME || homedir());
+  const configHome = absolute(
+    process.env.XDG_CONFIG_HOME || join(home, ".config"),
+  );
+  // OpenCode's `debug paths config` selects CONFIG_DIR instead of the XDG directory.
+  const user = process.env.OPENCODE_CONFIG_DIR
+    ? configurationDirectory(process.env.OPENCODE_CONFIG_DIR)
+    : join(configHome, "opencode");
+  if (profile && configurationDirectory(user) !== profile)
+    throw new Error(
+      "Requested profile does not match the effective OpenCode config directory.",
+    );
+  const workspace = directories.map((dir) => join(dir, ".opencode"));
+  const explicit = process.env.OPENCODE_CONFIG
+    ? absolute(process.env.OPENCODE_CONFIG)
+    : undefined;
+  if (explicit && !lstatSync(explicit).isFile())
+    throw new Error("Custom config must be an ordinary file.");
+  if (
+    [
+      "OPENCODE_DISABLE_PROJECT_CONFIG",
+      "OPENCODE_DISABLE_MANAGED_CONFIG",
+      "OPENCODE_MANAGED_CONFIG_DIR",
+      "OPENCODE_TEST_HOME",
+    ].some((key) => process.env[key])
+  )
+    throw new Error(
+      "Unable to identify sources changed by an unsupported OpenCode override.",
+    );
+  const platform = process.platform;
+  if (platform !== "linux" && platform !== "darwin")
+    throw new Error("Unknown managed config location.");
+  const managed =
+    platform === "linux"
+      ? "/etc/opencode"
+      : "/Library/Application Support/opencode";
+  if (
+    platform === "darwin" &&
+    [
+      "/Library/Managed Preferences",
+      join("/Library/Managed Preferences", userInfo().username),
+    ].some((dir) =>
+      lstatSync(join(dir, "ai.opencode.managed.plist"), {
+        throwIfNoEntry: false,
+      }),
+    )
+  )
+    throw new Error("Unable to identify OpenCode MDM settings.");
+  return {
+    directories: [user, ...workspace, managed],
+    files: [
+      ...new Set([
+        ...nativeNames.map((name) => join(user, name)),
+        ...(explicit ? [explicit] : []),
+        ...[...directories, ...workspace, managed].flatMap((dir) =>
+          nativeNames.map((name) => join(dir, name)),
+        ),
+        join(root, ".mcp.json"),
+      ]),
+    ],
+  };
 }
+
+function absolute(path: string) {
+  if (!isAbsolute(path))
+    throw new Error("Configuration source is not an absolute path.");
+  return resolve(path);
+}
+
+function configurationDirectory(path: string) {
+  const dir = realpathSync(absolute(path));
+  if (!lstatSync(dir).isDirectory())
+    throw new Error("Configuration source is not a directory.");
+  return dir;
+}
+
+const nativeDirectories = [
+  "agent",
+  "agents",
+  "command",
+  "commands",
+  "plugin",
+  "plugins",
+  "skill",
+  "skills",
+  "policies",
+];
 
 export function identify(project: string, options: Options = {}) {
   const root = realpathSync(project);
-  const profile = options.profile ? realpathSync(options.profile) : undefined;
+  const profile = options.profile
+    ? configurationDirectory(options.profile)
+    : undefined;
   const pkg = identifyPackage(options.packageRoot ?? runningPackageRoot);
   const git = inspectGit(root);
   if (git.top !== root)
     throw new Error("Identity requires the Git project root.");
-  // Explicit alternate/global/inline OpenCode sources are not inferred. Runtime collection
-  // must use the selected isolated profile and the ordinary native files.
-  if (
-    process.env.OPENCODE_CONFIG ||
-    process.env.OPENCODE_CONFIG_CONTENT ||
-    process.env.OPENCODE_CONFIG_DIR
-  )
-    throw new Error(
-      "Identity does not support implicit OpenCode configuration overrides.",
-    );
   const hash = digest();
   const pluginSources = new Set<string>();
   const mcp = new Set<string>();
   const inputs = configInputs(root, profile);
-  for (const path of inputs) {
-    hash.add(path, "");
-    tree(path, (file, bytes) => {
-      hash.add(file, bytes);
-      const text = bytes.toString();
-      const config = jsonc(text);
-      // Secret substitutions are not copied into evidence. Bind env values to the digest,
-      // and reject arbitrary referenced files rather than reading unrelated user data.
-      if (/\{file:[^}]+\}/.test(text))
-        throw new Error("Unbound external OpenCode file substitution.");
-      for (const [, name] of text.matchAll(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g))
-        hash.add(`env:${name}`, process.env[name] ?? "");
-      for (const plugin of Array.isArray(config.plugins)
-        ? config.plugins
-        : []) {
-        const declaration =
-          typeof plugin === "string" ? plugin : object(plugin).package;
-        const source = localSource(declaration, file);
-        if (source === pkg.root) pluginSources.add(source);
-        else if (source) {
-          tree(join(source, "package.json"), (_, bytes) => {
-            if (jsonc(bytes.toString()).name === "muagba-opencode")
-              pluginSources.add(source);
-          });
-        } else if (
-          typeof declaration === "string" &&
-          /muagba-opencode|\{env:/.test(declaration)
-        ) {
-          // A second unresolved MUAGBA source prevents claiming the local package is active.
-          pluginSources.add("unresolved");
-        }
+  function collect(file: string, bytes: Buffer, inline = false) {
+    hash.add(file, bytes);
+    const text = bytes.toString();
+    const config = jsonc(text);
+    if (/\{file:[^}]+\}/.test(text))
+      throw new Error("Unbound external OpenCode file substitution.");
+    for (const [, name] of text.matchAll(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g))
+      hash.add(`env:${name}`, process.env[name] ?? "");
+    for (const plugin of Array.isArray(config.plugins) ? config.plugins : []) {
+      const declaration =
+        typeof plugin === "string" ? plugin : object(plugin).package;
+      if (
+        inline &&
+        typeof declaration === "string" &&
+        /^(?:\.{1,2}\/|file:[^/])/.test(declaration)
+      )
+        throw new Error("Unbound relative plugin in inline config.");
+      const source = localSource(declaration, file);
+      if (source === pkg.root) pluginSources.add(source);
+      else if (source) {
+        tree(join(source, "package.json"), (_, bytes) => {
+          if (jsonc(bytes.toString()).name === "muagba-opencode")
+            pluginSources.add(source);
+        });
+      } else if (
+        typeof declaration === "string" &&
+        /muagba-opencode|\{env:/.test(declaration)
+      ) {
+        pluginSources.add("unresolved");
       }
-      const nativeMcp = object(config.mcp);
-      const declarations =
-        config.mcpServers ??
-        (Object.hasOwn(nativeMcp, "servers") ? nativeMcp.servers : nativeMcp);
-      for (const name of Object.keys(object(declarations))) mcp.add(name);
-    });
+    }
+    const nativeMcp = object(config.mcp);
+    const declarations =
+      config.mcpServers ??
+      (Object.hasOwn(nativeMcp, "servers") ? nativeMcp.servers : nativeMcp);
+    for (const name of Object.keys(object(declarations))) mcp.add(name);
   }
+  for (const path of inputs.files) {
+    hash.add(path, "");
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && !stat.isFile())
+      throw new Error("Native config is not an ordinary file.");
+    tree(path, collect);
+  }
+  if (process.env.OPENCODE_CONFIG_CONTENT)
+    collect(
+      join(root, "<OPENCODE_CONFIG_CONTENT>"),
+      Buffer.from(process.env.OPENCODE_CONFIG_CONTENT),
+      true,
+    );
   const policyRoot = dirname(git.common);
-  for (const dir of new Set([
+  const settings = new Set([
     ...[".opencode", ".claude", ".muagba"].map((name) => join(root, name)),
     join(policyRoot, ".opencode"),
-    ...(profile ? [profile] : []),
-  ]))
-    tree(dir, (file, bytes) => hash.add(file, bytes));
+  ]);
+  for (const dir of inputs.directories) {
+    if (settings.has(dir)) continue;
+    for (const name of nativeDirectories) settings.add(join(dir, name));
+  }
+  for (const dir of settings) tree(dir, (file, bytes) => hash.add(file, bytes));
   for (const name of ["muagba-guards-off", "config"])
     tree(join(git.common, name), (file, bytes) => hash.add(file, bytes));
   for (const key of [
@@ -237,6 +322,20 @@ export function identify(project: string, options: Options = {}) {
 }
 
 export type Identity = ReturnType<typeof identify>;
+
+export function identityReport(project: string, options: Options = {}) {
+  try {
+    return identify(project, options);
+  } catch {
+    return {
+      status: "unavailable" as const,
+      reason:
+        "Не удалось связать ревизию, пакет и источники конфигурации с выбранным окружением OpenCode.",
+      remedy:
+        "Проверьте HOME, XDG_CONFIG_HOME и явные оверлеи; повторите в той же изолированной Location.",
+    };
+  }
+}
 
 export function identityMatches(
   expected: Identity | undefined,

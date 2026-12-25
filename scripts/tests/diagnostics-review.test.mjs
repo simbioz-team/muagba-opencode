@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -11,7 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { after, test } from "node:test";
 import {
   diagnose,
   identify,
@@ -55,6 +56,155 @@ const temporary = (t) => {
   t.after(() => rmSync(path, { force: true, recursive: true }));
   return path;
 };
+const testHome = mkdtempSync(join(tmpdir(), "muagba-review-home-"));
+process.env.HOME = testHome;
+process.env.XDG_CONFIG_HOME = join(testHome, ".config");
+for (const name of Object.keys(process.env))
+  if (
+    /^OPENCODE_(CONFIG|DISABLE_PROJECT|DISABLE_MANAGED|MANAGED_CONFIG|TEST_HOME)/.test(
+      name,
+    )
+  )
+    delete process.env[name];
+after(() => rmSync(testHome, { force: true, recursive: true }));
+
+test("identify binds default HOME, XDG and supported overlays without publishing the values", (t) => {
+  const tmp = temporary(t);
+  const root = join(tmp, "project");
+  init(root);
+  const home = join(tmp, "home");
+  const xdg = join(tmp, "xdg");
+  const cli = fileURLToPath(
+    new URL("../../src/diagnostics/cli.ts", import.meta.url),
+  );
+  const capture = (extra = {}) =>
+    spawnSync(process.execPath, [cli, "--project", root, "--identify"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: home, ...extra },
+    });
+  const homeConfig = write(
+    home,
+    ".config/opencode/opencode.jsonc",
+    '{"mcp":{"servers":{"fromHome":{}}},"secret":"fixture-not-for-output"}',
+  );
+  const result = capture();
+  assert.equal(result.status, 0, result.stderr);
+  const first = JSON.parse(result.stdout);
+  assert.deepEqual(first.mcp, ["fromHome"]);
+  assert.ok(!result.stdout.includes("fixture-not-for-output"));
+  writeFileSync(
+    homeConfig,
+    '{"mcp":{"servers":{"fromHome":{}}},"secret":"changed-fixture"}',
+  );
+  assert.notEqual(
+    JSON.parse(capture().stdout).settingsDigest,
+    first.settingsDigest,
+  );
+
+  json(xdg, "opencode/opencode.json", { mcp: { servers: { fromXdg: {} } } });
+  const direct = json(tmp, "explicit.json", {
+    mcp: { servers: { fromFile: {} } },
+  });
+  const overlay = capture({
+    XDG_CONFIG_HOME: xdg,
+    OPENCODE_CONFIG: direct,
+    OPENCODE_CONFIG_CONTENT:
+      '{"mcp":{"servers":{"fromInline":{}}},"secret":"inline-never-print"}',
+  });
+  assert.equal(overlay.status, 0, overlay.stderr);
+  assert.deepEqual(JSON.parse(overlay.stdout).mcp, [
+    "fromFile",
+    "fromInline",
+    "fromXdg",
+  ]);
+  assert.ok(!overlay.stdout.includes("inline-never-print"));
+  const configDir = join(tmp, "replacement");
+  json(configDir, "opencode.jsonc", {
+    mcp: { servers: { replacementOnly: {} } },
+  });
+  const replacement = capture({
+    XDG_CONFIG_HOME: xdg,
+    OPENCODE_CONFIG_DIR: configDir,
+  });
+  assert.equal(replacement.status, 0, replacement.stderr);
+  assert.deepEqual(JSON.parse(replacement.stdout).mcp, ["replacementOnly"]);
+  const uncertain = capture({ OPENCODE_CONFIG: "relative-unbound.json" });
+  assert.equal(uncertain.status, 3);
+  assert.equal(JSON.parse(uncertain.stdout).status, "unavailable");
+});
+
+test("explicit check base includes earlier failed changes and refuses missing or unverifiable scope", async (t) => {
+  const root = temporary(t);
+  init(root);
+  write(root, "source.txt", "good\n");
+  write(
+    root,
+    ".opencode/check.sh",
+    [
+      'if ! grep -Fxq source.txt "$MUAGBA_GATE_CHANGED"; then printf "==> lint\\nfixture........(no files to check)Skipped\\n"; exit 0; fi',
+      "grep -Fxq good source.txt || exit 4",
+      "printf 'verify source....................................Passed\\n'",
+    ].join("\n") + "\n",
+  );
+  commit(root);
+  const base = git(root, "rev-parse", "HEAD");
+  write(root, "source.txt", "broken\n");
+  commit(root);
+  const early = git(root, "rev-parse", "HEAD");
+  write(root, "README.md", "unrelated");
+  commit(root);
+  const run = async (checkBase) =>
+    (
+      await diagnose(root, {
+        subsystem: "checks",
+        runChecksInCopy: true,
+        checkBase,
+      })
+    ).results.find((entry) => entry.check === "execution");
+  assert.equal((await run()).status, "unavailable");
+  assert.equal((await run("HEAD^")).status, "unavailable");
+  assert.equal((await run(early)).status, "unavailable");
+  const failed = await run(base);
+  assert.equal(failed.status, "defect");
+  assert.equal(failed.details.changedFiles, 2);
+  assert.equal(failed.details.base, base);
+});
+
+test("a successful exit cannot hide tracked-byte or index mutations in the copy", async (t) => {
+  const root = temporary(t);
+  init(root);
+  const base = git(root, "rev-parse", "HEAD");
+  write(root, "source.txt", "okay");
+  write(
+    root,
+    ".opencode/check.sh",
+    "printf 'verify....................................Passed\\n'\nprintf 'oops' > source.txt\n",
+  );
+  commit(root);
+  const run = async () =>
+    (
+      await diagnose(root, {
+        subsystem: "checks",
+        runChecksInCopy: true,
+        checkBase: base,
+      })
+    ).results.find((entry) => entry.check === "execution");
+  const files = await run();
+  assert.equal(files.status, "unavailable");
+  assert.equal(files.details.statePreserved, false);
+  assert.equal(readFileSync(join(root, "source.txt"), "utf8"), "okay");
+
+  write(
+    root,
+    ".opencode/check.sh",
+    "git update-index --assume-unchanged source.txt\nprintf 'verify....................................Passed\\n'\n",
+  );
+  commit(root);
+  const index = await run();
+  assert.equal(index.status, "unavailable");
+  assert.equal(index.details.statePreserved, false);
+  assert.match(git(root, "ls-files", "-v", "source.txt"), /^H /);
+});
 
 test("runtime evidence cannot cross checkouts, package bytes or changed local settings", async (t) => {
   const temp = temporary(t);
@@ -193,6 +343,7 @@ test("preflight requires package and checkout identity, committed snapshots and 
 test("passive checks do not refresh the original index; active checks run elsewhere and distinguish skips", async (t) => {
   const root = temporary(t);
   init(root);
+  const checkBase = git(root, "rev-parse", "HEAD");
   const marker = join(root, "profile-ran");
   write(
     root,
@@ -210,6 +361,7 @@ test("passive checks do not refresh the original index; active checks run elsewh
   const active = await diagnose(root, {
     subsystem: "checks",
     runChecksInCopy: true,
+    checkBase,
   });
   assert.equal(
     active.results.find((entry) => entry.check === "execution").status,
