@@ -44,12 +44,11 @@ jobs:
             event=merge_to_develop
             args=(--base "$BASE_SHA")
           fi
-          plan=$(./.opencode/check.sh --event "$event" "${args[@]}" --list)
+          plan=$(./.opencode/check.sh --event "$event" "${args[@]}" --plan-json)
           printf '%s\n' "$plan"
           printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
-          if grep -Eq '^(typescript|lint|node-tests)$' <<< "$plan"; then
-            echo 'npm=true' >> "$GITHUB_OUTPUT"
-          fi
+          npm=$(python3 -c 'import json, sys; print(json.dumps(any("node" in item["requires"] for item in json.load(sys.stdin))))' <<< "$plan")
+          printf 'npm=%s\n' "$npm" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         if: steps.plan.outputs.npm == 'true'
