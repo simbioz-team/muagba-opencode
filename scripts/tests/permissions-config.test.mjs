@@ -98,7 +98,9 @@ test("collects permissions only from the installed plugin and scopes MCP declara
     [{action:"pending_*",resource:"*",effect:"ask"}],
   ])
   assert.throws(() => collectPermissionSources(root,[{...plugin,source:{...plugin.source,version:"5678"}}],[],
-    definitions,cache), /пакет/)
+     definitions,cache), /пакет/)
+  assert.throws(() => collectPermissionSources(root,[plugin],[],definitions,join(root,"missing-cache")), /пакет/)
+  assert.deepEqual(collectPermissionSources(root,[{...plugin,id:undefined}],[],definitions,cache), [])
   writeFileSync(manifest,JSON.stringify({permissions:[rule("python3 *")]}))
   assert.throws(() => collectPermissionSources(root,[plugin],servers,definitions,cache), /вне своего/)
 })

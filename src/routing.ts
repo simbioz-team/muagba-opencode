@@ -67,9 +67,9 @@ function limits(value: unknown): Limits | undefined {
   for (const name of limitNames) {
     const number = value[name]
     if (number === undefined) continue
-    if (!Number.isSafeInteger(number) || number < 1)
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
       throw new Error(`Invalid routing limit: ${name}`)
-    result[name] = number as number
+    result[name] = number
   }
   return result
 }
@@ -96,7 +96,7 @@ export function normalizeRoutingPolicy(data: unknown): Policy | undefined {
     if (raw.description !== undefined && typeof raw.description !== "string")
       throw new Error("Invalid routing preset description")
     presets[name] = {
-      ...(raw.description !== undefined ? {description: raw.description} : {}),
+      ...(typeof raw.description === "string" ? {description: raw.description} : {}),
       profiles: profiles(raw.profiles),
       ...(raw.limits !== undefined ? {limits: limits(raw.limits)} : {}),
     }
