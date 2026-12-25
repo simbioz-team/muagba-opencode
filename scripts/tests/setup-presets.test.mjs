@@ -14,6 +14,10 @@ import { fileURLToPath } from "node:url";
 import { configurationSetupTool } from "../../src/configuration/setup.ts";
 
 const script = fileURLToPath(new URL("../setup_state.py", import.meta.url));
+const copyTemplate = fileURLToPath(
+  new URL("../copy_template.py", import.meta.url),
+);
+const template = fileURLToPath(new URL("../../template/", import.meta.url));
 const stateFile = ".opencode/setup.json";
 const run = (cwd, ...args) =>
   execFileSync("python3", [script, ...args], { cwd, encoding: "utf8" });
@@ -21,12 +25,127 @@ const plan = (cwd, ...args) => JSON.parse(run(cwd, "interview", ...args));
 const stage = (cwd) =>
   JSON.parse(run(cwd, "--json", "--stage", "Э0")).stages[0];
 const probe = (cwd, id) => stage(cwd).probes.find((p) => p.id === id);
+const nextStage = (cwd) => JSON.parse(run(cwd, "--json", "--fast")).next_stage;
 
 function project(t) {
   const cwd = mkdtempSync(join(tmpdir(), "muagba-setup-presets-"));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   return cwd;
 }
+
+function existingProject(t) {
+  const cwd = project(t);
+  const git = (...args) => execFileSync("git", args, { cwd, stdio: "pipe" });
+  git("init", "-q");
+  writeFileSync(join(cwd, "existing.txt"), "Existing project\n");
+  git("add", "existing.txt");
+  git(
+    "-c",
+    "user.name=Setup",
+    "-c",
+    "user.email=setup@example.test",
+    "commit",
+    "-qm",
+    "Initial project",
+  );
+  execFileSync("python3", [copyTemplate, "--from", template], { cwd });
+  run(cwd, "trait", "remote=false");
+  assert.equal(nextStage(cwd), "Э1", JSON.stringify(stage(cwd).probes));
+  return cwd;
+}
+
+test("пауза после согласия возвращает непустой проект на Э0 до штатной установки", async (t) => {
+  const cwd = existingProject(t);
+  run(
+    cwd,
+    "confirm",
+    "setup.presets",
+    "--note",
+    "Владелец принял рекомендации",
+  );
+  assert.equal(nextStage(cwd), "Э0");
+  assert.equal(probe(cwd, "setup.configuration").verdict, "fail");
+  assert.equal(probe(cwd, "setup.presets").verdict, "ok");
+  assert.equal(plan(cwd).accepted, true);
+  await configurationSetupTool(cwd).execute();
+  assert.equal(probe(cwd, "setup.configuration").verdict, "ok");
+  assert.equal(nextStage(cwd), "Э1");
+  const config = join(cwd, ".muagba/config.yaml");
+  const initialConfig = readFileSync(config, "utf8");
+  writeFileSync(config, "unexpected: true\n");
+  assert.equal(plan(cwd).accepted, true);
+  await assert.rejects(configurationSetupTool(cwd).execute(), /\/unexpected/);
+  writeFileSync(config, initialConfig);
+  rmSync(join(cwd, ".muagba/manifest.json"));
+  assert.equal(nextStage(cwd), "Э0");
+});
+
+test("манифест прежней установки ни подтверждает пресет, ни открывает Э0", async (t) => {
+  const cwd = existingProject(t);
+  await configurationSetupTool(cwd).execute();
+  assert.equal(nextStage(cwd), "Э1");
+  assert.equal(probe(cwd, "setup.presets").verdict, "skip");
+  assert.equal(probe(cwd, "setup.configuration").verdict, "skip");
+  assert.equal(plan(cwd).accepted, false);
+});
+
+test("подтверждённое отклонение доступно после паузы раньше целевого этапа", (t) => {
+  const cwd = existingProject(t);
+  const detail = {
+    question: "В10.2",
+    decision: "Владелец разбирает журнал в конце каждой итерации",
+    source: "Ответ владельца: «В конце каждой итерации проверяю журнал»",
+    target: "docs/lessons.md → Разбор",
+  };
+  const second = {
+    question: "В8.3",
+    decision: "Оставить одного исполнителя",
+    source: "Ответ владельца: «Без параллельной разработки»",
+    target: "docs/workflow.md → Где живут задачи",
+  };
+  const statusBefore = nextStage(cwd);
+  run(cwd, "detail-save", JSON.stringify([detail, second]));
+  run(cwd, "trait", "ui=false");
+  assert.deepEqual(plan(cwd).pending_details, [detail, second]);
+  assert.deepEqual(plan(cwd, "git").pending_details, [detail, second]);
+  assert.equal(nextStage(cwd), statusBefore);
+  assert.equal(plan(cwd).accepted, false);
+  const stateBefore = readFileSync(join(cwd, stateFile), "utf8");
+  for (const invalid of [
+    { ...detail, source: "" },
+    { ...detail, question: "В0.1" },
+    [
+      { ...detail, decision: "Неутверждённое изменение" },
+      { ...second, source: "" },
+    ],
+  ]) {
+    assert.equal(
+      spawnSync("python3", [script, "detail-save", JSON.stringify(invalid)], {
+        cwd,
+      }).status,
+      2,
+    );
+    assert.equal(readFileSync(join(cwd, stateFile), "utf8"), stateBefore);
+  }
+  writeFileSync(
+    join(cwd, "docs/lessons.md"),
+    `## Разбор\n\n${detail.decision}\n`,
+  );
+  run(cwd, "detail-clear", detail.question);
+  assert.deepEqual(plan(cwd).pending_details, [second]);
+  assert.equal(nextStage(cwd), statusBefore);
+});
+
+test("В9.11 ссылается на действующий вход OpenCode", () => {
+  const questions = readFileSync(
+    new URL("../../questions/09-cycle.md", import.meta.url),
+    "utf8",
+  );
+  const night = questions.split("### В9.11")[1].split("### В9.12")[0];
+  assert.match(night, /\.opencode\/opencode-night/);
+  assert.match(night, /--approved/);
+  assert.doesNotMatch(night, /claude-night|bypassPermissions/);
+});
 
 test("обычная установка показывает весь пресет, но не выбирает вопросы детализации", async (t) => {
   const cwd = project(t);
@@ -90,7 +209,7 @@ test("повтор установки и детализация сохраняю
   const initial = await setup.execute();
   run(cwd, "trait", "remote=true");
   run(cwd, "confirm", "git.protected", "--note", "Сервер отклонил прямой пуш");
-  assert.equal(probe(cwd, "setup.presets").verdict, "fail");
+  assert.equal(probe(cwd, "setup.presets").verdict, "skip");
   assert.equal(
     spawnSync("python3", [script, "confirm", "setup.presets"], { cwd }).status,
     2,

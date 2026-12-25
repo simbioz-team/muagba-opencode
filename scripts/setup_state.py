@@ -70,10 +70,11 @@ def skip(detail: str) -> V:
 
 class Probe:
     __slots__ = ("id", "stage", "title", "kind", "needs", "cost", "watch", "fills",
-                 "run", "applies", "confirm_at")
+                 "run", "applies", "confirm_at", "after_confirmation")
 
     def __init__(self, id, stage, title, kind=MACHINE, needs=None, cost=CHEAP,
-                 watch=(), fills=None, run=None, applies=None, confirm_at=None):
+                 watch=(), fills=None, run=None, applies=None, confirm_at=None,
+                 after_confirmation=None):
         self.id, self.stage, self.title = id, stage, title
         self.kind, self.needs, self.cost = kind, needs, cost
         self.watch, self.fills, self.run = tuple(watch), fills, run
@@ -86,6 +87,8 @@ class Probe:
         # пометка «машинно» ставится на Э3, а хук под неё пишется на Э7. Без
         # этого поля Э3 не закрывался никогда, а конвейер велел не идти дальше.
         self.confirm_at = confirm_at
+        # Проба относится только к варианту, который человек явно выбрал.
+        self.after_confirmation = after_confirmation
 
 
 STAGES = [
@@ -446,6 +449,13 @@ def pr_git_commit(c: Ctx) -> V:
     if rc == 0 and out.isdigit() and int(out) > 0:
         return ok()
     return bad("нет ни одного коммита", "сделать первый коммит: от него считается любой диф")
+
+
+def pr_setup_configuration(c: Ctx) -> V:
+    if c.p(".muagba/manifest.json").is_file():
+        return ok()
+    return bad("согласие есть, но локальная база ещё не установлена",
+               "вызови muagba_setup_configuration перед продолжением Э0")
 
 
 def pr_git_branch_rules(c: Ctx) -> V:
@@ -1859,7 +1869,9 @@ PROBES = [
     Probe("git.protected", "Э0", "основная ветка защищена", kind=HUMAN, needs="remote",
           fills=("правило защиты ветки на хостинге", None)),
     Probe(PRESET_CONFIRMATION, "Э0", "владелец принял операционные рекомендации",
-          kind=HUMAN, applies=lambda c: c.p(".muagba/manifest.json").is_file()),
+          kind=HUMAN, after_confirmation=PRESET_CONFIRMATION),
+    Probe("setup.configuration", "Э0", "есть манифест согласованной установки",
+          run=pr_setup_configuration, after_confirmation=PRESET_CONFIRMATION),
 
     Probe("entry.files", "Э1", "свод правил существует",
           fills=("решение З1.1 — AGENTS.md либо CLAUDE.md", None), run=pr_entry_files),
@@ -2024,16 +2036,23 @@ BY_ID = {p.id: p for p in PROBES}
 # --------------------------------------------------------------------------
 STATE_REL = ".opencode/setup.json"
 STATE_VERSION = 1
+DETAIL_FIELDS = {"question", "decision", "source", "target"}
 
 
 class StateError(Exception):
     pass
 
 
+def valid_detail(entry) -> bool:
+    return (isinstance(entry, dict) and set(entry) == DETAIL_FIELDS
+            and all(isinstance(value, str) and value.strip() for value in entry.values()))
+
+
 class State:
-    def __init__(self, traits=None, confirmed=None):
+    def __init__(self, traits=None, confirmed=None, pending_details=None):
         self.traits = dict(traits or {})
         self.confirmed = dict(confirmed or {})
+        self.pending_details = dict(pending_details or {})
 
     @classmethod
     def load(cls, ctx: Ctx) -> "State":
@@ -2046,7 +2065,11 @@ class State:
             raise StateError(f"{STATE_REL} не разбирается: {e}. Файл не тронут.") from e
         if not isinstance(data, dict):
             raise StateError(f"{STATE_REL}: ожидался объект. Файл не тронут.")
-        return cls(data.get("traits"), data.get("confirmed"))
+        pending = data.get("pending_details", {})
+        if not isinstance(pending, dict) or any(
+                not valid_detail(entry) or entry["question"] != qid for qid, entry in pending.items()):
+            raise StateError(f"{STATE_REL}: неверные pending_details. Файл не тронут.")
+        return cls(data.get("traits"), data.get("confirmed"), pending)
 
     def save(self, ctx: Ctx) -> None:
         try:
@@ -2059,6 +2082,8 @@ class State:
         path = ctx.p(STATE_REL)
         path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": STATE_VERSION, "traits": self.traits, "confirmed": self.confirmed}
+        if self.pending_details:
+            body["pending_details"] = self.pending_details
         path.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -2126,6 +2151,9 @@ def evaluate(ctx: Ctx, state: State, opts: Options) -> dict:
 
     for probe in PROBES:
         if opts.only_stage and opts.only_stage not in (probe.stage, blocking_stage(probe)):
+            continue
+        if probe.after_confirmation and not state.confirmed.get(probe.after_confirmation):
+            verdicts[probe.id] = skip(f"нет подтверждения {probe.after_confirmation}")
             continue
         if probe.needs:
             declared = state.traits.get(probe.needs)
@@ -2537,7 +2565,45 @@ def cmd_interview(ctx: Ctx, state: State, selection: str) -> int:
         "accepted": consent.verdict == OK,
         "topics": topics,
         "detail_questions": [qid for topic, ids in topics.items() if topic in selected for qid in ids],
+        "pending_details": list(state.pending_details.values()),
     }, ensure_ascii=False))
+    return 0
+
+
+def cmd_detail_save(ctx: Ctx, state: State, raw: str) -> int:
+    try:
+        payload = json.loads(raw)
+        topics = preset_topics()
+    except (ValueError, OSError, StateError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    entries = payload if isinstance(payload, list) else [payload]
+    if not entries or not all(valid_detail(entry) for entry in entries):
+        print("нужен объект или список объектов с полями question, decision, source, target",
+              file=sys.stderr)
+        return 2
+    details = {entry["question"]: entry for entry in entries}
+    if len(details) != len(entries):
+        print("вопрос детализации повторяется", file=sys.stderr)
+        return 2
+    unknown = details.keys() - {qid for ids in topics.values() for qid in ids}
+    if unknown:
+        print(f"неизвестные вопросы детализации: {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    if any(state.pending_details.get(qid) != entry for qid, entry in details.items()):
+        state.pending_details.update(details)
+        state.save(ctx)
+    print(f"подтверждённые решения ожидают применения: {', '.join(details)}")
+    return 0
+
+
+def cmd_detail_clear(ctx: Ctx, state: State, qid: str) -> int:
+    if not qid:
+        print("укажи ID вопроса детализации", file=sys.stderr)
+        return 2
+    if qid in state.pending_details:
+        del state.pending_details[qid]
+        state.save(ctx)
     return 0
 
 
@@ -2548,7 +2614,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Где остановилась настройка проекта.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", nargs="?", choices=["confirm", "unconfirm", "trait", "interview"])
+    ap.add_argument("command", nargs="?", choices=[
+        "confirm", "unconfirm", "trait", "interview", "detail-save", "detail-clear",
+    ])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--note", default="")
     ap.add_argument("--json", action="store_true", dest="as_json")
@@ -2601,6 +2669,10 @@ def main(argv=None) -> int:
         return cmd_trait(ctx, state, a.arg or "")
     if a.command == "interview":
         return cmd_interview(ctx, state, a.arg or "")
+    if a.command == "detail-save":
+        return cmd_detail_save(ctx, state, a.arg or "")
+    if a.command == "detail-clear":
+        return cmd_detail_clear(ctx, state, a.arg or "")
 
     if a.stage and a.stage not in STAGE_TITLE:
         print(f"нет такого этапа: {a.stage}. Известны: " + ", ".join(STAGE_ORDER))
