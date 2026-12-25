@@ -2048,6 +2048,15 @@ def valid_detail(entry) -> bool:
             and all(isinstance(value, str) and value.strip() for value in entry.values()))
 
 
+def index_details(entries) -> dict:
+    if not isinstance(entries, list) or not all(valid_detail(entry) for entry in entries):
+        raise StateError("нужны записи с полями question, decision, source, target")
+    details = {(entry["question"], entry["target"]): entry for entry in entries}
+    if len(details) != len(entries):
+        raise StateError("пара question и target повторяется")
+    return details
+
+
 class State:
     def __init__(self, traits=None, confirmed=None, pending_details=None):
         self.traits = dict(traits or {})
@@ -2065,11 +2074,18 @@ class State:
             raise StateError(f"{STATE_REL} не разбирается: {e}. Файл не тронут.") from e
         if not isinstance(data, dict):
             raise StateError(f"{STATE_REL}: ожидался объект. Файл не тронут.")
-        pending = data.get("pending_details", {})
-        if not isinstance(pending, dict) or any(
-                not valid_detail(entry) or entry["question"] != qid for qid, entry in pending.items()):
-            raise StateError(f"{STATE_REL}: неверные pending_details. Файл не тронут.")
-        return cls(data.get("traits"), data.get("confirmed"), pending)
+        pending = data.get("pending_details", [])
+        try:
+            if isinstance(pending, dict):
+                # Прежний формат был словарём по вопросу. Цель сохранена в записи.
+                indexed = index_details(list(pending.values()))
+                if any(entry["question"] != qid for qid, entry in pending.items()):
+                    raise StateError("ключ не совпадает с question в записи")
+            else:
+                indexed = index_details(pending)
+        except StateError as e:
+            raise StateError(f"{STATE_REL}: pending_details: {e}. Файл не тронут.") from e
+        return cls(data.get("traits"), data.get("confirmed"), indexed)
 
     def save(self, ctx: Ctx) -> None:
         try:
@@ -2083,7 +2099,7 @@ class State:
         path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": STATE_VERSION, "traits": self.traits, "confirmed": self.confirmed}
         if self.pending_details:
-            body["pending_details"] = self.pending_details
+            body["pending_details"] = list(self.pending_details.values())
         path.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -2574,35 +2590,40 @@ def cmd_detail_save(ctx: Ctx, state: State, raw: str) -> int:
     try:
         payload = json.loads(raw)
         topics = preset_topics()
+        details = index_details(payload if isinstance(payload, list) else [payload])
+        if not details:
+            raise StateError("передай хотя бы одно решение детализации")
     except (ValueError, OSError, StateError) as exc:
         print(exc, file=sys.stderr)
         return 2
-    entries = payload if isinstance(payload, list) else [payload]
-    if not entries or not all(valid_detail(entry) for entry in entries):
-        print("нужен объект или список объектов с полями question, decision, source, target",
-              file=sys.stderr)
-        return 2
-    details = {entry["question"]: entry for entry in entries}
-    if len(details) != len(entries):
-        print("вопрос детализации повторяется", file=sys.stderr)
-        return 2
-    unknown = details.keys() - {qid for ids in topics.values() for qid in ids}
+    unknown = {qid for qid, _ in details} - {qid for ids in topics.values() for qid in ids}
     if unknown:
         print(f"неизвестные вопросы детализации: {', '.join(sorted(unknown))}", file=sys.stderr)
         return 2
-    if any(state.pending_details.get(qid) != entry for qid, entry in details.items()):
+    if any(state.pending_details.get(key) != entry for key, entry in details.items()):
         state.pending_details.update(details)
         state.save(ctx)
-    print(f"подтверждённые решения ожидают применения: {', '.join(details)}")
+    targets = ", ".join(f"{qid} → {target}" for qid, target in details)
+    print(f"подтверждённые решения ожидают применения: {targets}")
     return 0
 
 
-def cmd_detail_clear(ctx: Ctx, state: State, qid: str) -> int:
+def cmd_detail_clear(ctx: Ctx, state: State, qid: str, target: str | None) -> int:
     if not qid:
         print("укажи ID вопроса детализации", file=sys.stderr)
         return 2
-    if qid in state.pending_details:
-        del state.pending_details[qid]
+    if target is None:
+        # Старый вызов без цели однозначен, только пока у вопроса одна запись.
+        matches = [key for key in state.pending_details if key[0] == qid]
+        if not matches:
+            return 0
+        if len(matches) > 1:
+            print(f"у {qid} несколько решений; укажи точный --target", file=sys.stderr)
+            return 2
+        key = matches[0]
+    else:
+        key = (qid, target)
+    if state.pending_details.pop(key, None) is not None:
         state.save(ctx)
     return 0
 
@@ -2619,6 +2640,7 @@ def main(argv=None) -> int:
     ])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--note", default="")
+    ap.add_argument("--target", help="точная цель записи для detail-clear")
     ap.add_argument("--json", action="store_true", dest="as_json")
     ap.add_argument("--stage", help="только один этап, дорогие пробы включены")
     ap.add_argument("--full", action="store_true", help="прогнать всё, включая дорогое")
@@ -2672,7 +2694,7 @@ def main(argv=None) -> int:
     if a.command == "detail-save":
         return cmd_detail_save(ctx, state, a.arg or "")
     if a.command == "detail-clear":
-        return cmd_detail_clear(ctx, state, a.arg or "")
+        return cmd_detail_clear(ctx, state, a.arg or "", a.target)
 
     if a.stage and a.stage not in STAGE_TITLE:
         print(f"нет такого этапа: {a.stage}. Известны: " + ", ".join(STAGE_ORDER))

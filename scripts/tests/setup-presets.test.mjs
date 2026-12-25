@@ -136,6 +136,88 @@ test("подтверждённое отклонение доступно пос�
   assert.equal(nextStage(cwd), statusBefore);
 });
 
+const implementerDetail = {
+  question: "В8.1",
+  decision: "Исполнитель возвращает результат проверки",
+  source: "Решение владельца об исполнителе",
+  target: ".opencode/agents/implementer.md",
+};
+const reviewerDetail = {
+  question: "В8.1",
+  decision: "Ревьюер возвращает список замечаний",
+  source: "Решение владельца о ревьюере",
+  target: ".opencode/agents/reviewer.md",
+};
+
+test("один пакет сохраняет два решения В8.1 и снимает только выбранное", (t) => {
+  const cwd = project(t);
+  run(cwd, "detail-save", JSON.stringify([implementerDetail, reviewerDetail]));
+  assert.deepEqual(plan(cwd).pending_details, [
+    implementerDetail,
+    reviewerDetail,
+  ]);
+  assert.equal(
+    spawnSync("python3", [script, "detail-clear", "В8.1"], { cwd }).status,
+    2,
+  );
+  assert.deepEqual(plan(cwd).pending_details, [
+    implementerDetail,
+    reviewerDetail,
+  ]);
+  run(cwd, "detail-clear", "В8.1", "--target", implementerDetail.target);
+  run(cwd, "detail-clear", "В8.1", "--target", implementerDetail.target);
+  assert.deepEqual(plan(cwd).pending_details, [reviewerDetail]);
+});
+
+test("отдельные вызовы сохраняют оба файла, последнее решение меняет только свою цель", (t) => {
+  const cwd = project(t);
+  run(cwd, "detail-save", JSON.stringify(implementerDetail));
+  run(cwd, "detail-save", JSON.stringify(reviewerDetail));
+  assert.deepEqual(plan(cwd).pending_details, [
+    implementerDetail,
+    reviewerDetail,
+  ]);
+  const updated = {
+    ...implementerDetail,
+    decision: "Исполнитель возвращает лог проверки",
+  };
+  assert.equal(
+    spawnSync(
+      "python3",
+      [script, "detail-save", JSON.stringify([implementerDetail, updated])],
+      { cwd },
+    ).status,
+    2,
+  );
+  assert.deepEqual(plan(cwd).pending_details, [
+    implementerDetail,
+    reviewerDetail,
+  ]);
+  run(cwd, "detail-save", JSON.stringify(updated));
+  assert.deepEqual(plan(cwd).pending_details, [updated, reviewerDetail]);
+});
+
+test("старый индекс по вопросу читается и переносится без потери решения", (t) => {
+  const cwd = project(t);
+  run(cwd, "trait", "remote=false");
+  const path = join(cwd, stateFile);
+  const legacy = JSON.stringify({
+    ...JSON.parse(readFileSync(path, "utf8")),
+    pending_details: { "В8.1": implementerDetail },
+  });
+  writeFileSync(path, legacy);
+  assert.deepEqual(plan(cwd).pending_details, [implementerDetail]);
+  assert.equal(readFileSync(path, "utf8"), legacy);
+  run(cwd, "detail-save", JSON.stringify(reviewerDetail));
+  assert.deepEqual(plan(cwd).pending_details, [
+    implementerDetail,
+    reviewerDetail,
+  ]);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).traits.remote, false);
+  run(cwd, "detail-clear", "В8.1", "--target", reviewerDetail.target);
+  assert.deepEqual(plan(cwd).pending_details, [implementerDetail]);
+});
+
 test("В9.11 ссылается на действующий вход OpenCode", () => {
   const questions = readFileSync(
     new URL("../../questions/09-cycle.md", import.meta.url),
