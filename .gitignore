@@ -1,4 +1,7 @@
 # OpenCode: рабочие деревья, логи и личные настройки
+/.opencode/opencode.jsonc
+/.opencode/routing.json
+/.opencode/muagba-root
 .opencode/worktrees/
 .opencode/logs/
 .opencode/muagba-guards-off
