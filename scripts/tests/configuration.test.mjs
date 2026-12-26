@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -34,6 +34,17 @@ test("invalid YAML and values identify the same file and field as Python", () =>
     assert.throws(() => {
       validateConfiguration(parseConfiguration(yaml, file), fixture.schema, file)
     }, (error) => error.message.startsWith(`${file}: ${field}:`), yaml)
+  }
+})
+
+test("ECMAScript pattern whitespace, escapes and classes match Python", () => {
+  const cases = JSON.parse(readFileSync(new URL("../../tests/fixtures/configuration/patterns.json", import.meta.url), "utf8"))
+  for (const { pattern, valid, invalid } of cases) {
+    const schema = { type: "object", properties: { label: { type: "string", pattern } } }
+    for (const label of valid) validateConfiguration({ label }, schema, file)
+    for (const label of invalid) {
+      assert.throws(() => validateConfiguration({ label }, schema, file), /\/label:/, `${pattern}: ${JSON.stringify(label)}`)
+    }
   }
 })
 
@@ -96,17 +107,85 @@ test("configuration errors use the layer that contributed the value", () => {
   }, file)
 })
 
-test("initial setup creates a manifest and excludes local data from Git", async t => {
+function setupGitProject(t) {
   const project = mkdtempSync(join(tmpdir(), "muagba-config-setup-"))
   t.after(() => rmSync(project, { recursive: true, force: true }))
-  execFileSync("git", ["init", "-q", project])
-  await configurationSetupTool(project).execute()
+  execFileSync("git", ["init", "-q", "--template=", project])
+  for (const dir of ["local", "runtime"]) {
+    mkdirSync(join(project, ".muagba", dir), { recursive: true })
+  }
+  return project
+}
+
+function assertGitIgnores(project, dir, ignored) {
+  const path = `.muagba/${dir}`
+  const result = spawnSync("git", ["-C", project, "-c", "core.excludesFile=/dev/null", "check-ignore", "--quiet", path])
+  assert.equal(result.status, ignored ? 0 : 1, `git check-ignore ${path}: ${result.stderr}`)
+}
+
+test("initial setup creates a manifest and excludes local and runtime directories from Git", async t => {
+  const project = setupGitProject(t)
+  const setup = configurationSetupTool(project)
+  await setup.execute()
   assert.deepEqual(readProjectManifest(project).schemaVersions, { "config.yaml": 1 })
   assert.match(readFileSync(join(project, ".muagba/config.yaml"), "utf8"), /\.\/defaults\/config.yaml/)
-  const local = ".muagba/local/demo.yaml"
-  mkdirSync(join(project, ".muagba/local"))
-  writeFileSync(join(project, local), "demo: true\n")
-  assert.equal(execFileSync("git", ["-C", project, "check-ignore", local], { encoding: "utf8" }).trim(), local)
+  assertGitIgnores(project, "local", true)
+  assertGitIgnores(project, "runtime", true)
+})
+
+test("setup rejects commented, quoted and overridden ignore rules without rewriting the file", async t => {
+  for (const [name, content, local, runtime] of [
+    ["comment", "#/local/\n/runtime/\n", false, true],
+    ["quotes", '"/local/"\n"/runtime/"\n', false, false],
+    ["inline text", "/local/ # private\n/runtime/\n", false, true],
+    ["wildcard exception", "/local/\n/runtime/\n!/*/\n", false, false],
+  ]) {
+    await t.test(name, async t => {
+      const project = setupGitProject(t)
+      const ignore = join(project, ".muagba/.gitignore")
+      writeFileSync(ignore, content)
+      assertGitIgnores(project, "local", local)
+      assertGitIgnores(project, "runtime", runtime)
+      await assert.rejects(configurationSetupTool(project).execute(), /\/local\/ и \/runtime\//)
+      assert.equal(readFileSync(ignore, "utf8"), content)
+      assert.equal(readProjectManifest(project), undefined)
+    })
+  }
+})
+
+test("setup preserves complete ignore rules with CRLF, comments and no terminal newline", async t => {
+  const project = setupGitProject(t)
+  const ignore = join(project, ".muagba/.gitignore")
+  const content = "\uFEFF!/*/\r\n/runtime/  \r\n# Keep defaults tracked\r\n/local/"
+  writeFileSync(ignore, content)
+  assertGitIgnores(project, "local", true)
+  assertGitIgnores(project, "runtime", true)
+  await configurationSetupTool(project).execute()
+  assert.equal(readFileSync(ignore, "utf8"), content)
+})
+
+test("repeated setup restores only a missing ignore file for a valid manifest", async t => {
+  const project = setupGitProject(t)
+  const setup = configurationSetupTool(project)
+  await setup.execute()
+  const manifest = join(project, ".muagba/manifest.json")
+  const defaults = join(project, ".muagba/defaults/config.yaml")
+  const config = join(project, ".muagba/config.yaml")
+  const ignore = join(project, ".muagba/.gitignore")
+  writeFileSync(config, "# user note\n")
+  const unchanged = [manifest, defaults, config].map(path => readFileSync(path, "utf8"))
+  unlinkSync(ignore)
+  assertGitIgnores(project, "local", false)
+  assertGitIgnores(project, "runtime", false)
+  await setup.execute()
+  assertGitIgnores(project, "local", true)
+  assertGitIgnores(project, "runtime", true)
+  assert.deepEqual([manifest, defaults, config].map(path => readFileSync(path, "utf8")), unchanged)
+
+  unlinkSync(ignore)
+  writeFileSync(defaults, "# damaged defaults\n")
+  await assert.rejects(setup.execute(), /базовые настройки изменены/)
+  assert.equal(existsSync(ignore), false)
 })
 
 test("initial setup validates existing project files before writing the manifest", async t => {
