@@ -13,8 +13,8 @@
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
 | (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
-| docs | 10 | 0 | 0 | 0 | 0 | 0 | 10 |
-| **Итого** | **14** | **0** | **0** | **0** | **0** | **0** | **14** |
+| docs | 10 | 1 | 0 | 0 | 0 | 0 | 11 |
+| **Итого** | **14** | **1** | **0** | **0** | **0** | **0** | **15** |
 
 ## Документы
 
@@ -30,6 +30,7 @@
 | [Переход с MUAGBA v0.6.1 на v0.7.0](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
 | [Разрешения и разбор отказов](reference/permission-audit.md) | reference | feature-derived | active | Правила YAML, журнал разрешений, отчёты, перенос настроек и откат. | #permissions #night #opencode |
 | [Размещение служебных данных MUAGBA](reference/runtime-layout.md) | reference | feature-derived | active | Области хранения, чтение исторических данных и границы перехода. | #runtime #worktree |
+| [Поведение агентов MUAGBA и оценка качества](role-behavior.md) | spec | feature | draft | Общие и ролевые инструкции, независимость суждений, измерение качества и проверка изменений на отложенных заданиях. | #agents #evaluation #opencode |
 | [Архитектура и структура MUAGBA](structure.md) | spec | foundation | active | Границы подсистем, конфигурация и размещение кода и данных. | #foundation #architecture |
 | [Технологический стек MUAGBA](tech-stack.md) | spec | foundation | active | Поддерживаемые технологии, версии и требования к зависимостям. | #foundation #tech-stack |
 | [Диагностика, обновление и откат MUAGBA](update-diagnostics.md) | spec | feature | active | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. | #diagnostics #migration #compatibility |
