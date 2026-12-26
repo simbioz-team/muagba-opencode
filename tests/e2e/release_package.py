@@ -359,8 +359,12 @@ def main():
         check_legacy()
         check_configuration(env, project, candidate, version)
 
+        audit = {p: p.read_bytes() for p in (project / ".opencode/logs/permission-audit").glob("*.jsonl")}
+        require(any(audit.values()), "Missing audit log in original project log directory")
         rollback(env, project, baseline, BASELINE)
         require(not (project / ".muagba").exists(), "Git rollback did not restore legacy configuration")
+        for path, data in audit.items():
+            require(path.read_bytes() == data, "Rollback changed the permission audit")
         session(env, project, baseline, checks, f"Rollback: restored {BASELINE} project and policy")
         check_legacy()
         configured_upgrade(env, root, candidate, version)

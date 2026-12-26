@@ -6,10 +6,12 @@ import { savedByService } from "./live-saved.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import type { Binding, Usage } from "../usage.ts"
 import type { usageService } from "../usage/service.ts"
+import type { RuntimePaths } from "../shared/runtime-paths.ts"
 
 export async function permissionService(ctx: Pick<Plugin.Context, "command" | "session" | "location">, options: {
   root: string
   main: string
+  paths?: RuntimePaths
   night: (sessionID: string) => boolean | Promise<boolean>
   projectMode: boolean
   connection?: ResolveConnection
@@ -20,7 +22,7 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
 }) {
   const mode = process.env.MUAGBA_MODE === "night" ? "night" : "day"
   const policy = policyForLaunch(options.main, mode)
-  const audit = createAudit(options.main)
+  const audit = createAudit(options.main, options.paths)
   const monitor = createMonitor({
     ...policy, ...options, mode, write: audit.write,
     saved:(action, resources) => savedByService(ctx.location.project?.id, action, resources),

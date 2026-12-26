@@ -417,10 +417,12 @@ function summarize(all: Event[], events: Event[], threshold: number) {
   };
 }
 
-export function createAudit(main: string) {
+export function createAudit(main: string, initialPaths?: ReturnType<typeof runtimePaths>) {
   const failures = new Set<string>();
   const project = createHash("sha256").update(main).digest("hex");
-  let runtime: ReturnType<typeof runtimePaths>;
+  // Keep the journal beside the other logs for this plugin lifetime, even
+  // when the first audited tool initializes the project manifest.
+  let runtime = initialPaths;
   let lastCleanup = "";
   function prepare(report: boolean) {
     const root = realpathSync(main);
