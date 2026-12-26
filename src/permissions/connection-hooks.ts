@@ -62,5 +62,5 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
       await ctx.session.synthetic({sessionID, text, description:"Правила подключений MUAGBA", resume:false})
     },
   }))
-  return decide
+  return Object.assign(decide, { inventory: async () => (await snapshot()).connections })
 }
