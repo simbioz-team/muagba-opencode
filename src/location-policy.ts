@@ -2,7 +2,10 @@ import { execFile, execFileSync } from "node:child_process"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
-import { modelName, normalizeRoutingPolicy } from "./routing.ts"
+import { modelName } from "./routing.ts"
+import {
+  effectiveRouting, legacyRoutingFile, readOrchestrationSettings, type RoutingSelection,
+} from "./orchestration/configuration.ts"
 
 const git = (root: string, ...args: string[]) =>
   execFileSync("git", ["-C", root, ...args], {encoding:"utf8", stdio:["ignore","pipe","ignore"]}).trimEnd()
@@ -37,8 +40,8 @@ function create(path: string, data: object) {
 }
 
 const modelPattern = /^[\w.-]+\/[\w./:-]+(?:#[\w.-]+)?$/
-function routing(main: string) {
-  return normalizeRoutingPolicy(read(join(main, ".opencode/routing.json")))
+function routing(root: string) {
+  return effectiveRouting(root, readOrchestrationSettings(root))
 }
 
 const readOnly = /^(architect|researcher(-light)?|reviewer(-deep)?|acceptance)$/
@@ -81,7 +84,7 @@ export async function matchingSiblingPolicy(main:string, dir:string, api = query
 
 // Native session.move and plain git worktree add bypass the managed dispatcher.
 // Materialize before OpenCode opens the sibling, without starting a Location for it.
-export async function provisionSibling(main:string, directory:string, api = query) {
+export async function provisionSibling(main:string, directory:string, api = query, selected?: RoutingSelection | null) {
   const dir = resolve(directory)
   if (!relative(main,dir).startsWith("../") || !exists(dir) || realpathSync(dir) !== dir ||
       !exists(join(dir,".git")) || !exists(join(main,".opencode/permissions.json"))) return
@@ -91,6 +94,7 @@ export async function provisionSibling(main:string, directory:string, api = quer
   exists(local)
   for (const base of [dir,local]) for (const file of ["opencode.json","opencode.jsonc"])
     if (exists(join(base,file))) return
+  const routes = selected === undefined ? routing(main) : selected
   const config = await siblingConfig(main,api)
   if (realpathSync(dir) !== dir || git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git"))
     throw new Error("Worktree changed during preparation")
@@ -100,27 +104,40 @@ export async function provisionSibling(main:string, directory:string, api = quer
     if (exists(source) && !exists(join(local,file)))
       writeFileSync(join(local,file),readFileSync(source),{flag:"wx",mode:0o600})
   }
-  const routes = routing(main)
-  if (routes && !exists(join(local,"routing.json"))) create(join(local,"routing.json"),routes)
+  const routeFile = legacyRoutingFile(dir)
+  if (routes?.source === "legacy" && !exists(routeFile)) create(routeFile,routes.policy)
   create(join(dir,"opencode.jsonc"),config)
 }
 
-/** Call before creating a worker, then call the returned guard after move, before prompt. */
-export async function prepareLocation(ctx: any, root: string, directory: string, agent: string, api = query,
-    assignedModel?: string | null) {
-  const noop = async (_child: any, _parentID: string) => {}
+/** Resolve the coordinator's policy and permission-file errors without reserving a worker. */
+export function preflightLocation(root: string, selected?: RoutingSelection) {
   let main: string
   try { main = dirname(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) }
-  catch { return noop }
+  catch { return }
   const policyFile = join(main, ".opencode/permissions.json")
-  if (!lstatSync(policyFile, {throwIfNoEntry:false})) return noop
+  if (!lstatSync(policyFile, {throwIfNoEntry:false})) return
   exists(join(main, ".opencode"))
   const policy = read(policyFile)
-  if (policy?.version !== 1 && policy?.version !== 2) return noop
+  if (policy?.version !== 1 && policy?.version !== 2) return
+  // The coordinator owns managed routing; the canonical checkout still owns
+  // permissions and supplies the defaults for native (unmanaged) preparation.
+  const routingRoot = selected ? root : main
+  const routes = routing(routingRoot)
+  if (selected && !isDeepStrictEqual(selected, routes))
+    throw new Error("Changed permissions or routing policy; check /reload")
+  return { main, policyFile, policy, routingRoot, routes }
+}
+
+/** Call before creating a worker session, then call the returned guard after move, before prompt. */
+export async function prepareLocation(ctx: any, root: string, directory: string, agent: string, api = query,
+    assignedModel?: string | null, selected?: RoutingSelection) {
+  const preflight = preflightLocation(root, selected)
+  if (!preflight) return async (_child: any, _parentID: string) => {}
+  const { main, policyFile, policy, routingRoot, routes } = preflight
   const projectID = ctx.location.project?.id
   const dir = join(directory, ".opencode")
-  const path = join(dir, "routing.json")
-  const routes = routing(main)
+  const path = legacyRoutingFile(directory)
+  const legacy = routes?.source === "legacy" ? routes.policy : undefined
 
   function checkTree() {
     if (!projectID || realpathSync(directory) !== directory ||
@@ -176,10 +193,10 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   if (directory !== main) {
     if (relative(main,directory).startsWith("../") &&
         (exists(join(main,"opencode.jsonc")) || exists(join(main,"opencode.json"))))
-      await provisionSibling(main,directory,api)
+      await provisionSibling(main,directory,api,routes ?? null)
     if (!exists(dir)) mkdirSync(dir)
-    if (routes && !exists(path)) {
-      create(path, routes)
+    if (legacy && !exists(path)) {
+      create(path, legacy)
     }
     // Nested trees inherit main's JSONC. For siblings, never duplicate the
     // whole config (providers, MCP credentials, personal permissions, etc).
@@ -196,8 +213,8 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   }
   async function check() {
     checkTree()
-    if (!isDeepStrictEqual(policy, read(policyFile)) || !isDeepStrictEqual(routes, routing(main)) ||
-        (directory !== main && !isDeepStrictEqual(routes, read(path))))
+    if (!isDeepStrictEqual(policy, read(policyFile)) || !isDeepStrictEqual(routes, routing(routingRoot)) ||
+        (directory !== main && routes?.source !== "yaml" && !isDeepStrictEqual(legacy, read(path))))
       throw new Error("Changed permissions or routing policy; check /reload")
     if (!isDeepStrictEqual(expected, await snapshot(directory)))
       throw new Error(`MUAGBA plugin, restrictions or role ${agent} differ in ${directory}; check /reload`)

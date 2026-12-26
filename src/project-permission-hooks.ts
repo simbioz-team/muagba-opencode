@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { runScript, type RunOptions } from "./adapter.ts"
-import { shellParts } from "./policy.ts"
+import { evaluateBranchPolicy, isPublicationCommand, shellParts } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
@@ -40,6 +40,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
+  const branchChecker = join(pluginRoot, "scripts", "branch_policy.py")
   const admitted = new Map<string, true | ReadonlySet<string>>()
   const nativePrompts = new Map<string, number>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
@@ -112,7 +113,7 @@ export async function registerProjectPermissions(ctx: any, options: {
         (root === main || input.directory !== root || input.force))
       deny("можно удалить только своё дерево без принудительного удаления")
     const command = tool === "shell" ? String(input.command ?? "").trim() : undefined
-    if (command !== undefined) scopedPath(root, input.workdir ?? root)
+    const cwd = command === undefined ? undefined : scopedPath(root, input.workdir ?? root)
     if (fileReads.has(tool)) scopedPath(root, input.path ?? input.filePath ?? root)
 
     let consumed: ReturnType<typeof userFileInstruction>
@@ -141,6 +142,12 @@ export async function registerProjectPermissions(ctx: any, options: {
     const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
     const effect = await resolveEffect(tool, [resource], fallback, isNight)
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
+    if (command !== undefined && cwd !== undefined && isPublicationCommand(command)) {
+      // Check the whole shell input before the call can be prompted or admitted.
+      // This guard only vetoes; a checker allow cannot grant native access.
+      const branch = await evaluateBranchPolicy(branchChecker, [command], { cwd, command })
+      if (branch?.decision === "deny") deny(`branch_policy: ${branch.reason}`)
+    }
     const prompt = nativeKey(sessionID, event, tool, input)
     const alreadyPrompted = nativePrompts.get(prompt) ?? 0
     if (alreadyPrompted === 1) nativePrompts.delete(prompt)

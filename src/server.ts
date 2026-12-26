@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
 import { configurationSetupTool } from "./configuration/setup.ts"
+import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
 import { projectRoot, loadPolicy } from "./permissions"
 import { hasCompiledPermissions, readPermissionRules } from "./permissions-config.ts"
@@ -295,7 +296,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
-      editor.add(configurationSetupTool(root))
+      editor.add(configurationSetupTool(root, orchestrationDefinitions))
       editor.add({
         name: "muagba_models",
         description:

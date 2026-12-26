@@ -15,13 +15,14 @@ const policy = parseProjectPermissions({
   version: 2,
   allow: ["git push *", "git ls-tree *", "fixture_lookup"],
   deny: ["git push origin develop", "git push origin release-preview"],
-  ask: ["git push origin release-preview"],
+  ask: ["git push origin release-*"],
 })
 
 test("the highest matching effect wins regardless of pattern specificity or pin order", () => {
   assert.equal(projectEffect(policy, "shell", "git push -u origin fix/example"), "allow")
   assert.equal(projectEffect(policy, "shell", "git push origin develop"), "deny")
-  assert.equal(projectEffect(policy, "shell", "git push origin release-preview"), "ask")
+  assert.equal(projectEffect(policy, "shell", "git push origin release-preview"), "deny")
+  assert.equal(projectEffect(policy, "shell", "git push origin release-candidate"), "ask")
   assert.equal(projectEffect(policy, "shell", "git ls-tree -r --full-tree --format='%(path)' HEAD"), "allow")
   assert.equal(projectEffect(policy, "fixture_lookup"), "allow")
   assert.equal(projectEffect(policy, "fixture_update"), "ask")
@@ -323,8 +324,8 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
   const policy = parseProjectPermissions({
     version:2,
     allow:["fixture alpha", "fixture beta", "fixture alpha && fixture unknown", "fixture $(ambiguous)"],
-    ask:["fixture confirm"],
-    deny:["fixture blocked", "fixture alpha || fixture beta"],
+    ask:["fixture confirm", "fixture guard *"],
+    deny:["fixture blocked", "fixture guard blocked", "fixture alpha || fixture beta"],
   })
   await registerProjectPermissions({
     session:{hook:() => {}}, shell:{hook:() => {}},
@@ -348,6 +349,9 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     {resources:["fixture unknown | fixture alpha"], effect:"ask"},
     {resources:["fixture alpha && fixture $(ambiguous)"], effect:"ask"},
     {resources:["fixture alpha", "fixture confirm"], effect:"ask"},
+    {resources:["fixture alpha && fixture guard blocked"], effect:"deny"},
+    {resources:["fixture guard blocked"], effect:"deny"},
+    {resources:["fixture alpha && fixture guard verify"], effect:"ask"},
     {resources:["fixture alpha ; fixture blocked"], effect:"deny"},
     {resources:["fixture blocked", "fixture confirm"], effect:"deny"},
     {resources:["fixture alpha || fixture beta"], effect:"deny"},
@@ -400,13 +404,63 @@ test("routine shell defaults are daytime fallbacks for single commands", async t
   await shell("narta-mcp --help")
   assert.deepEqual(prompts, [])
   await assert.rejects(shell("node forbidden.js"), /запрещено/)
-  for (const command of ["git pull --ff-only","node --version && git push origin main",
-    "git push origin main","gh api -X PATCH repos/team/project/git/refs/heads/main"])
-    await shell(command)
-  assert.deepEqual(prompts, ["git pull --ff-only","node --version && git push origin main",
-    "git push origin main","gh api -X PATCH repos/team/project/git/refs/heads/main"])
+  const confirmations = ["git pull --ff-only", "node --version && git push origin main",
+    "git push origin main", "gh api -X PATCH repos/team/project/git/refs/heads/main"]
+  for (const command of confirmations) await shell(command)
+  assert.deepEqual(prompts, confirmations)
   atNight = true
   await assert.rejects(shell("narta-mcp --help"), /до утра/)
+})
+
+test("V2 shell admission keeps the branch deny even when native approval would succeed", async t => {
+  const { root, other } = fixture(t)
+  const hooks = {}
+  const prompts = []
+  const ready = "gh pr create --head fix/ready --base stable"
+  await registerProjectPermissions({
+    session: { hook: async () => {} }, shell: { hook: async () => {} },
+    tool: { hook: async (name, fn) => { hooks[name] = fn } },
+    permission: {
+      hook: async (name, fn) => { hooks[name] = fn },
+      assert: async event => { prompts.push(event.resources[0]) },
+    },
+  }, {
+    root, main: root, pluginRoot: PLUGIN_ROOT,
+    night: () => false, defer: () => {},
+    policy: parseProjectPermissions({
+      version: 2, allow: ["git push origin stable", ready, "echo reviewed"], ask: [], deny: ["node forbidden.js"],
+    }),
+  })
+  let id = 0
+  const shell = async (command, workdir, nativeEffect = "ask") => {
+    const source = { id: String(++id), messageID: "message" }
+    const sessionID = "test"
+    await hooks["execute.before"]({ tool: "shell", input: { command, workdir }, sessionID, ...source })
+    const native = { action: "shell", effect: nativeEffect, sessionID, source, resources: [command] }
+    await hooks.evaluate(native)
+    return native.effect
+  }
+  await assert.rejects(shell("git push origin main"), /пуш в защищённую ветку: main/)
+  await assert.rejects(shell("git status && git push origin HEAD:develop"), /пуш в защищённую ветку: develop/)
+  assert.deepEqual(prompts, [])
+
+  const checkout = join(root, "checkout")
+  mkdirSync(join(checkout, ".opencode"), { recursive: true })
+  writeFileSync(join(checkout, ".opencode/branch-rules.json"), JSON.stringify({
+    protected: ["stable"], branches: { feature: "fix/<key>" }, key: "[a-z]+",
+    worktrees: { agent: [], task: [], legacy: [] }, delivery: { base: "stable" },
+  }))
+  await assert.rejects(shell("git push origin stable", checkout), /пуш в защищённую ветку: stable/)
+  const allowed = "gh pr create --head fix/example --base stable"
+  assert.equal(await shell(allowed, checkout), "ask", "native ask is not our fallback")
+  assert.equal(await shell(allowed, checkout, "deny"), "deny")
+  assert.equal(await shell(allowed, checkout, "allow"), "allow", "a confirmed project ask is scoped to the call")
+  assert.deepEqual(prompts, [allowed, allowed, allowed], "checker allow must not bypass the project confirmation")
+  await assert.rejects(shell(`${ready} && echo unreviewed`, checkout, "allow"), /branch_policy: составная команда/)
+  await assert.rejects(shell(`${ready} && echo reviewed`, checkout, "allow"), /branch_policy: составная команда/)
+  assert.deepEqual(prompts, [allowed, allowed, allowed], "checker veto applies before any confirmation")
+  await assert.rejects(shell("node forbidden.js"), /запрещено проектным правилом/)
+  await assert.rejects(shell(allowed, other), /outside/)
 })
 
 test("the shell cannot write protected files or see the neighboring directory", t => {

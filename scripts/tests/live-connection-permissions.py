@@ -18,24 +18,43 @@ import urllib.request
 
 PROBE = """
 import { appendFileSync } from 'node:fs'
-export default { id: 'permissions.probe', async setup(ctx) {
+import base from __BASE_SERVER__
+export default { id: base.id, async setup(ctx) {
+  const before = []
+  const tool = {
+    hook(name, callback, ...args) {
+      if (name === "execute.before") before.push(callback)
+      return ctx.tool.hook(name, callback, ...args)
+    },
+    transform(...args) { return ctx.tool.transform(...args) },
+  }
+  const cleanup = await base.setup(new Proxy(ctx, {
+    get(target, key) { return key === "tool" ? tool : Reflect.get(target, key) },
+  }))
   await ctx.command.transform(editor => editor.add({
     name: 'probe-permission',
     description: 'Probe the real permission kernel without a model',
     execute: async ({sessionID, prompt}) => {
-      const { action, resource = "*", label, nested } = JSON.parse(prompt.text)
-      const log = (effect) => appendFileSync(ctx.location.directory + "/probe.log",
-        JSON.stringify({label, effect}) + "\\n")
+      const { action, resource = "*", label, nested, admission } = JSON.parse(prompt.text)
+      const log = (effect, reason) => appendFileSync(ctx.location.directory + "/probe.log",
+        JSON.stringify({label, effect, reason}) + "\\n")
       try {
         const origin = nested ? {source:{type:"tool",id:"probe-call",messageID:"probe-message"},
                                  metadata:{input:{label}}} : {}
-        await ctx.permission.assert({sessionID, agent:"build", action, resources: [resource], save: [], ...origin})
+        if (admission) {
+          // Call the registered production guards, not the tool body or shell.
+          for (const hook of before) await hook({sessionID, agent:"build", tool:"shell",
+            id:"admission-call", messageID:"admission-message", input:{command:resource}})
+        } else {
+          await ctx.permission.assert({sessionID, agent:"build", action, resources: [resource], save: [], ...origin})
+        }
         log("allow")
-      } catch {
-        log("deny")
+      } catch (error) {
+        log("deny", String(error))
       }
     }
   }))
+  return cleanup
 }}
 """
 MCP = """
@@ -82,10 +101,11 @@ def check_permissions(project, request, policy_version):
         return request("POST", "session", {"title": title, "location": {"directory": str(project)},
                                             "permissions": rules})["id"]
 
-    def call(sid, action, label, resource="*", nested=False):
+    def call(sid, action, label, resource="*", nested=False, admission=False):
         return request("POST", f"session/{sid}/command",
                        {"name": "probe-permission", "text": json.dumps(
-                           {"action": action, "resource": resource, "label": label, "nested": nested})})
+                           {"action": action, "resource": resource, "label": label,
+                            "nested": nested, "admission": admission})})
 
     a = session("Connection defaults")
     b = session("Independent native rules", [{"action": "fixture_read", "resource": "*", "effect": "deny"},
@@ -110,12 +130,15 @@ def check_permissions(project, request, policy_version):
                 raise
     call(a, "narta-agent_read", "agent default")
     call(a, "shell", "mandatory deny", "git tag probe")
+    call(a, "shell", "branch checker veto", "git push origin HEAD:stable", admission=policy_version == 2)
     call(a, "fixture_day_blocked", "day profile deny")
     call(a, "fixture_profile", "day profile allows night-specific match")
     call(a, "identity_fixture_read", "bound identity allows")
     call(a, "legacy_fixture_remove", "legacy rule denies")
     if policy_version == 2:
         call(a, "fixture_project_denied", "project denies without source")
+        call(a, "shell", "all shell stages allowed", "fixture alpha && fixture beta")
+        call(a, "shell", "deny wins over ask", "fixture guard blocked", nested=True)
     with concurrent.futures.ThreadPoolExecutor() as pool:
         owner = pool.submit(call, a, "narta_read", "owner confirmed")
         approvals = wait(lambda: request("GET", f"session/{a}/permission"), "owner ask")
@@ -140,10 +163,14 @@ def check_permissions(project, request, policy_version):
                 "mandatory deny": "deny", "day profile deny": "deny",
                 "day profile allows night-specific match": "allow", "owner confirmed": "allow",
                 "bound identity allows": "allow", "replacement needs new approval": "allow",
-                "legacy rule denies": "deny"}
+                "legacy rule denies": "deny", "branch checker veto": "deny"}
     if policy_version == 2:
-        expected["project denies without source"] = "deny"
+        expected.update({"project denies without source": "deny", "all shell stages allowed": "allow",
+                         "deny wins over ask": "deny"})
     assert_results(project, expected)
+    records = map(json.loads, (project / "probe.log").read_text().splitlines())
+    veto = next(record for record in records if record["label"] == "branch checker veto")
+    assert "branch_policy" in veto.get("reason", "") and "stable" in veto["reason"], veto
     return expected
 
 
@@ -236,9 +263,16 @@ def main():
         (project / ".opencode").mkdir()
         policy = project / ".opencode/permissions.json"
         if policy_version == 2:
-            policy.write_text('{"version":2,"allow":["fixture-night *"],"ask":[],"deny":["fixture_project_denied"]}\n')
+            policy.write_text(json.dumps({
+                "version":2, "allow":["fixture-night *", "fixture alpha", "fixture beta", "git push origin HEAD:stable"],
+                "ask":["fixture guard *"], "deny":["fixture_project_denied", "fixture guard blocked"],
+            }))
         else:
             policy.write_text('{"version":1,"profiles":[]}\n')
+        (project / ".opencode/branch-rules.json").write_text(json.dumps({
+            "protected":["stable"], "branches":{"feature":"fix/<key>"}, "key":"[a-z]+",
+            "worktrees":{"agent":[], "task":[], "legacy":[]}, "delivery":{"base":"stable"},
+        }))
         (project / ".opencode/night").mkdir()
         (project / ".opencode/night/settings.json").write_text('{"permissions":{"deny":["fixture-night *"]}}\n')
         legacy = project / ".opencode/mcp-permissions/legacy_fixture"
@@ -249,11 +283,11 @@ def main():
         probe, mcp = project / "probe-plugin", project / "mcp-fixture.py"
         probe.mkdir()
         (probe / "package.json").write_text('{"name":"permission-probe","type":"module","exports":"./server.mjs"}')
-        (probe / "server.mjs").write_text(PROBE)
+        (probe / "server.mjs").write_text(PROBE.replace("__BASE_SERVER__", json.dumps((repo / "src/server.ts").as_uri())))
         mcp.write_text(MCP)
         config = project / "opencode.jsonc"
         config.write_text(json.dumps({
-            "plugins": [str(repo), str(probe)],
+            "plugins": [str(probe)],
             "mcp": {"servers": {name: {"type": "local", "command": ["python3", str(mcp), name]}
                                 for name in ("fixture", "narta", "narta-agent", "identity_fixture", "legacy_fixture")}},
         }, indent=2) + "\n")
@@ -267,7 +301,7 @@ def main():
         (profiles / "mcp/identity_fixture.yaml").write_text(
             f'version: 1\nidentity: sha256:{identity}\nrules: [{{action: "*", resource: "*", effect: allow}}]\n')
         tracked = ["opencode.jsonc", ".muagba/permissions", ".opencode/permissions.json",
-                   ".opencode/mcp-permissions", ".opencode/night/settings.json"]
+                   ".opencode/mcp-permissions", ".opencode/night/settings.json", ".opencode/branch-rules.json"]
         subprocess.run(["git", "-C", str(project), "add", *tracked], check=True)
         subprocess.run(["git", "-C", str(project), "-c", "user.name=probe", "-c",
                         "user.email=probe@example.invalid", "-c", "core.hooksPath=/dev/null",

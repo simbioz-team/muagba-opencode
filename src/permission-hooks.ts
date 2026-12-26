@@ -12,7 +12,7 @@ import {
   verifyInvocation, type Policy, type Rule,
 } from "./permissions.ts"
 import {
-  branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell,
+  branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand,
   registeredPushWorktree, shellParts, shellRule, timeoutCommand,
 } from "./policy.ts"
 import { routineShell } from "./routine-shell.ts"
@@ -160,7 +160,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
         logEvent("guard", { hook: "branch-guard", tool: "shell" })
         throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
       }
-      if (event.id && event.messageID && (permissions || /\b(?:push|pr\s+(?:merge|create)|timeout)\b|git -[cC] /.test(command))) {
+      if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {
         if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
         if (calls.size >= 512) calls.delete(calls.keys().next().value!)
         calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
@@ -255,7 +255,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       })
     }
     const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
-    const publication = /\b(?:push|pr\s+(?:merge|create))\b/.test(call?.command ?? raw.join(" "))
+    const publication = isPublicationCommand(call?.command ?? raw.join(" "))
     const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
     const parts = call ? shellParts(call.command) : null
     const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||

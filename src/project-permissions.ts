@@ -2,7 +2,8 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ruleMatches } from "./night.ts"
 
-const effects = ["ask", "deny", "allow"] as const
+// A broad confirmation rule is not an exception to a matching prohibition.
+const effects = ["deny", "ask", "allow"] as const
 type Effect = typeof effects[number]
 export type ProjectPermissions = Record<Effect, string[]> & { version: 2 }
 
