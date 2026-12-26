@@ -42,6 +42,8 @@ const decide = async (command) => {
 }
 
 assert.equal(await decide("git push origin feature/x"), null, "проект не задал правила")
+assert.equal(await decide("git push origin main"), "deny", "старый запрет действует без файла правил")
+assert.equal(await decide("git push origin HEAD:develop"), "deny", "запрет действует для назначения refspec")
 const branchRules = JSON.parse(readFileSync(new URL("../../template/.opencode/branch-rules.json", import.meta.url)))
 branchRules.protected = ["stable","integration"]
 branchRules.delivery.base = "integration"

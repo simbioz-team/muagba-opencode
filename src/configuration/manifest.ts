@@ -192,9 +192,9 @@ export function readProjectConfiguration(
   const manifest = readProjectManifest(root)
   if (!manifest) return undefined
   requireConfigurationSchema(manifest, file, installedVersion, supportedVersions)
-  const layer = (name: string) => {
+  const layer = (name: string, optional = false) => {
     const path = directoryPath(root, `.muagba/${name}`)
-    return { file: path, values: parseConfiguration(readFileSync(path, "utf8"), path) }
+    return { file: path, values: optional && !existsSync(path) ? {} : parseConfiguration(readFileSync(path, "utf8"), path) }
   }
-  return resolveConfiguration(schema, layer(`defaults/${file}`), layer(file))
+  return resolveConfiguration(schema, layer(`defaults/${file}`), layer(file, true))
 }

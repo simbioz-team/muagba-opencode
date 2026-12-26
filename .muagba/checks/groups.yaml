@@ -1,0 +1,8 @@
+# Группы проверок
+#
+# Укажите только изменения относительно базовых настроек MUAGBA.
+# Базовые настройки: ../defaults/checks/groups.yaml
+#
+# Пример:
+# quick: [repository, documentation]
+#

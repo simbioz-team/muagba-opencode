@@ -44,6 +44,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,8 +97,19 @@ def find_file(root: str | os.PathLike | None, fallback: bool = True) -> tuple[Pa
     """(файл, проектный ли он). Без fallback проектный файл обязателен."""
     if root is not None:
         p = project_file(root)
-        if p.is_file():
-            return p, True
+        try:
+            p.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise RulesError(f"{p}: не читается ({e})") from e
+        else:
+            try:
+                if stat.S_ISREG(p.stat().st_mode):
+                    return p, True
+            except OSError as e:
+                raise RulesError(f"{p}: не читается ({e})") from e
+            raise RulesError(f"{p}: ожидается обычный файл")
     if not fallback:
         raise RulesNotFound(f"нет {project_file(root)}")
     p = default_file()
