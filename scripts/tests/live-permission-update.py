@@ -174,8 +174,10 @@ def serve(project, env):
         process.wait(timeout=10)
 
 
-def exercise(project, api, offer):
-    sid = api("session", {"title": "Local update", "location": {"directory": str(project)}})["id"]
+def exercise(project, api, offer, auto):
+    session = api("session", {"title": "Local update", "location": {"directory": str(project)},
+                              "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}]})
+    sid = session["id"]
 
     def active(version):
         for plugin in api("plugin"):
@@ -189,6 +191,14 @@ def exercise(project, api, offer):
 
     eventually(lambda: active(OLD), OLD)
     require(all(c["name"] != COMMAND for c in api("command")), "Command already in baseline")
+    endpoint = f"session/{sid}/permission"
+    request = {"action": "shell", "resources": ["git status"], "save": ["git status"]}
+    question = api(endpoint, request)
+    require(question["effect"] == "ask", "expected initial ask")
+    api(f"{endpoint}/{question['id']}/reply", {"decision": "always"})
+    saved = f"permission/saved?projectID={session['projectID']}"
+    approved = api(saved)
+    require(len(approved) == 1, "missing saved permission")
     offer(NEW)
     # The API accepts configured package targets; the runtime ID
     # "muagba.base" is rejected with InvalidRequestError (HTTP 400).
@@ -224,22 +234,29 @@ def exercise(project, api, offer):
             future.result()
 
     require(not base.exists(), "unexpected write before approval")
-    confirm("enable")
+    confirm("enable" if auto else "")
     require(base.exists() and config.read_bytes() == original, "manual update failed")
     prior = base.read_bytes()
     offer(PATCH)
     api("plugin/update", {"targets": [PACKAGE]})
     eventually(lambda: active(PATCH), PATCH)
-    eventually(lambda: b"compatible update" in base.read_bytes(), "automatic update")
+    if not auto:
+        require(base.read_bytes() == prior, "applied without opt-in")
+        confirm("")
+    eventually(lambda: b"compatible update" in base.read_bytes(), "updated permissions")
+    require(api(saved) == approved, "saved permissions changed after update")
+    permissions = {str(f.relative_to(project)): f.read_bytes() for f in base.parent.rglob("*.yaml")}
     stamp = base.stat().st_mtime_ns
     api(f"session/{sid}/command", {"name": COMMAND, "text": ""})
     require(base.stat().st_mtime_ns == stamp, "repeated update rewrote defaults")
     confirm("rollback")
     require(base.read_bytes() == prior and config.read_bytes() == original, "rollback failed")
-    print("PASS owner form, automatic update, repeat and rollback")
+    require(api(saved) == approved and api(endpoint, request)["effect"] == "allow", "lost saved permission")
+    print("PASS owner form, repeat, rollback, always; auto =", auto)
+    return permissions
 
 
-def main():
+def scenario(auto):
     with tempfile.TemporaryDirectory(prefix="muagba-update-") as directory:
         root = Path(directory).resolve()
         home, project = root / "home", root / "project"
@@ -254,6 +271,8 @@ def main():
             "OPENCODE_DISABLE_MODELS_DEV": "1", "npm_config_offline": "true",
         }
         subprocess.run(["git", "init", "-q"], env=env, cwd=project, check=True)
+        subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=test@example.com",
+                        "commit", "--allow-empty", "-qm", "fixture"], env=env, cwd=project, check=True)
         (project / ".opencode").mkdir()
         template = (ROOT / "template/opencode.jsonc").read_text()
         (project / "opencode.jsonc").write_text(template.replace("{", '{"plugins":["muagba-opencode"],', 1))
@@ -261,8 +280,9 @@ def main():
             del env["npm_config_offline"]
             env.update(npm_config_registry=url, NPM_CONFIG_REGISTRY=url, BUN_CONFIG_REGISTRY=url)
             with serve(project, env) as api:
-                exercise(project, api, offer)
+                return exercise(project, api, offer, auto)
 
 
 if __name__ == "__main__":
-    main()
+    require(scenario(True) == scenario(False), "manual and automatic updates differ")
+    print("PASS identical managed files")
