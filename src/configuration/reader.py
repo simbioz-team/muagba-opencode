@@ -89,11 +89,29 @@ def _source_file(sources, field, fallback):
         field = field.rsplit("/", 1)[0]
 
 
+# ECMAScript WhiteSpace + LineTerminator, and its complement for use inside [].
+_SPACE = r"\x09-\x0d\x20\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_NONSPACE = (r"\x00-\x08\x0e-\x1f\x21-\x9f\xa1-\u167f\u1681-\u1fff\u200b-\u2027"
+             r"\u202a-\u202e\u2030-\u205e\u2060-\u2fff\u3001-\ufefe\uff00-\U0010ffff")
+
+
 def _portable_pattern(pattern):
-    # ECMAScript uses ASCII word/digit classes and a strict end-of-string
-    # anchor. Keep dollar signs in character classes and escaped literals.
-    fragments = r"\\.|(?:\[(?:\\.|[^\\\]])*\])|\$"
-    return "(?a)" + re.sub(fragments, lambda match: r"\Z" if match[0] == "$" else match[0], pattern)
+    escapes = r"\\[\s\S]"
+    fragments = rf"{escapes}|\[(?:{escapes}|[^\\\]])*\]|\$"
+    whitespace = {r"\s": _SPACE, r"\S": _NONSPACE}
+
+    def translate(match):
+        token = match[0]
+        if token.startswith("["):
+            return re.sub(escapes, lambda escape: whitespace.get(escape[0], escape[0]), token)
+        if token == r"\s":
+            return f"[{_SPACE}]"
+        if token == r"\S":
+            return f"[^{_SPACE}]"
+        return r"\Z" if token == "$" else token
+
+    # Keep ASCII word/digit classes and a strict end-of-string anchor.
+    return "(?a)" + re.sub(fragments, translate, pattern)
 
 
 def _portable_patterns(schema):
