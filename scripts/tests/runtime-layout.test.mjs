@@ -6,8 +6,11 @@ import {join} from "node:path"
 import {fileURLToPath} from "node:url"
 import {promisify} from "node:util"
 import {test} from "node:test"
+import {once} from "node:events"
+import {createServer} from "node:http"
 import {orchestration} from "../../src/orchestration.ts"
 import {managed} from "../../src/managed.ts"
+import {createPermissionHooks} from "../../src/permission-hooks.ts"
 import {recordGateFailure} from "../../src/gate.ts"
 import {runtimePaths} from "../../src/shared/runtime-paths.ts"
 
@@ -229,6 +232,26 @@ test("live engines discover late legacy stores, sharing a lock in the real Git c
   assert.throws(() => engine.control(scope, "main-sid", "pause", {}), /Multiple orchestration stores/)
   assert.equal(second.control(scope, "main-sid", "status", {}).paused, false)
   assert.equal(readFileSync(badState, "utf8"), "{truncated")
+
+  const cyclic = {...scope, run: "cyclic-legacy"}
+  const previous = JSON.stringify({runs: [{
+    ...cyclic, coordinator: "broken-sid", steps: [
+      {id: "a", parent: "b", title: "A", attempts: []},
+      {id: "b", parent: "a", title: "B", attempts: []},
+    ],
+  }]})
+  put(badState, previous)
+  put(join(broken, ".opencode/logs/usage.jsonl"), JSON.stringify({
+    ...cyclic, step: "a", id: "cyclic-cost", cost: 0.01,
+    input: 1, output: 1, reasoning: 0, read: 0, write: 0,
+  }) + "\n")
+  assert.equal(engine.control(cyclic, "broken-sid", "status", {}).run, "cyclic-legacy")
+  const isolated = JSON.parse(engine.stats({}, "detail"))
+  assert.ok(isolated.warnings.some(warning => warning.run === cyclic.run && warning.issue === "invalid-parent-hierarchy"))
+  assert.equal(isolated.groups.find(group => group.dimension === "step" && group.key.at(-1) === "parent").recordedUSD, 0.02)
+  assert.equal(isolated.groups.find(group => group.dimension === "step" && group.key.at(-1) === "b"), undefined)
+  assert.ok(isolated.calls.some(row => row.id === "cyclic-cost"))
+  assert.equal(readFileSync(badState, "utf8"), previous)
 })
 
 test("write-once checks a cwd-relative path without touching the protected file", async (t) => {
@@ -254,4 +277,141 @@ test("write-once checks a cwd-relative path without touching the protected file"
   }
   assert.equal(readFileSync(join(worker, "sealed/existing.txt"), "utf8"), "unchanged")
   assert.equal(existsSync(join(worker, "sealed/new.txt")), false)
+
+  const decisions = []
+  const hooks = createPermissionHooks({}, {
+    root: main, main, pluginRoot: join(scripts, ".."), permissions: undefined, projectMode: false,
+    templatePermissions: [], invalidPolicy: () => false, compiledPermissions: () => false,
+    nightMode: () => false, sessionAgent: () => "build", noteMorning: () => {},
+    logEvent: (event, record) => decisions.push({event, ...record}),
+  })
+  const sessionID = "permission-fixture"
+  const source = {id: "tool-call", messageID: "message"}
+  const command = "git -C . status"
+  await hooks.before({sessionID, ...source, tool: "shell", input: {command, workdir: worker}})
+  // Evaluate the request, never call the shell tool body.
+  const request = {sessionID, source, action: "shell", resources: [command], effect: "ask"}
+  await hooks.evaluate(request)
+  assert.equal(request.effect, "ask")
+  assert.deepEqual(decisions, [{event: "permission", session_id: sessionID, action: "shell",
+    effect: "ask", role: "build", cwd: worker}])
+})
+
+test("two plugin instances reserve one actual gate for the same finished writer", {timeout: 12_000}, async (t) => {
+  const tmp = mkdtempSync(join(realpathSync(tmpdir()), "muagba-gate-owner-"))
+  const main = join(tmp, "main")
+  const worker = join(tmp, "worker")
+  const subscriber = join(tmp, "subscriber")
+  let gateCount = 0
+  let pending
+  let firstStarted
+  const started = new Promise(resolve => { firstStarted = resolve })
+  const probe = createServer((_req, res) => {
+    if (++gateCount === 1) {
+      pending = res
+      firstStarted()
+    } else res.writeHead(500).end("duplicate gate")
+  })
+  t.after(() => {
+    probe.closeAllConnections()
+    probe.close()
+    rmSync(tmp, {recursive: true, force: true})
+  })
+  probe.listen(0, "127.0.0.1")
+  await once(probe, "listening")
+
+  mkdirSync(main)
+  git(main, "init", "-q")
+  put(join(main, ".muagba/manifest.json"), "{}")
+  put(join(main, ".gitignore"), "/.muagba/runtime/\n")
+  put(join(main, ".opencode/check.sh"), [
+    "#!/usr/bin/env bash",
+    `node -e 'fetch("http://127.0.0.1:${probe.address().port}/").then(r => { process.exitCode = r.ok ? 0 : 1 })'`,
+    "",
+  ].join("\n"))
+  git(main, "add", ".")
+  git(main, "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "base")
+  const base = git(main, "rev-parse", "HEAD")
+  git(main, "worktree", "add", "-b", "fixture-writer", worker)
+  git(main, "worktree", "add", "--detach", subscriber)
+  git(worker, "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "worker result", "--allow-empty")
+  const engine = orchestration(join(main, ".opencode"), runtimePaths(main))
+  const scope = {task: "T", assignment: "A", run: "one-gate"}
+  const step = {id: "writer", title: "writer", kind: "implementation", risk: [], resources: ["src"]}
+  const model = {providerID: "p", id: "cheap", capabilities: {tools: true}, variants: [{id: "low"}], limit: {context: 8000}}
+  const routing = {version: 1, profiles: {standard: {normal: ["p/cheap#low"]}}}
+  const sessionID = "worker-session"
+  engine.control(scope, "coordinator", "plan", {steps: [step]})
+  const {attempt} = engine.reserve(scope, "coordinator", step.id, routing, [model])
+  engine.patch(scope, "coordinator", step.id, attempt.number, {
+    status: "running", sessionID, directory: worker, branch: "fixture-writer", base,
+  })
+  const info = {
+    projectID: "fixture", agent: attempt.route.agent, model: attempt.route.model, location: {directory: worker},
+  }
+  const ctx = {location: {project: {id: "fixture"}}}
+  const first = managed(ctx, main, async () => []).complete(sessionID, info)
+  const managedURL = new URL("../../src/managed.ts", import.meta.url).href
+  let second
+  try {
+    // No tool body is involved: both instances receive the same successful-session event.
+    await Promise.race([started, first.then(() => assert.fail("verification never started"))])
+    assert.equal(engine.control(scope, "coordinator", "pause", {}).paused, true, "gate does not hold the state lock")
+    assert.equal(engine.finishGate(sessionID, "not-the-owner", "blocked", "unexpected"), false)
+    assert.equal(engine.recoverGate(scope, "coordinator", sessionID), false, "live reservation is not stolen")
+    engine.finish(sessionID, "failed", "late event")
+    assert.equal(engine.worker(sessionID).attempt.status, "running")
+    second = await exec(process.execPath, ["--input-type=module", "-e", `
+      import {managed} from ${JSON.stringify(managedURL)};
+      const instance = managed(JSON.parse(process.argv[2]), process.cwd(), async () => []);
+      if (!await instance.complete(process.argv[1], JSON.parse(process.argv[3]))) process.exitCode = 1;
+    `, sessionID, JSON.stringify(ctx), JSON.stringify(info)], {cwd: subscriber, timeout: 5000})
+    assert.equal(second.stderr, "")
+  } finally {
+    pending?.end("passed")
+    await first
+  }
+  assert.equal(gateCount, 1)
+  assert.equal(engine.worker(sessionID).attempt.status, "checking")
+  assert.equal(engine.worker(sessionID).attempt.gate, "pass")
+
+  const interrupted = {...scope, assignment: "B", run: "interrupted-gate"}
+  const owner = "recovery-coordinator"
+  engine.control(interrupted, owner, "plan", {steps: [step]})
+  const start = (sessionID) => {
+    const {attempt} = engine.reserve(interrupted, owner, step.id, routing, [model])
+    engine.patch(interrupted, owner, step.id, attempt.number, {
+      status: "running", sessionID, directory: worker, branch: "fixture-writer", base,
+    })
+    return attempt.number
+  }
+  const abandoned = "abandoned-worker"
+  assert.equal(start(abandoned), 1)
+  await exec(process.execPath, ["--input-type=module", "-e", `
+    import {managed} from ${JSON.stringify(managedURL)};
+    const instance = managed(JSON.parse(process.argv[2]), process.cwd(), async () => []);
+    if (!instance.engine.reserveGate(process.argv[1])) process.exitCode = 1;
+  `, abandoned, JSON.stringify(ctx)], {cwd: subscriber, timeout: 5000})
+  assert.equal(engine.worker(abandoned).attempt.status, "running")
+  let lookupError = new Error("temporary transport")
+  const reloaded = managed({...ctx, session: {get: async () => { throw lookupError }}}, main, async () => [])
+  let control
+  reloaded.register({add: tool => { if (tool.name === "muagba_run") control = tool.execute }})
+  const resume = () => control({...interrupted, action: "resume"}, {sessionID: owner})
+  await resume()
+  assert.equal(engine.worker(abandoned).attempt.status, "failed")
+  assert.equal(engine.worker(abandoned).attempt.reason, "gate-interrupted")
+  assert.equal(gateCount, 1, "an uncertain old attempt is not silently checked again")
+  engine.control(interrupted, owner, "rework", {
+    step: step.id, attempt: 1, evidence: "confirmed interrupted reservation", reason: "infrastructure",
+  })
+  const disappeared = "missing-worker"
+  assert.equal(start(disappeared), 2)
+  await assert.rejects(resume, /temporary transport/)
+  assert.equal(engine.worker(disappeared).attempt.status, "running")
+  lookupError = Object.assign(new Error("Session not found"), {_tag: "NotFoundError"})
+  await resume()
+  assert.equal(engine.worker(disappeared).attempt.status, "failed")
+  assert.equal(engine.worker(disappeared).attempt.gate, "session-missing")
+  assert.equal(gateCount, 1)
 })

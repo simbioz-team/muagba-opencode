@@ -890,9 +890,11 @@ export default Plugin.define({
                 tokens: info?.tokens,
               })
             }
-            if (managedRun && meta.parentID) {
+            if (meta.parentID) {
               try {
-                if (await managedRun.complete(sessionID, info)) continue
+                const runner = managedRun ?? (!invalidPolicy
+                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions)) : undefined)
+                if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })
                 continue

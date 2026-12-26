@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import { hostname } from "node:os"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
@@ -15,6 +16,7 @@ type Attempt = {
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
+  gateClaim?: {id: string; host: string; pid: number}
 }
 export type Run = Scope & {
   coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean
@@ -38,17 +40,31 @@ function validate(steps: Step[], limit: number) {
     if (select(s).writer && !s.resources?.length) throw new Error(`List shared files/resources for ${s.id}`)
     for (const value of s.resources ?? []) if (!value.trim()) throw new Error("Empty resource")
   }
-  for (const edges of [(s: Step) => s.needs ?? [], (s: Step) => s.parent ? [s.parent] : []]) {
-    const done = new Set<string>()
-    function visit(id: string, path: Set<string>) {
-      if (done.has(id)) return
-      if (!ids.has(id) || path.has(id)) throw new Error(`Unknown or cyclic step: ${id}`)
-      path.add(id)
-      for (const child of edges(ids.get(id)!)) visit(child, path)
-      path.delete(id)
-      done.add(id)
-    }
-    for (const id of ids.keys()) visit(id, new Set())
+  validateEdges(ids, s => s.needs ?? [])
+  validateEdges(ids, parentsOf)
+}
+
+const parentsOf = (step: Step) => step.parent ? [step.parent] : []
+
+function validateEdges(ids: Map<string, Step>, edges: (step: Step) => string[]) {
+  const done = new Set<string>()
+  const path = new Set<string>()
+  function visit(id: string) {
+    if (done.has(id)) return
+    const step = ids.get(id)
+    if (!step || path.has(id)) throw new Error(`Unknown or cyclic step: ${id}`)
+    path.add(id)
+    for (const child of edges(step)) visit(child)
+    path.delete(id)
+    done.add(id)
+  }
+  for (const id of ids.keys()) visit(id)
+}
+
+function ownerExited({host, pid}: NonNullable<Attempt["gateClaim"]>) {
+  if (host !== hostname() || !Number.isSafeInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return false } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH"
   }
 }
 
@@ -200,24 +216,71 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         Object.assign(a, {status:"failed", ended:Date.now(), reason:"interrupted-before-prompt"})
       })
     },
+    reserveGate(sessionID: string) {
+      return update(state => {
+        const w = worker(state, sessionID)
+        if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+            !w.attempt.route.writer || w.attempt.gateClaim) return undefined
+        const id = randomUUID()
+        w.attempt.gateClaim = {id, host: hostname(), pid: process.pid}
+        return {id, attempt: w.attempt}
+      })
+    },
+    finishGate(sessionID: string, claim: string, status: "checking" | "blocked" | "failed",
+      gate: string, head?: string, gateFailure?: GateFailure) {
+      return update(state => {
+        const w = worker(state, sessionID)
+        if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+            w.attempt.gateClaim?.id !== claim) return false
+        delete w.attempt.gateClaim
+        Object.assign(w.attempt, {status, gate, head, gateFailure, ended: Date.now()})
+        return true
+      })
+    },
+    recoverGate(scope: Scope, coordinator: string, sessionID: string) {
+      return update(state => {
+        const run = find(state, scope, coordinator)
+        const w = worker(state, sessionID)
+        if (!w || w.run !== run || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+            !w.attempt.gateClaim || !ownerExited(w.attempt.gateClaim)) return false
+        delete w.attempt.gateClaim
+        Object.assign(w.attempt, {status: "failed", gate: "interrupted", reason: "gate-interrupted", ended: Date.now()})
+        return true
+      })
+    },
     finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string, gateFailure?: GateFailure) {
       if (!active(worker(loadHistory(), sessionID)?.attempt)) return
       update(state => {
         const w = worker(state, sessionID)
-        if (w && active(w.attempt)) Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
+        if (w && active(w.attempt) && !w.attempt.gateClaim)
+          Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
       })
     },
     stats(filter: UsageFilter, format: string, prices?: Prices) {
       const parents = new Map<string, string>()
       const steps = new Map<string, Step>()
       const {runs, usage} = store.snapshot()
+      const seen = new Set<string>()
+      const warnings: (Scope & {issue: string})[] = []
       // Canonical records come first. A duplicate legacy scope cannot
       // overwrite the known title or parent of that run's steps.
-      for (const r of runs) for (const s of r.steps) {
-        const key = JSON.stringify([r.task,r.assignment,r.run,s.id])
-        if (steps.has(key)) continue
-        if (s.parent) parents.set(key, s.parent)
-        steps.set(key, s)
+      for (const r of runs) {
+        const scope = JSON.stringify(scopeOf(r))
+        if (seen.has(scope)) continue
+        seen.add(scope)
+        try {
+          const ids = new Map(r.steps.map(s => [s.id, s]))
+          if (ids.size !== r.steps.length) throw new Error("Duplicate step")
+          validateEdges(ids, parentsOf)
+        } catch {
+          warnings.push({...scopeOf(r), issue: "invalid-parent-hierarchy"})
+          continue
+        }
+        for (const s of r.steps) {
+          const key = JSON.stringify([r.task,r.assignment,r.run,s.id])
+          if (s.parent) parents.set(key, s.parent)
+          steps.set(key, s)
+        }
       }
       const result = report(usage, parents, filter, prices)
       if (format === "csv") return csv(result.calls)
@@ -226,7 +289,8 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         const step = steps.get(JSON.stringify(group.key))
         if (step) Object.assign(group, {title:step.title, kind:step.kind, parent:step.parent})
       }
-      return JSON.stringify(format === "detail" ? result : { total: result.total, groups: result.groups })
+      const output = format === "detail" ? result : { total: result.total, groups: result.groups }
+      return JSON.stringify(warnings.length ? {...output, warnings} : output)
     },
   }
 }
