@@ -96,6 +96,14 @@ const sameOwner = (a: ProcessOwner | undefined, b: ProcessOwner | undefined) =>
   !!a && !!b && a.pid === b.pid && a.uid === b.uid && a.boot === b.boot &&
   a.namespace === b.namespace && a.start === b.start
 
+export function annotateSteps(groups: {dimension: string; key: unknown[]}[], steps: Map<string, Step>) {
+  for (const group of groups) {
+    if (group.dimension !== "step") continue
+    const step = steps.get(JSON.stringify(group.key))
+    if (step) Object.assign(group, {title:step.title, kind:step.kind, parent:step.parent})
+  }
+}
+
 export function orchestration(dir: string, paths?: RuntimePaths) {
   const store = orchestrationStore<Run, Usage, Direct>(dir, paths, (row): row is Run => {
     const run = row as Run | null
@@ -163,6 +171,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
   const collect = usageCollector(binding, store.appendUsage)
   return {
     collect,
+    binding,
     hasState: store.hasState,
     snapshot: store.snapshot,
     directWorkers: () => loadHistory().direct ?? [],
@@ -360,7 +369,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
       })
     },
-    stats(filter: UsageFilter, format: string, prices?: Prices) {
+    accounting() {
       const parents = new Map<string, string>()
       const steps = new Map<string, Step>()
       const {runs, usage} = store.snapshot()
@@ -386,13 +395,13 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           steps.set(key, s)
         }
       }
+      return {usage, parents, steps, warnings}
+    },
+    stats(filter: UsageFilter, format: string, prices?: Prices) {
+      const {usage, parents, steps, warnings} = this.accounting()
       const result = report(usage, parents, filter, prices)
       if (format === "csv") return csv(result.calls)
-      for (const group of result.groups) {
-        if (group.dimension !== "step") continue
-        const step = steps.get(JSON.stringify(group.key))
-        if (step) Object.assign(group, {title:step.title, kind:step.kind, parent:step.parent})
-      }
+      annotateSteps(result.groups, steps)
       const output = format === "detail" ? result : { total: result.total, groups: result.groups }
       return JSON.stringify(warnings.length ? {...output, warnings} : output)
     },
