@@ -26,7 +26,7 @@
 | [Разрешения MUAGBA](permissions.md) | spec | feature | active | Правила автономной работы, доступа агентов и проверки ночного режима. | #permissions #night #opencode |
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
 | [Действующие технические ограничения MUAGBA](reference/current-implementation.md) | reference | foundation | active | Правила работы с текущими хуками, каркасом и выпуском. | #foundation #opencode |
-| [Переход с MUAGBA v0.6.1 на v0.6.2](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
+| [Переход с MUAGBA v0.6.1 на v0.7.0](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
 | [Размещение служебных данных MUAGBA](reference/runtime-layout.md) | reference | feature-derived | active | Области хранения, чтение исторических данных и границы перехода. | #runtime #worktree |
 | [Архитектура и структура MUAGBA](structure.md) | spec | foundation | active | Границы подсистем, конфигурация и размещение кода и данных. | #foundation #architecture |
 | [Технологический стек MUAGBA](tech-stack.md) | spec | foundation | active | Поддерживаемые технологии, версии и требования к зависимостям. | #foundation #tech-stack |
