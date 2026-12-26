@@ -193,7 +193,7 @@ export default Plugin.define({
       async sessionID => ctx.session.get({sessionID}))
     const nightMode = launch.isNight
     const policy = await permissionService(ctx, {
-      root, main, connection, night:nightMode, projectMode:!!projectPermissions, session:id => sessions.get(id),
+      root, main, paths, connection, night:nightMode, projectMode:!!projectPermissions, session:id => sessions.get(id),
       binding:id => managedRun?.engine.binding(id), usage:() => usage, defer: noteMorning,
     })
     const profile = policy.layers ? undefined : launch.restriction
