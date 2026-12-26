@@ -13,7 +13,7 @@ import { hasCompiledPermissions, readPermissionRules, syncPermissions } from "./
 import { collectPermissionSources } from "./permission-sources.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
-import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, timeoutCommand } from "./policy"
+import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand, registeredPushWorktree, shellParts, shellRule, timeoutCommand } from "./policy"
 import { BranchRulesError, loadRules, planDispatch } from "./branches"
 import { managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
@@ -274,7 +274,7 @@ export default Plugin.define({
           logEvent("guard", { hook: "branch-guard", tool: "shell" })
           throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
         }
-        if (event.id && event.messageID && (permissions || /\b(?:push|pr\s+(?:merge|create)|timeout)\b|git -[cC] /.test(command))) {
+        if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {
           if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
           if (calls.size >= 512) calls.delete(calls.keys().next().value!)
           calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
@@ -337,7 +337,7 @@ export default Plugin.define({
         })
       }
       const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
-      const publication = /\b(?:push|pr\s+(?:merge|create))\b/.test(call?.command ?? raw.join(" "))
+      const publication = isPublicationCommand(call?.command ?? raw.join(" "))
       const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
       const parts = call ? shellParts(call.command) : null
       const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||

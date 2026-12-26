@@ -172,6 +172,10 @@ function runPolicy(script: string, input: string, cwd: string,
   })
 }
 
+export function isPublicationCommand(command: string): boolean {
+  return /\b(?:push|pr\s+(?:merge|create))\b/.test(command)
+}
+
 // The live hook passes the whole shell command to the single validator.
 // The resource-only form remains useful for evaluating individual requests.
 export async function evaluateBranchPolicy(
@@ -182,7 +186,7 @@ export async function evaluateBranchPolicy(
   if (!existsSync(policy)) return null
   let best: PolicyDecision | null = null
   const parts = options.command === undefined ? resources.flatMap(r => shellParts(r) ?? [r]) : [options.command]
-  const publication = parts.some(p => /\b(?:push|pr\s+(?:merge|create))\b/.test(p))
+  const publication = parts.some(isPublicationCommand)
   for (const resource of parts) {
     const command = options.command === undefined ? resource.replace(/ +2>&1$/, "") : resource
     const result = await runPolicy(
