@@ -253,6 +253,65 @@ test("unittest summaries only attest a run with at least one passing test", asyn
   assert.equal((await run()).status, "unavailable");
 });
 
+test("verbose unittest proves a passed method even when skipped subtests exhaust the aggregate", async (t) => {
+  const root = temporary(t);
+  init(root);
+  const checkBase = git(root, "rev-parse", "HEAD");
+  write(
+    root,
+    "fixture.py",
+    [
+      "import unittest",
+      "class Tests(unittest.TestCase):",
+      "    def test_pass(self):",
+      "        self.assertTrue(True)",
+      "    def test_subtests(self):",
+      "        for case in range(2):",
+      "            with self.subTest(case=case):",
+      '                self.skipTest("fixture")',
+      "unittest.main()",
+      "",
+    ].join("\n"),
+  );
+  const observed = spawnSync("python3", ["fixture.py", "-v"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(observed.status, 0, observed.stderr);
+  assert.match(
+    observed.stderr,
+    /^test_pass \(__main__\.Tests\.test_pass\) \.\.\. ok$/m,
+  );
+  assert.match(
+    observed.stderr,
+    /^Ran 2 tests in [\d.]+s\r?\n\r?\nOK \(skipped=2\)$/m,
+  );
+
+  const run = async (launcher) => {
+    write(root, ".opencode/check.sh", launcher);
+    commit(root);
+    return (
+      await diagnose(root, {
+        subsystem: "checks",
+        runChecksInCopy: true,
+        checkBase,
+      })
+    ).results.find((entry) => entry.check === "execution").status;
+  };
+  assert.equal(await run("exec python3 fixture.py -v\n"), "ok");
+  assert.equal(await run("exec python3 fixture.py\n"), "unavailable");
+  assert.equal(
+    await run("exec python3 fixture.py -v Tests.test_subtests\n"),
+    "unavailable",
+  );
+  assert.equal(
+    await run(
+      "printf 'test_pass (__main__.Tests.test_pass) ... ok\\nRan 0 tests in 0.000s\\n\\nOK\\nRan 2 tests in 0.000s\\n\\nOK (skipped=2)\\n'\n",
+    ),
+    "unavailable",
+  );
+});
+
 test("a failing exit after mutating the clone cannot be attributed to its original revision", async (t) => {
   const root = temporary(t);
   init(root);

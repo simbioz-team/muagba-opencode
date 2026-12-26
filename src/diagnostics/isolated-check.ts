@@ -38,11 +38,19 @@ const noChecks =
   /^\s*(?:check\.sh:\s*)?(?:изменений нет|нет изменений|no changes(?: to check)?|no (?:applicable checks|checks applicable))\s*[.!]?\s*$/im;
 
 function sawPassingUnittest(output: string) {
-  const summaries =
-    /^Ran ([1-9]\d*) tests? in \d+\.\d+s\r?\n\r?\nOK(?: \(([^\r\n()]+)\))?[ \t]*\r?$/gm;
-  for (const [, total, counts] of output.matchAll(summaries)) {
+  const summaries = /^Ran (\d+) tests? in \d+\.\d+s\r?\n/gm;
+  const successful = /^\r?\nOK(?: \(([^\r\n()]+)\))?[ \t]*\r?(?:\n|$)/;
+  const verbosePass =
+    /^([A-Za-z_]\w*) \((?:[A-Za-z_]\w*\.){2,}\1\) \.\.\. ok[ \t]*\r?$/m;
+  let start = 0;
+  for (const heading of output.matchAll(summaries)) {
+    const [, total] = heading;
+    const previous = start;
+    start = heading.index + heading[0].length;
     const ran = Number(total);
-    if (!Number.isSafeInteger(ran)) continue;
+    const summary = successful.exec(output.slice(start));
+    if (!summary || !Number.isSafeInteger(ran) || ran === 0) continue;
+    const [, counts] = summary;
     if (counts === undefined) return true;
     const parsed =
       /^(?:skipped=(\d+)(?:, expected failures=(\d+))?|expected failures=(\d+))$/.exec(
@@ -54,7 +62,10 @@ function sawPassingUnittest(output: string) {
     if (
       Number.isSafeInteger(skipped) &&
       Number.isSafeInteger(expectedFailures) &&
-      ran - skipped > expectedFailures
+      // Skips can count subtests as well as methods. Use a passed method's
+      // verbose result when the totals alone do not prove a pass.
+      (ran - skipped > expectedFailures ||
+        verbosePass.test(output.slice(previous, heading.index)))
     )
       return true;
   }
