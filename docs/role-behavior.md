@@ -1,7 +1,7 @@
 ---
 title: Поведение агентов MUAGBA и оценка качества
 type: spec
-status: draft
+status: active
 tier: feature
 updated: 2026-12-27
 tags: [agents, evaluation, opencode]
