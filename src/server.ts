@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
 import { runtimePaths } from "./shared/runtime-paths.ts"
+import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
@@ -414,6 +415,20 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions))
+    const usage = paths && (paths.journal || managedRun) ? usageService({
+      root, paths, projectID, models:listModels, engine:managedRun?.engine,
+      session: sessionID => ctx.session.get({sessionID}),
+      warn: operation => {
+        logEvent("usage_error", {operation})
+        if (!paths?.journal) console.warn(`MUAGBA: usage ${operation} failed`)
+      },
+    }) : undefined
+    if (usage) {
+      await ctx.tool.hook("execute.after", usage.tracker.observe)
+      await ctx.session.hook?.("model.request", async ({sessionID, agent, model, kind}) => {
+        await usage.request({sessionID, agent, model, kind})
+      })
+    }
     const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
       await ctx.tool.hook("execute.before", (event: any) => {
@@ -436,6 +451,7 @@ export default Plugin.define({
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
       managedRun?.register(editor)
+      if (usage) editor.add(usage.tool)
       editor.add({
         name: "muagba_dispatch",
         description:
@@ -688,13 +704,19 @@ export default Plugin.define({
       try {
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
           const data: any = (e as any).data ?? {}
+          if (usage && data.sessionID) {
+            try { void usage.record(e) } catch { logEvent("usage_error", {operation:"collect"}) }
+          }
           if (data.sessionID && ["session.execution.failed","session.execution.interrupted",
               "session.execution.succeeded","session.deleted"].includes(e.type))
             await direct.finish(data.sessionID).catch(error =>
               logEvent("dispatch_error", { session_id:data.sessionID, error:String(error) }))
           if (managedRun && data.sessionID) {
             try {
-              managedRun.engine.collect(e)
+              // Keep the legacy stream consumed by task-progress and engine.stats.
+              if (e.location?.directory === root &&
+                  (e.type.startsWith("session.step.") || e.type === "session.compaction.ended"))
+                managedRun.engine.collect(e)
               if (e.type === "session.execution.failed" || e.type === "session.execution.interrupted")
                 managedRun.engine.finish(data.sessionID, "failed", e.type)
             } catch (error) {

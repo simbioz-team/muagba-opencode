@@ -12,14 +12,24 @@ export type Usage = Binding & {
 
 // A session's totals are cumulative. Only per-call events are additive.
 export function usageCollector(binding: (id: string) => Binding | undefined, save: (row: Usage) => void) {
-  const starts = new Map<string, { model: ModelRef; started: number; binding?: Binding }>()
+  const collect = callCollector(binding)
+  return (event: any) => {
+    const call = collect(event)
+    if (call?.owner && !call.row.missingTokens) save({...call.owner, ...call.row})
+  }
+}
+
+export function callCollector(binding: (id: string) => Binding | undefined) {
+  const starts = new Map<string, { model: ModelRef; agent?: string; started: number; binding?: Binding }>()
   return (event: any) => {
     const { type, data, created } = event
+    if (!data?.sessionID) return
     const key = `${data.sessionID}:${data.assistantMessageID}`
     if (type === "session.step.started") {
+      if (!data.assistantMessageID || starts.has(key)) return
       const owner = binding(data.sessionID)
       // The tool creating the plan can be called between step.started and step.ended.
-      starts.set(key, { model: data.model, started: data.started, binding: owner })
+      starts.set(key, { model: data.model, agent: data.agent, started: data.started, binding: owner })
       if (starts.size > 1024) starts.delete(starts.keys().next().value!)
       return
     }
@@ -27,19 +37,22 @@ export function usageCollector(binding: (id: string) => Binding | undefined, sav
     // Compaction also emits usage.recorded: charge it only once.
     if (!step && type !== "session.usage.recorded" && type !== "session.compaction.ended") return
     if (type === "session.usage.recorded" && data.source === "compaction") return
+    if (!(step ? data.assistantMessageID : event.id)) return
     const start = step ? starts.get(key) : undefined
     if (step) starts.delete(key)
     const owner = start?.binding ?? binding(data.sessionID)
-    if (!owner || !data.tokens || !(step ? data.assistantMessageID : event.id)) return
-    const { input, output, reasoning, cache } = data.tokens
-    save({
-      ...owner, id: step ? key : event.id, at: created,
-      source: step ? "assistant" : data.source ?? "compaction",
-      model: modelName(start?.model ?? data.model),
+    const { input = 0, output = 0, reasoning = 0, cache } = data.tokens ?? {}
+    const model: ModelRef | undefined = start?.model ?? data.model
+    return {owner, model, agent: start?.agent ?? data.agent, row: {
+      id: step ? key : event.id, at: created,
+      source: step ? "assistant" : type === "session.compaction.ended" ? "compaction" : data.source ?? "compaction",
+      model: modelName(model),
       cost: Number.isFinite(data.cost) ? data.cost : null,
-      input, output, reasoning, read: cache.read, write: cache.write,
+      input, output, reasoning, read: cache?.read ?? 0, write: cache?.write ?? 0,
+      started: start?.started, failed: type === "session.step.failed" || data.finish === "error",
+      missingTokens: !data.tokens,
       durationMs: start ? created - start.started : undefined,
-    })
+    }}
   }
 }
 

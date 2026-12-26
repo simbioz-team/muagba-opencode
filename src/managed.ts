@@ -389,17 +389,6 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           return json(engine.control(input, coordinator, input.action, input, configured))
         },
       })
-      editor.add({
-        name: "muagba_cost", description: "Recorded usage by task, run, step, attempt, role, model and variant. Optional detail or CSV.",
-        input: schema({...scope, from: {type:"integer",description:"Inclusive Unix milliseconds"},
-          until:{type:"integer",description:"Exclusive Unix milliseconds"},
-          format: {type:"string",enum:["summary","detail","csv"]}}),
-        execute: async ({format, ...filter}: any) => {
-          const catalog = await models().catch(() => [])
-          const prices = new Map(catalog.map(m => [`${m.providerID}/${m.id}`, m.cost] as const))
-          return {content:engine.stats(filter, format, prices)}
-        },
-      })
     },
   }
 }
