@@ -54,3 +54,9 @@ template-sync:
   timeout: 90
   severity: blocking
   paths: ['template/**', 'sync/**', 'scripts/template_sync.py']
+
+release-package:
+  command: [python3, tests/e2e/release_package.py]
+  requires: [node]
+  timeout: 360
+  severity: blocking

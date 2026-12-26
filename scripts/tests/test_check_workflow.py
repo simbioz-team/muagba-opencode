@@ -26,6 +26,15 @@ def test_documentation_pr_does_not_run_code_suites():
     assert select_checks(configuration, "merge_to_main", ["docs/workflow.md"]) == configuration["groups"]["full"]
 
 
+def test_release_package_check_is_blocking_and_not_part_of_develop():
+    configuration = load_configuration(ROOT)
+    name = "release-package"
+    assert name in select_checks(configuration, "merge_to_main", ["docs/workflow.md"])
+    assert name in configuration["groups"][configuration["readiness"]["release"]["group"]]
+    assert name not in select_checks(configuration, "merge_to_develop", ["unknown/path"])
+    assert configuration["checks"][name]["severity"] == "blocking"
+
+
 def test_unknown_files_use_the_configured_group_and_ts_uses_affected_tests():
     configuration = load_configuration(ROOT)
     assert select_checks(configuration, "merge_to_develop", ["new-extension/file.txt"]) == configuration["groups"]["ready"]

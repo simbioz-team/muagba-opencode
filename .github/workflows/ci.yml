@@ -49,6 +49,8 @@ jobs:
           printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
           npm=$(python3 -c 'import json, sys; print(json.dumps(any("node" in item["requires"] for item in json.load(sys.stdin))))' <<< "$plan")
           printf 'npm=%s\n' "$npm" >> "$GITHUB_OUTPUT"
+          release_package=$(python3 -c 'import json, sys; print(json.dumps(any(item["check"] == "release-package" for item in json.load(sys.stdin))))' <<< "$plan")
+          printf 'release_package=%s\n' "$release_package" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         if: steps.plan.outputs.npm == 'true'
@@ -59,6 +61,13 @@ jobs:
       - name: Пакеты Node.js
         if: steps.plan.outputs.npm == 'true'
         run: npm ci --no-audit --no-fund
+
+      - name: OpenCode для проверки релизного пакета
+        if: steps.plan.outputs.release_package == 'true'
+        run: |
+          prefix="$RUNNER_TEMP/muagba-release-runtime"
+          npm install --global --prefix "$prefix" --no-audit --no-fund @opencode/cli@2.6.7
+          printf '%s\n' "$prefix/bin" >> "$GITHUB_PATH"
 
       - name: Выполнение проверок
         env:
