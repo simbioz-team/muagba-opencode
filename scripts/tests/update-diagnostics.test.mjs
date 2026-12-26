@@ -11,16 +11,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { resolveConfiguration } from "../../src/configuration/index.ts";
 import { setupProjectConfiguration } from "../../src/configuration/setup.ts";
-import {
-  diagnose,
-  identify,
-  runningPackageRoot,
-} from "../../src/diagnostics/index.ts";
-import { previewUpdate } from "../../src/updates/index.ts";
+import { diagnosticPackageFixture } from "./diagnostics-fixture.mjs";
 
 const git = (root, ...args) =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -46,6 +40,10 @@ for (const name of Object.keys(process.env))
   )
     delete process.env[name];
 after(() => rmSync(testHome, { force: true, recursive: true }));
+const {
+  diagnostics: { diagnose, identify, runningPackageRoot },
+  updates: { previewUpdate },
+} = await diagnosticPackageFixture(testHome);
 const repo = (root) => {
   mkdirSync(root, { recursive: true });
   git(root, "init", "-qb", "main");
@@ -61,10 +59,10 @@ const result = (report, subsystem, check) =>
   report.results.find(
     (item) => item.subsystem === subsystem && item.check === check,
   );
-const cli = (file, args) =>
+const cli = (args) =>
   spawnSync(
     process.execPath,
-    [fileURLToPath(new URL(file, import.meta.url)), ...args],
+    [join(runningPackageRoot, "src/diagnostics/cli.ts"), ...args],
     {
       encoding: "utf8",
     },
@@ -122,13 +120,13 @@ test("selected gate is read-only by default and records an opt-in run in the rep
   write(root, ".opencode/routing.json", "bad");
   commit(root, "control copy");
   const args = ["--project", root, "--subsystem", "checks"];
-  const inspect = cli("../../src/diagnostics/cli.ts", args);
+  const inspect = cli(args);
   assert.equal(inspect.status, 3, inspect.stderr);
   const passive = JSON.parse(inspect.stdout);
   assert.equal(result(passive, "checks", "execution").status, "unavailable");
   assert.ok(passive.results.every((entry) => entry.subsystem === "checks"));
   const activeArgs = [...args, "--run-checks-in-copy", "--check-base", base];
-  const active = cli("../../src/diagnostics/cli.ts", activeArgs);
+  const active = cli(activeArgs);
   assert.equal(active.status, 0, active.stderr);
   const execution = result(JSON.parse(active.stdout), "checks", "execution");
   assert.equal(execution.status, "ok");
@@ -137,9 +135,9 @@ test("selected gate is read-only by default and records an opt-in run in the rep
   assert.equal(git(root, "status", "--porcelain"), "");
 
   write(root, ".opencode/check.sh", "exit 4\n");
-  assert.equal(cli("../../src/diagnostics/cli.ts", activeArgs).status, 3);
+  assert.equal(cli(activeArgs).status, 3);
   commit(root, "broken launcher");
-  assert.equal(cli("../../src/diagnostics/cli.ts", activeArgs).status, 1);
+  assert.equal(cli(activeArgs).status, 1);
 });
 
 test("configured access refusal, integration failure and absent runtime evidence are distinct", async (t) => {

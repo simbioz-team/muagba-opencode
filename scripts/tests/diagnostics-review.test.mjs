@@ -11,14 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
-import {
-  diagnose,
-  identify,
-  runningPackageRoot,
-} from "../../src/diagnostics/index.ts";
-import { previewUpdate } from "../../src/updates/index.ts";
+import { diagnosticPackageFixture } from "./diagnostics-fixture.mjs";
 
 const git = (root, ...args) =>
   execFileSync("git", ["-C", root, ...args], {
@@ -67,6 +61,10 @@ for (const name of Object.keys(process.env))
   )
     delete process.env[name];
 after(() => rmSync(testHome, { force: true, recursive: true }));
+const {
+  diagnostics: { diagnose, identify, runningPackageRoot },
+  updates: { previewUpdate },
+} = await diagnosticPackageFixture(testHome);
 
 test("identify binds default HOME, XDG and supported overlays without publishing the values", (t) => {
   const tmp = temporary(t);
@@ -74,9 +72,7 @@ test("identify binds default HOME, XDG and supported overlays without publishing
   init(root);
   const home = join(tmp, "home");
   const xdg = join(tmp, "xdg");
-  const cli = fileURLToPath(
-    new URL("../../src/diagnostics/cli.ts", import.meta.url),
-  );
+  const cli = join(runningPackageRoot, "src/diagnostics/cli.ts");
   const capture = (extra = {}) =>
     spawnSync(process.execPath, [cli, "--project", root, "--identify"], {
       encoding: "utf8",
@@ -362,25 +358,40 @@ test("runtime evidence cannot cross checkouts, package bytes or changed local se
       .status,
     "unavailable",
   );
-  assert.equal(
-    (
-      await run(root, {
-        identity: {
-          ...identity,
-          package: { ...identity.package, digest: "wrong" },
-        },
-        integrations: { localTest: "connected" },
-      })
-    ).status,
-    "unavailable",
+  const marker = write(
+    runningPackageRoot,
+    "src/fixture-build.txt",
+    "changed package bytes",
   );
-  write(root, ".muagba/local/config.yaml", "value: test-token-never-print\n");
-  assert.equal(identify(root).dirty, false);
-  assert.notEqual(identify(root).settingsDigest, identity.settingsDigest);
-  assert.ok(!JSON.stringify(identify(root)).includes("test-token-never-print"));
+  t.after(() => rmSync(marker));
+  const updatedPackage = identify(root);
+  assert.notEqual(updatedPackage.package.digest, identity.package.digest);
+  assert.equal(updatedPackage.settingsDigest, identity.settingsDigest);
   assert.equal(
     (await run(root, { identity, integrations: { localTest: "connected" } }))
       .status,
+    "unavailable",
+  );
+  assert.equal(
+    (
+      await run(root, {
+        identity: updatedPackage,
+        integrations: { localTest: "connected" },
+      })
+    ).status,
+    "ok",
+  );
+  write(root, ".muagba/local/config.yaml", "value: test-token-never-print\n");
+  assert.equal(identify(root).dirty, false);
+  assert.notEqual(identify(root).settingsDigest, updatedPackage.settingsDigest);
+  assert.ok(!JSON.stringify(identify(root)).includes("test-token-never-print"));
+  assert.equal(
+    (
+      await run(root, {
+        identity: updatedPackage,
+        integrations: { localTest: "connected" },
+      })
+    ).status,
     "unavailable",
   );
   const fresh = identify(root);
