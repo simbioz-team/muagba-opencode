@@ -62,9 +62,14 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
     messages.push(JSON.parse(body))
     res.writeHead(200, {"content-type": "text/event-stream"})
     const base = {id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "test"}
+    const probe = messages.at(-1).tools?.some(tool => tool.function.name === "shell") &&
+      !messages.slice(0,-1).some(m => m.tools?.some(tool => tool.function.name === "shell"))
+    const call = {index:0, id:"call_2614", type:"function", function:{name:"shell",
+      arguments:JSON.stringify({command:"git status secret-fixture-2614", description:"permission fixture"})}}
     for (const data of [
-      {choices: [{index: 0, delta: {role: "assistant", content: modelText}, finish_reason: null}]},
-      {choices: [{index: 0, delta: {}, finish_reason: "stop"}]},
+      {choices: [{index: 0, delta: probe ? {role:"assistant", tool_calls:[call]} :
+        {role: "assistant", content: modelText}, finish_reason: null}]},
+      {choices: [{index: 0, delta: {}, finish_reason: probe ? "tool_calls" : "stop"}]},
       {choices: [], usage: {prompt_tokens: 32, completion_tokens: 8, total_tokens: 40}},
     ]) res.write(`data: ${JSON.stringify({...base, ...data})}\n\n`)
     res.end("data: [DONE]\n\n")
@@ -78,6 +83,12 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
   git(main, "init", "-q")
   put(join(main, ".gitignore"), Buffer.concat([ignored, Buffer.from("\n/.opencode/\n/.claude/\n/opencode.jsonc\n")]))
   put(join(main, ".muagba/manifest.json"), "{}")
+  put(join(main, ".muagba/permissions/base.yaml"), `version: 1
+allow:
+  - shell: "git *"
+deny:
+  - shell: "git status *"
+`)
   const config = JSON.stringify({
     plugins: [unpacked],
     model: "fixture/test", smallModel: "fixture/test",
@@ -122,11 +133,24 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
     const req = {signal: AbortSignal.timeout(12_000)}
     await client.location.get({location: {directory: main}}, req)
     const {id: sessionID} = await client.session.create({
+      permissions: [{action:"shell",resource:"git *",effect:"allow"}],
       model: {providerID: "fixture", id: "test"},
       location: {directory: linked},
     }, req)
     await client.session.prompt({sessionID, text: "One fixture turn"}, req)
     await client.experimental.session.wait({sessionID}, req)
+    assert.ok(messages.some(m => m.messages.some(item => item.tool_call_id === "call_2614" &&
+      String(item.content).includes("запрещено (.muagba/permissions/base.yaml)"))))
+    assert.deepEqual(await client.permission.list({sessionID}, req), [])
+    const auditDir = join(main, ".muagba/runtime/logs/permission-audit")
+    const audit = await eventually(() => existsSync(auditDir) && readdirSync(auditDir)
+      .map(name => readFileSync(join(auditDir, name), "utf8")).join(""),
+      "Нет журнала разрешений", 1500)
+    assert.ok(!audit.includes("secret-fixture-2614"))
+    const records = audit.trim().split("\n").map(line => JSON.parse(line))
+    const refusal = records.find(row => row.session === sessionID && row.decision === "deny")
+    assert.equal(refusal?.operation, "git.status")
+    assert.deepEqual(refusal.rules.map(r => r.group), ["allow", "deny"])
     const turns = () => existsSync(journal) ? readFileSync(journal, "utf8").trim().split("\n").map(line =>
       JSON.parse(line)).filter(row => row.event === "turn" && row.session_id === sessionID) : []
     await eventually(() => turns().length, "No turn in the common journal")

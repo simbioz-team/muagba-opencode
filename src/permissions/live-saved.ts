@@ -1,0 +1,31 @@
+import { lstatSync, readFileSync, realpathSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { ruleMatches } from "../night.ts"
+import { shellParts } from "../policy.ts"
+
+// PermissionDomain in 2.6.7 lacks saved.list. Consult the current service
+// directly, never a project URL or a possibly stale MUAGBA snapshot.
+export async function savedByService(projectID: string | undefined, action: string, resources: string[]) {
+  if (!projectID || !resources.length) return false
+  try {
+    const path = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "opencode/service.json")
+    const stat = lstatSync(path)
+    if (!stat.isFile() || stat.uid !== process.getuid!() || stat.mode & 0o077 || realpathSync(path) !== path) return false
+    const registration = JSON.parse(readFileSync(path,"utf8"))
+    if (registration.pid !== process.pid || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(registration.url) ||
+        typeof registration.password !== "string" || !registration.password) return false
+    const url = new URL("/api/permission/saved", registration.url)
+    url.searchParams.set("projectID", projectID)
+    const response = await fetch(url, {redirect:"error", signal:AbortSignal.timeout(1500),
+      headers:{authorization:`Basic ${Buffer.from("opencode:"+registration.password).toString("base64")}`}})
+    if (!response.ok) return false
+    const rules = await response.json() as {projectID:string; action:string; resource:string}[]
+    return resources.every(resource => {
+      if (action === "shell" && shellParts(resource)?.length !== 1) return false
+      return rules.some(rule => rule.projectID === projectID && rule.action === action &&
+        typeof rule.resource === "string" && (ruleMatches(rule.resource, resource) ||
+          (action === "shell" && rule.resource === `${resource} *`)))
+    })
+  } catch { return false }
+}

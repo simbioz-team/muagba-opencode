@@ -1,0 +1,64 @@
+import { relative, resolve } from "node:path"
+import { shellParts } from "../policy.ts"
+import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
+import type { ResolveConnection } from "./connection-hooks.ts"
+import { loadLayers } from "./layers.ts"
+
+export type Mode = "day" | "night"
+type Layers = NonNullable<ReturnType<typeof loadLayers>>
+export type Decision = ReturnType<Layers["decide"]>
+const rank = { allow: 0, ask: 1, deny: 2 }
+
+// Each subject has its own ordered policy. A later subject cannot grant
+// access to a different file or command in the same tool invocation.
+export async function resolveOperation(layers: Layers, action: string, resources: string[],
+    role?: string, connection?: ResolveConnection): Promise<Decision> {
+  let result: Decision | undefined
+  for (const resource of resources.length ? resources : ["*"]) {
+    const stages = action === "shell" ? shellParts(resource) : [resource]
+    for (const subject of new Set([resource, ...stages ?? []])) {
+      const binding = await connection?.(action, [subject])
+      let decision = layers.decide(action, subject, role, binding)
+      // Unknown identity, unavailable server and native restrictions stay
+      // authoritative even if a more general role permits tool use.
+      if (binding?.authoritative && rank[binding.effect] > rank[decision.effect])
+        decision = { ...decision, effect: binding.effect, source: binding.source }
+      if (!stages && decision.effect === "allow")
+        decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
+      if (!result || rank[decision.effect] > rank[result.effect]) result = decision
+    }
+  }
+  return result!
+}
+
+export function toolSubjects(root: string, main: string, event: any) {
+  const {tool, input = {}} = event
+  if (tool === "shell") return {action: tool, resources: [String(input.command ?? "")]}
+  if (["edit", "write", "patch"].includes(tool)) {
+    const resources = fileOperations(tool, input).flatMap(op => op.to ? [op.path, op.to] : [op.path])
+      .map(path => {
+        const absolute = resolve(root, path)
+        const target = canonicalPath(absolute)
+        for (const checkout of new Set([root, main])) {
+          for (const name of [".muagba/permissions", ".muagba/defaults/permissions", ".muagba/local"]) {
+            const dir = resolve(checkout, name)
+            if ([absolute, target].some(file => isInside(dir, file) || isInside(file, dir)))
+              throw new Error("MUAGBA: настройки разрешений меняет владелец")
+          }
+        }
+        if (target !== absolute) throw new Error("MUAGBA: неоднозначный путь редактирования")
+        return relative(root, target)
+      })
+    return {action: "edit", resources}
+  }
+  const path = input.path ?? input.filePath
+  return {action:tool, resources:typeof path === "string" ? [relative(root, resolve(root, path))] : ["*"]}
+}
+
+export function policyForLaunch(main: string, mode: Mode) {
+  try {
+    return {layers: loadLayers(main, mode), invalid: false}
+  } catch {
+    return {layers: undefined, invalid: true}
+  }
+}

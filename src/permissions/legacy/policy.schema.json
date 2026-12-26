@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version", "readers", "writers", "owner", "reviewers", "fallback",
+    "baseShell", "commonActions", "writerRules", "ownerShell", "ownerActions",
+    "readerRules", "checks", "dockerRead", "dockerWrite", "chmod", "launcher",
+    "dates", "pipefail", "inspection"
+  ],
+  "properties": {
+    "version": { "const": 1 },
+    "readers": { "$ref": "#/$defs/list" },
+    "writers": { "$ref": "#/$defs/list" },
+    "owner": { "$ref": "#/$defs/text" },
+    "reviewers": { "$ref": "#/$defs/list" },
+    "fallback": { "$ref": "#/$defs/rule" },
+    "baseShell": { "$ref": "#/$defs/list" },
+    "commonActions": { "$ref": "#/$defs/list" },
+    "writerRules": { "$ref": "#/$defs/rules" },
+    "ownerShell": { "$ref": "#/$defs/list" },
+    "ownerActions": { "$ref": "#/$defs/list" },
+    "readerRules": { "$ref": "#/$defs/rules" },
+    "checks": { "$ref": "#/$defs/list", "description": "Проверки без проектного скрипта" },
+    "dockerRead": { "$ref": "#/$defs/list" },
+    "dockerWrite": { "$ref": "#/$defs/list" },
+    "chmod": { "$ref": "#/$defs/text" },
+    "launcher": { "$ref": "#/$defs/text", "description": "Скрипт с поддержкой checkArgs" },
+    "dates": { "$ref": "#/$defs/list" },
+    "pipefail": { "$ref": "#/$defs/list" },
+    "inspection": { "$ref": "#/$defs/list", "description": "Шаблоны с дополнительным анализом аргументов" }
+  },
+  "$defs": {
+    "text": { "type": "string", "pattern": "^[^\\r\\n\\u0000]+$" },
+    "list": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "resource", "effect"],
+      "properties": {
+        "action": { "$ref": "#/$defs/text" },
+        "resource": { "$ref": "#/$defs/text" },
+        "effect": { "enum": ["allow", "ask", "deny"] }
+      }
+    }
+  }
+}

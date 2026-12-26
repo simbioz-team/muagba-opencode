@@ -6,6 +6,7 @@ import { ruleMatches } from "../night.ts"
 import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import schema from "./connection-rules.schema.json" with { type: "json" }
+import defaultsSchema from "./defaults/connections.schema.json" with { type: "json" }
 
 export type McpDefinition = {
   type: string
@@ -29,6 +30,9 @@ export type PluginInventory = {
 type Effect = Rule["effect"]
 type Decision = {effect: Effect; source: string; authoritative?: boolean}
 const rank = { allow: 0, ask: 1, deny: 2 }
+const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank[b])
+const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
+const requireConfirmation = new Set(defaults.requireConfirmation as string[])
 export const connectionPolicyDir = ".muagba/permissions"
 export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
 const namespace = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_") + "_"
@@ -86,7 +90,12 @@ function loadRules(file: string, identity?: string) {
   const values = readConfiguration(file, schema)
   if (values.identity === undefined) return
   if (values.identity !== identity) return {changed:true as const}
-  return {rules: (values.rules ?? []) as Rule[]}
+  if (values.rules !== undefined) return {rules: values.rules as Rule[]}
+  const rules = groupOrder.flatMap(effect => {
+    const group = (values[effect] ?? []) as {tool: string}[]
+    return group.map(({tool}) => ({action: tool, resource: "*", effect}))
+  })
+  return {rules}
 }
 
 function scopedRules(rules: Rule[], prefix: string, name: string) {
@@ -145,6 +154,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
   const mcp = [...mcpNames].sort().map(name => {
     const definition = definitions.get(name)
     const identity = mcpIdentity(root, definition)
+    const canAllow = !!identity && status.get(name) === "connected" && !requireConfirmation.has(name)
     const file = ruleFile(policyRoot, "mcp", name)
     const prefix = namespace(name)
     let rules: Rule[] | undefined
@@ -170,8 +180,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           authoritative = true
           source = `${legacy.map(entry => entry.file).join(", ")}: старые разрешения allow требуют привязки`
         } else {
-          if (identity && status.get(name) === "connected" && name !== "narta") fallback = "allow"
-          authoritative = name === "narta" || !identity || status.get(name) !== "connected"
+          if (canAllow) fallback = "allow"
+          authoritative = !canAllow
           source = `MCP ${name}: базовое правило`
         }
       } catch (error) {
@@ -180,7 +190,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         source += `: ${error instanceof Error ? error.message : String(error)}`
       }
     }
-    return {name, identity, file, prefix, rules, legacy, fallback, authoritative, source, status: status.get(name)}
+    return {name, identity, file, prefix, rules, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
   })
 
   const pluginRules = plugins.flatMap(plugin => {
@@ -214,7 +224,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         }).sort((a, b) => rank[b.effect] - rank[a.effect])[0]
         if (legacy && rank[legacy.effect] >= rank[strongest]) return legacy
         // A retained rule is not proof that the connection is currently live.
-        const effect = strongest === "allow" && (server.status !== "connected" || server.name === "narta")
+        const effect = strongest === "allow" && !server.canAllow
           ? "ask" : strongest
         return {effect, source:server.source, authoritative:server.authoritative}
       }

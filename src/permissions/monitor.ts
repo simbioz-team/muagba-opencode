@@ -1,0 +1,150 @@
+import { randomUUID } from "node:crypto"
+import type { AuditEvent } from "./audit-types.ts"
+import type { ResolveConnection } from "./connection-hooks.ts"
+import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
+
+type Hook = (event: any, policy?: Decision) => Promise<void>
+type Options = ReturnType<typeof policyForLaunch> & {
+  main: string
+  root: string
+  mode: Mode
+  night: (sessionID: string) => boolean | Promise<boolean>
+  projectMode: boolean
+  saved?: (action: string, resources: string[]) => Promise<boolean>
+  connection?: ResolveConnection
+  write: (event: AuditEvent) => unknown
+  metadata: (id: string) => Partial<Pick<AuditEvent, "role" | "parent" | "task" | "model">>
+  defer: (action: string, resources: string[], session: string, role?: string) => void
+}
+
+// Never record argv, resource paths, provider errors or free-form messages.
+function operation(action: string, resource?: string) {
+  if (action !== "shell") return action
+  return /^(?:git (?:status|diff|add|commit|push|pull|tag|log|show)|gh (?:pr|release|run) (?:list|view|create|merge)|npm (?:ci|test|install)|docker compose ps)(?=\s|$)/.exec(resource ?? "")?.[0].replaceAll(" ", ".") ?? "shell"
+}
+
+function provenance(decision?: Decision) {
+  return decision?.trace.map(({file, group, effect, position, source}) =>
+    ({source: file ? "project" : "connection", file:file ?? source, group, effect, position}))
+}
+
+export type Monitor = ReturnType<typeof createMonitor>
+export function createMonitor(options: Options) {
+  const { main, root, layers, mode, connection } = options
+  const questions = new Map<string, AuditEvent>()
+  const warn = () => console.warn("MUAGBA: журнал разрешений неполон")
+  function record(row: AuditEvent) {
+    try {
+      let meta = {}
+      try { meta = options.metadata(row.session) } catch { warn() }
+      if (options.write({ ...meta, mode, ...row }) === false) warn()
+    } catch { warn() }
+  }
+  function base(event: any, action: string, resource?: string) {
+    const source = event.source ?? event
+    const session = event.sessionID
+    const id = source.id && source.messageID ? `${source.messageID}:${source.id}` : randomUUID()
+    return {
+      session, attempt: id, operation: operation(action, resource), tool: action,
+      ...(event.agent ? {role: event.agent} : {}),
+      ...(source.messageID ? {call: `${session}:${source.messageID}`} : {}),
+    }
+  }
+  function before(next: Hook): Hook {
+    return async event => {
+      const row = base(event, event.tool, event.input?.command)
+      let result: Decision | undefined
+      let stage = "configuration"
+      try {
+        if (options.invalid) throw new Error("MUAGBA: проверьте настройки разрешений и выполните /reload")
+        if (layers) {
+          stage = "tool"
+          const {action, resources} = toolSubjects(root, main, event)
+          const role = event.agent ?? options.metadata(event.sessionID).role
+          result = await resolveOperation(layers, action, resources, role, connection)
+          if (result.effect === "deny") {
+            stage = "policy"
+            throw new Error(`MUAGBA: ${action} запрещено (${result.source})`)
+          }
+        }
+        stage = "guard"
+        await next(event, result?.trace.length ? result : undefined)
+      } catch (error) {
+        const deferred = mode === "night" && error instanceof Error && /отложен/.test(error.message)
+        record({...row, stage, kind: deferred ? "deferred" : stage === "configuration" ? "error" :
+          stage === "policy" ? "decision" : "blocked",
+          decision: deferred ? "ask" : "deny", source: stage, rules: provenance(result)})
+        throw error
+      }
+    }
+  }
+  function evaluate(next: Hook): Hook {
+    return async event => {
+      const resources: string[] = (event.resources ?? []).map(String)
+      const row = base(event, event.action, resources[0])
+      const original = event.effect
+      let result: Decision | undefined
+      let source = "opencode"
+      let kind: AuditEvent["kind"] = "decision"
+      let saved = false
+      try {
+        if (options.invalid) throw new Error("invalid policy")
+        const unattended = await options.night(event.sessionID)
+        if (layers && original !== "deny" && event.action !== "muagba_project_operation") {
+          const role = event.agent ?? options.metadata(event.sessionID).role
+          result = await resolveOperation(layers, event.action, resources, role, connection)
+          // A native ask may be an explicit restriction. Only OpenCode can
+          // discharge that request from its own saved permissions.
+          if (options.projectMode && !result.trace.length) result = undefined
+          if (result?.effect === "ask" && original === "allow" && !unattended &&
+              !result.trace.some(rule => !rule.file) && await options.saved?.(event.action, resources)) {
+            saved = true
+            result = {...result, effect:"allow"}
+          }
+          if (result && result.effect !== "allow" && !(options.projectMode && result.effect === "ask")) {
+            source = "policy"
+            event.effect = result.effect
+            event.message = `MUAGBA: ${result.source}`
+          }
+        }
+        const proposed = event.effect
+        if (proposed !== "deny") await next(event, result)
+        if (original === "deny" || proposed === "deny") event.effect = "deny"
+        else if (!options.projectMode && result?.effect === "ask" && event.effect === "allow") event.effect = "ask"
+        if (proposed !== event.effect) source = "guard"
+        if (unattended && event.effect === "ask" && layers) {
+          options.defer(event.action, resources, event.sessionID, event.agent)
+          event.effect = "deny"
+          kind = "deferred"
+        } else if (unattended && event.effect === "deny" && /отлож/i.test(event.message ?? "")) {
+          kind = "deferred"
+        }
+      } catch {
+        source = "configuration"
+        kind = "error"
+        event.effect = "deny"
+        event.message = "MUAGBA: ошибка проверки разрешений, доступ закрыт"
+      }
+      record({...row, kind, source, stage:"evaluate", saved:saved && event.effect === "allow",
+        decision:kind === "deferred" ? "ask" : event.effect,
+        rules: provenance(result)})
+    }
+  }
+  function observe(event: any) {
+    const data = event.data
+    if (event.type === "permission.asked") {
+      const row: AuditEvent = {...base(data, data.action, data.resources?.[0]), kind:"question",
+        request:data.id, at:event.created, id:event.id}
+      if (questions.size >= 4096) questions.delete(questions.keys().next().value!)
+      questions.set(data.id, row)
+      record(row)
+    } else if (event.type === "permission.replied") {
+      const question = questions.get(data.requestID)
+      if (question && question.session !== data.sessionID) return
+      questions.delete(data.requestID)
+      record({operation:"unknown", ...question, kind:"answer", session:data.sessionID,
+        request:data.requestID, answer:data.reply, at:event.created, id:event.id})
+    }
+  }
+  return {before, evaluate, observe}
+}

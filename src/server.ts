@@ -14,6 +14,7 @@ import { hasCompiledPermissions, readPermissionRules } from "./permissions-confi
 import { createPermissionHooks } from "./permission-hooks.ts"
 import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
 import { createLaunchProfiles } from "./permissions/launch-profile.ts"
+import { permissionService } from "./permissions/service.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { environmentNames } from "./policy"
@@ -185,12 +186,18 @@ export default Plugin.define({
       join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "muagba-night", "closed"),
       async sessionID => ctx.session.get({sessionID}))
     const nightMode = launch.isNight
+    const policy = await permissionService(ctx, {
+      root, main, connection, night:nightMode, projectMode:!!projectPermissions, session:id => sessions.get(id),
+      binding:id => managedRun?.engine.binding(id), defer: noteMorning,
+    })
+    const profile = policy.layers ? undefined : launch.restriction
+    if (policy.invalid) invalidPolicy = true
     const policyHooks = createPermissionHooks(ctx, {
       root, main, pluginRoot, permissions, projectMode: !!projectPermissions, templatePermissions,
       invalidPolicy: () => invalidPolicy,
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, profile: launch.restriction, noteMorning, connection,
+      nightMode, profile, noteMorning, connection,
       logEvent: (event, extra) => {
         if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
           logEvent(event, extra)
@@ -201,9 +208,9 @@ export default Plugin.define({
         }
       },
     })
-    await ctx.tool.hook("execute.before", policyHooks.before)
+    await ctx.tool.hook("execute.before", projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before))
     await ctx.tool.hook("execute.after", policyHooks.after)
-    await ctx.permission.hook("evaluate", policyHooks.evaluate)
+    await ctx.permission.hook("evaluate", projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate))
 
     // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
     const agentsDir = join(pluginRoot, "agents")
@@ -560,7 +567,7 @@ export default Plugin.define({
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, profile: launch.restriction, connection, defer: noteMorning })
+          night: nightMode, profile, connection, defer: noteMorning, monitor: policy.monitor })
       } catch {
         invalidPolicy = true
       }
@@ -910,11 +917,13 @@ export default Plugin.define({
             continue
           }
 
-          if (e.type === "permission.asked") {
+          if (e.type === "permission.asked" || e.type === "permission.replied") {
             const sessionID = data.sessionID as string
             const meta = sessions.get(sessionID)
             const origin = await ctx.session.get({sessionID}).catch(() => undefined)
             if (!origin || origin.projectID !== projectID) continue
+            policy.monitor.observe(e)
+            if (e.type === "permission.replied") continue
             const action = String(data.action ?? "")
             const resources = (data.resources ?? []).map(String)
             // preflight считает ожидания по `tool`/`class` (как log-wait.sh):

@@ -1,0 +1,89 @@
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {execFileSync} from "node:child_process"
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {createMonitor} from "../../src/permissions/monitor.ts"
+import {policyForLaunch} from "../../src/permissions/decision.ts"
+import {createAudit} from "../../src/permissions/audit.ts"
+import {registerProjectPermissions} from "../../src/project-permission-hooks.ts"
+
+function fixture(t, policy, extra = {}) {
+  const root = mkdtempSync(join(tmpdir(),"monitor-"))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  mkdirSync(join(root,".opencode/logs"),{recursive:true})
+  if (policy) writeFileSync(join(root,".muagba/permissions/base.yaml"),policy)
+  const audit = createAudit(root)
+  const monitor = createMonitor({root,main:root,mode:"day",night:()=>false,projectMode:true,
+    ...policyForLaunch(root,"day"),metadata:()=>({role:"build"}),write:audit.write,
+    defer:()=>assert.fail("unexpected defer"),...extra})
+  return {root,monitor,audit}
+}
+
+async function project(t, yaml) {
+  const {root,monitor,audit} = fixture(t,yaml)
+  const hooks = {}
+  let requests = 0
+  const hook = (name,run)=>{ hooks[name] = run }
+  await registerProjectPermissions({session:{hook},tool:{hook},permission:{hook,assert:()=>requests++},shell:{hook}},
+    {monitor,root,main:root,pluginRoot:root,night:()=>false,policy:{version:2,allow:[],ask:[],deny:[]}})
+  async function check(action,resource) {
+    const source = {id:"tool1",messageID:"message1"}
+    const event = {agent:"build",sessionID:"session1",action,resources:[resource],source,effect:"allow"}
+    await hooks["execute.before"]({...event,...source,tool:action,input:action==="shell"?{command:resource}:{}})
+    await hooks.evaluate(event)
+    return [requests,event.effect]
+  }
+  return {check,audit}
+}
+
+test("V2 retains native/local fallback after empty migration and prompts once for YAML ask", async t=>{
+  for (const yaml of [undefined,"version: 1"]) {
+    const {check} = await project(t,yaml)
+    assert.deepEqual(await check("glob","*"),[0,"allow"])
+    assert.deepEqual(await check("shell","git status"),[1,"allow"])
+  }
+  for (const effect of ["allow","ask"]) {
+    const {check} = await project(t,`version: 1\n${effect}: [{shell: 'git status'}]`)
+    assert.deepEqual(await check("shell","git status"),[effect==="ask"?1:0,"allow"])
+  }
+})
+
+test("night closure restores prompts; normalized rule, secret-free denial and morning totals", async t=>{
+  const {root,monitor,audit} = fixture(t,`version: 1
+allow: [{shell: "git *"}, {shell: "git tag *", effect: deny}]
+ask: [{shell: "npm install *"}]`,{mode:"night",projectMode:false})
+  const evaluate = monitor.evaluate(async()=>{})
+  const event = {sessionID:"s", action:"shell",resources:["npm install"],effect:"allow"}
+  await evaluate(event)
+  assert.equal(event.effect,"ask")
+  const before = monitor.before(async()=>assert.fail("unexpected admission"))
+  await assert.rejects(before({sessionID:"s",tool:"shell",input:{command:"git status && git tag secret"}}),/запрещено/)
+  const report = audit.report()
+  assert.equal(report.denials,1)
+  assert.equal(report.morning.denials[0].rules.at(-1).effect,"deny")
+  assert.equal(report.morning.denials[0].rules.at(-1).group,"allow")
+  assert.ok(!JSON.stringify(report).includes("secret"))
+  const morning = execFileSync("python3",["scripts/night_report.py",root],{encoding:"utf8"})
+  assert.match(morning,/Запретов: 1/)
+})
+
+test("unknown provenance never grants a native ask or deny; guard errors and permission replies are distinct", async t=>{
+  const {monitor,audit} = fixture(t,"version: 1\nallow: [{shell: '*'}]",{projectMode:false})
+  for (const effect of ["ask","deny"]) {
+    const event = {sessionID:"s",action:"shell",resources:["git status"],effect}
+    await monitor.evaluate(async()=>{})(event)
+    assert.equal(event.effect,effect)
+  }
+  await assert.rejects(monitor.before(async()=>{throw new Error("sensitive")})(
+    {sessionID:"s",tool:"shell",input:{command:"git status"}}))
+  monitor.observe({type:"permission.asked",data:{id:"q",sessionID:"s",action:"shell",resources:["git status"]}})
+  monitor.observe({type:"permission.replied",data:{sessionID:"s",requestID:"q",reply:"always"}})
+  const r = audit.report()
+  assert.equal(r.blocked,1)
+  assert.equal(r.alwaysReplies,1)
+  assert.equal(r.saved,null)
+  assert.ok(!JSON.stringify(r).includes("sensitive"))
+})

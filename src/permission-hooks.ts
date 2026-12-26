@@ -21,10 +21,6 @@ import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connectio
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 
-const READ_ONLY_ROLES = new Set([
-  "architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance",
-])
-
 type Options = {
   root: string
   main: string
@@ -426,7 +422,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
   const applyRole = (id: string, agent: { permissions?: Rule[] }) => {
     if (permissions) {
       agent.permissions = mergeRules(permissions,id,root,agent.permissions)
-    } else if (!projectMode && READ_ONLY_ROLES.has(id)) {
+    } else if (!projectMode && readers.has(id)) {
       agent.permissions = [
         { action: "read", resource: "*", effect: "allow" },
         { action: "glob", resource: "*", effect: "allow" },

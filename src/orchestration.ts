@@ -163,6 +163,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
   const collect = usageCollector(binding, store.appendUsage)
   return {
     collect,
+    binding,
     hasState: store.hasState,
     snapshot: store.snapshot,
     directWorkers: () => loadHistory().direct ?? [],
