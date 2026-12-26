@@ -34,6 +34,7 @@ const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank
 const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
 const requireConfirmation = new Set(defaults.requireConfirmation as string[])
 export const connectionPolicyDir = ".muagba/permissions"
+export const installedPolicyDir = ".muagba/defaults/permissions"
 export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
 const namespace = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_") + "_"
 const stable = (_: string, value: unknown) =>
@@ -81,6 +82,15 @@ function entries(directory: string) {
 
 function ruleFile(root: string, kind: "mcp" | "plugins", name: string) {
   return join(root, connectionPolicyDir, kind, `${encodeURIComponent(name)}.yaml`)
+}
+
+// Installed profiles can require confirmation, but cannot confer trust.
+// Only an explicitly bound project profile may grant access.
+function installedRules(root: string, kind: "mcp" | "plugins", name: string, identity?: string) {
+  const file = join(root, installedPolicyDir, kind, `${encodeURIComponent(name)}.yaml`)
+  const saved = loadRules(file, identity)
+  if (!saved) return
+  return {file, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
 }
 
 function loadRules(file: string, identity?: string) {
@@ -180,9 +190,16 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           authoritative = true
           source = `${legacy.map(entry => entry.file).join(", ")}: старые разрешения allow требуют привязки`
         } else {
-          if (canAllow) fallback = "allow"
-          authoritative = !canAllow
-          source = `MCP ${name}: базовое правило`
+          const installed = installedRules(policyRoot, "mcp", name, identity)
+          if (installed) {
+            rules = scopedRules(installed.rules, prefix, name)
+            authoritative = true
+            source = installed.file
+          } else {
+            if (canAllow) fallback = "allow"
+            authoritative = !canAllow
+            source = `MCP ${name}: базовое правило`
+          }
         }
       } catch (error) {
         fallback = "deny"
@@ -199,12 +216,14 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     const identity = pluginIdentity(root, plugin)
     if (!identity) return []
     const file = ruleFile(policyRoot, "plugins", name)
-    const rules = plugin.state?.status === "active" ? loadRules(file, identity)?.rules : undefined
-    return [{name, identity, file, rules, source: file}]
+    const active = plugin.state?.status === "active"
+    const saved = active ? loadRules(file, identity) : undefined
+    const installed = active && !saved ? installedRules(policyRoot, "plugins", name, identity) : undefined
+    return [{name, identity, file, rules:saved?.rules ?? installed?.rules, source:installed?.file ?? file}]
   })
   return {
     connections: [
-      ...mcp.map(({name, identity, file, status}) => ({kind:"mcp", name, identity, file, status})),
+      ...mcp.map(({name, identity, file, status, fallback}) => ({kind:"mcp", name, identity, file, status, fallback})),
       ...pluginRules.map(({name, identity, file}) => ({kind:"plugin", name, identity, file})),
     ],
     decision(action: string, resources: readonly string[]): Decision | undefined {

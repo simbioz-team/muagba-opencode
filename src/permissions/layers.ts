@@ -14,7 +14,7 @@ import {
 } from "../configuration/index.ts";
 import { ruleMatches } from "../night.ts";
 import type { Rule } from "../permissions.ts";
-import { connectionPolicyDir } from "./connection-rules.ts";
+import { connectionPolicyDir, installedPolicyDir } from "./connection-rules.ts";
 import schema from "./layers.schema.json" with { type: "json" };
 import profileSchema from "./launch-profile.schema.json" with { type: "json" };
 
@@ -140,7 +140,7 @@ export function loadLayers(main: string, mode: "day" | "night") {
   if (!base) return;
   if (mode !== "day" && mode !== "night")
     throw new Error("Неизвестный режим разрешений");
-  const defaults = ".muagba/defaults/permissions";
+  const defaults = installedPolicyDir;
   const defaultBase = readLayer(main, `${defaults}/base.yaml`);
   const defaultRoles = readRoles(main, `${defaults}/roles`);
   const defaultMode = readLayer(main, `${defaults}/${mode}.yaml`, true);

@@ -434,7 +434,11 @@ OpenCode; MUAGBA сохраняет защиту путей, проверку в
 `/muagba-base/connection-permissions`. С версии 0.7.0 разрешения привязаны
 к идентичности подключения. Из старого каталога `.opencode/mcp-permissions/`
 учитываются ограничения `ask` и `deny`. См. [порядок перехода](docs/reference/current-implementation.md#переход-на-файлы-разрешений-подключений).
-Для явной сборки отмеченных блоков существующего `opencode.jsonc` доступна команда
+После обновления плагина проверьте `/muagba-base/permissions-update diff`.
+Команда `/muagba-base/permissions-update` открывает подтверждение владельца;
+`enable` дополнительно включает автоматическое применение совместимых изменений.
+См. [проверку, обновление и откат разрешений](docs/reference/permission-audit.md#обновление-разрешений).
+Для первоначальной сборки отмеченных блоков существующего `opencode.jsonc` доступна команда
 `node scripts/sync-permissions.mjs <проект> [<opencode.jsonc расширения> ...]`.
 
 При включённой политике MUAGBA дневные допуски включают `node`, `narta-mcp`

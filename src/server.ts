@@ -11,11 +11,13 @@ import { configurationSetupTool } from "./configuration/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
 import { projectRoot, loadPolicy } from "./permissions"
-import { hasCompiledPermissions, readPermissionRules } from "./permissions-config.ts"
+import { hasCompiledPermissions } from "./permissions-config.ts"
+import { activeTemplate } from "./permissions/update.ts"
 import { createPermissionHooks } from "./permission-hooks.ts"
 import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
 import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { permissionService } from "./permissions/service.ts"
+import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { environmentNames } from "./policy"
@@ -74,14 +76,16 @@ export default Plugin.define({
   async setup(ctx) {
     const root = ctx.location.directory
     const main = projectRoot(root)
+    let recoveryFailed = false
+    try { recoverPermissions(main) } catch { recoveryFailed = true }
     const configFile = join(root,"opencode.jsonc")
     const configTemplate = readFileSync(join(PLUGIN_ROOT,"template/opencode.jsonc"),"utf8")
-    const templatePermissions = readPermissionRules(configTemplate) ?? []
+    const templatePermissions = activeTemplate(main,configTemplate)
     let compiledPermissions = false
     try { compiledPermissions = hasCompiledPermissions(configFile) } catch { /* native config reports invalid input */ }
     let permissions: ReturnType<typeof loadPolicy>
     let projectPermissions: ReturnType<typeof parseProjectPermissions>
-    let invalidPolicy = false
+    let invalidPolicy = recoveryFailed
     try {
       projectPermissions = parseProjectPermissions(readPolicyFile(join(main, permissionsFile)))
       if (!projectPermissions) permissions = loadPolicy(main)
@@ -128,6 +132,7 @@ export default Plugin.define({
     let paths: ReturnType<typeof runtimePaths> | undefined
     try { paths = runtimePaths(root) } catch { /* Logging is best-effort. */ }
     logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
+    if (recoveryFailed) logEvent("permissions_update",{source:"auto",result:"recovery_failed"})
 
     // Корень плагина для скриптов вне сессии (land, night-switch). При
     // установке `github:`-источником локального пути в конфиге нет, поэтому
@@ -589,6 +594,9 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
+    const notifyUpdate = await registerPermissionUpdate(ctx,{
+      root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
+    })
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {
@@ -732,6 +740,8 @@ export default Plugin.define({
               location: data.location?.directory,
             }
             sessions.set(data.sessionID, meta)
+            if (!data.parentID && meta.location === root)
+              void notifyUpdate(data.sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
             logEvent("agent_start", {
               cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
