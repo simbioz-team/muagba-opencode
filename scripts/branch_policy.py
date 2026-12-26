@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""PreToolUse (Bash): пуш, PR и слияние без вопроса — только для веток фич.
+
+Единственный проверяющий веток MUAGBA. Схема и условия публикации
+берутся из `.opencode/branch-rules.json` проекта.
+
+Что делает:
+- git push в защищённые ветки — deny; непроверенное назначение — ask;
+- gh pr create — allow, только при явном --base <BASE> и head — ветке фичи;
+- gh pr merge — allow, только если PR на хостинге идёт из ветки фичи в BASE;
+  --admin — ask.
+Разрешение выдаётся лишь одиночной команде — без &&, ||, ;, |, фонового
+&, скобок, подстановок, перенаправлений и обёрток вроде `bash -c`: иначе
+allow протащил бы соседнюю команду. Составная команда с пушем или PR
+запрещается с подсказкой «выполни по отдельности»: вопрос человеку в
+автономной работе висит до утра. Остальное хук не решает — оно идёт
+обычным путём прав.
+
+Команда делится на простые оболочечным лексером (shlex с
+punctuation_chars), а не поиском слов по строке. Поиск по строке ошибался
+в обе стороны (нашёл ревьюер narta): `git status && grep push docs`
+запрещался как пуш, а `git push … & rm -rf x` — фоновый `&` не считался
+разделителем — разрешался целиком. Глобальные флаги (`git -C путь`,
+`gh -R репо`) и путь к программе (`/usr/bin/git`) пуш не прячут.
+
+Как включить:
+Укажи защищённые ветки в `protected` и адрес PR в `delivery.base`.
+Без проектного файла сохраняется только старый запрет явного пуша
+в `main` / `develop`; остальные решения остаются за обычными правами.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from branch_rules import Rules, RulesError, RulesNotFound, load, match_branch
+
+# Подстановка выполняется и внутри двойных кавычек — лексер её не видит.
+SUBST = ("`", "$(")
+OPERATOR = set("();<>|&")
+WRAPPERS = {"bash", "sh", "zsh", "dash"}
+PREFIXES = {"env", "command", "exec", "nohup", "time"}
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"}
+PUSH_FLAGS = {"-u", "--set-upstream", "--atomic", "--porcelain", "--dry-run", "-n", "-q", "--quiet",
+              "-v", "--verbose", "--progress"}
+
+
+def decision(kind: str, reason: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": kind, "permissionDecisionReason": reason}}
+
+
+def current_branch(cwd: str | None) -> str | None:
+    out = subprocess.run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True, text=True)
+    return out.stdout.strip() or None
+
+
+def is_work_branch(branch: str | None, rules: Rules) -> bool:
+    matched, kind, _ = match_branch(rules, branch or "")
+    return matched and kind != "protected"
+
+
+def explicit_destinations(args: list[str]) -> set[str]:
+    positional = [a for a in args if not a.startswith("-")]
+    refspecs = positional if any(a.startswith("--repo=") for a in args) else positional[1:]
+    return {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/") for spec in refspecs}
+
+
+def protected_push(destinations: set[str], protected: tuple[str, ...]) -> dict | None:
+    blocked = destinations.intersection(protected)
+    if blocked:
+        return decision("deny", "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
+    return None
+
+
+def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> dict:
+    if blocked := protected_push(explicit_destinations(args), rules.protected):
+        return blocked
+    positional = [a for a in args if not a.startswith("-")]
+    if any(arg.startswith("-") and arg not in PUSH_FLAGS for arg in args) or any(
+        spec.startswith(("+", ":")) for spec in positional[1:]
+    ):
+        return decision("ask", "git push: параметры требуют решения человека")
+    branch = current_branch(cwd)
+    if not positional:
+        for key in ([f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote"]
+                    if branch else ["remote.pushDefault"]):
+            configured = subprocess.run(["git", "config", "--get", key], cwd=cwd, text=True, capture_output=True)
+            if configured.returncode == 0:
+                if configured.stdout.strip() != remote:
+                    return decision("ask", f"git push: без вопроса проверяется только remote {remote}")
+                break
+    elif positional[0] != remote:
+        return decision("ask", f"git push: без вопроса проверяется только remote {remote}")
+    try:
+        probe = subprocess.run(
+            ["git", "push", "--dry-run", "--porcelain", "--no-verify", *positional],
+            cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return decision("ask", "git push: не удалось проверить назначение")
+    destinations = {line.split("\t")[1].rsplit(":", 1)[-1]
+                    for line in probe.stdout.splitlines() if line.count("\t") >= 2}
+    branches = {ref.removeprefix("refs/heads/") for ref in destinations if ref.startswith("refs/heads/")}
+    if blocked := protected_push(branches, rules.protected):
+        return blocked
+    if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
+        return decision("ask", "git push: Git не подтвердил назначение только в рабочие ветки")
+    if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
+        return decision("deny", "git push: назначение не соответствует шаблонам branches")
+    return decision("allow", "Git подтвердил пуш только в рабочие ветки")
+
+
+def project_policy(cwd: str | None) -> Rules | None:
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, text=True, capture_output=True)
+    worktree = Path(top.stdout.strip()) if top.returncode == 0 else Path(cwd or ".")
+    try:
+        return load(worktree, fallback=False)
+    except RulesNotFound:
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                cwd=cwd, text=True, capture_output=True)
+        if common.returncode == 0:
+            try:
+                return load(Path(common.stdout.strip()).parent, fallback=False)
+            except RulesNotFound:
+                pass
+        return None
+
+
+def option(args: list[str], *names: str) -> str | None:
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith(n + "="):
+                return a.split("=", 1)[1]
+    return None
+
+
+def github_json(args: list[str], cwd: str | None):
+    out = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                         text=True, timeout=4, env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+    if out.returncode:
+        raise ValueError("GitHub не подтвердил состояние PR")
+    return json.loads(out.stdout)
+
+
+def check_merge(args: list[str], cwd: str | None, opts: dict, rules: Rules) -> dict:
+    delivery = rules.delivery or {}
+    merge = delivery.get("merge")
+    if not merge:
+        return decision("deny", "слияние агентом не настроено: укажите delivery.merge в branch-rules.json")
+    method = "--" + merge["method"]
+    sha = option(args, "--match-head-commit")
+    target = [arg for arg in args if arg.isdecimal()]
+    # Check only the supported single-PR form; the SHA checked on GitHub
+    # must also be the one gh will bind to the actual merge.
+    accepted = {method, "--match-head-commit", f"--match-head-commit={sha}", sha, *target}
+    if (method not in args or not sha or not re.fullmatch(r"[a-fA-F0-9]{7,64}", sha)
+            or len(target) != 1 or any(arg not in accepted for arg in args)
+            or sum(arg == "--match-head-commit" or arg.startswith("--match-head-commit=") for arg in args) != 1):
+        return decision("deny", f"укажите номер PR, {method} и --match-head-commit <SHA>")
+    gh = ["gh", *(["-R", opts["repo"]] if "repo" in opts else [])]
+    try:
+        pr = github_json([*gh, "pr", "view", target[0], "--json",
+                          "baseRefName,headRefName,headRefOid,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"], cwd)
+        if pr["baseRefName"] != delivery["base"] or not is_work_branch(pr["headRefName"], rules):
+            return decision("deny", "ветки PR не соответствуют delivery.base и branches")
+        if pr["isDraft"] or pr["headRefOid"] != sha:
+            return decision("deny", "PR — черновик или SHA головы изменился")
+        if pr["mergeStateStatus"] != "CLEAN" or pr["reviewDecision"] not in ("", "APPROVED"):
+            return decision("deny", "GitHub ещё не подтвердил готовность PR к слиянию")
+        checks = pr["statusCheckRollup"]
+        if "workflow" in merge:
+            runs = github_json([*gh, "run", "list", "--workflow", merge["workflow"], "--commit", sha,
+                                "--event", "pull_request", "--json", "databaseId,headSha,conclusion", "--limit", "1"], cwd)
+            if not runs or runs[0]["headSha"] != sha or runs[0]["conclusion"] != "success":
+                return decision("deny", "не прошёл запуск workflow для этого SHA и события pull_request")
+            checks = github_json([*gh, "run", "view", str(runs[0]["databaseId"]), "--json", "jobs"], cwd)["jobs"]
+        for name in merge["requiredChecks"]:
+            matching = [check for check in checks if (check.get("name") or check.get("context")) == name]
+            if not matching or any((check.get("conclusion") or check.get("state") or "").upper() != "SUCCESS"
+                                   for check in matching):
+                return decision("deny", f"обязательная проверка не прошла: {name}")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return decision("deny", "не удалось подтвердить состояние PR через GitHub")
+    return decision("allow", "PR соответствует branch-rules.json и условиям GitHub")
+
+
+def split(cmd: str) -> tuple[list[list[str]], bool]:
+    """(простые команды, были ли операторы). Перевод строки — разделитель."""
+    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    segs: list[list[str]] = [[]]
+    ops = False
+    for t in lex:
+        if t and set(t) <= OPERATOR:
+            ops = True
+            segs.append([])
+        else:
+            segs[-1].append(t)
+    return [s for s in segs if s], ops
+
+
+def normalize(seg: list[str]) -> list[str]:
+    """Без присваиваний и префиксов (`env`, `command`…); программа — по имени."""
+    i = 0
+    while i < len(seg) and ("=" in seg[i] and not seg[i].startswith("-") or seg[i] in PREFIXES):
+        i += 1
+    seg = seg[i:]
+    return [os.path.basename(seg[0]).lstrip("\\"), *seg[1:]] if seg else []
+
+
+def parse(seg: list[str]) -> tuple[str, list[str], dict]:
+    """(инструмент, [подкоманда, аргументы…], глобальные опции) для git и gh."""
+    seg = normalize(seg)
+    if not seg:
+        return "", [], {}
+    tool, rest, opts = seg[0], seg[1:], {}
+    if tool == "git":
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            if rest[i] in GIT_VALUE_OPTS and i + 1 < len(rest):
+                opts[rest[i]] = rest[i + 1]
+                i += 2
+            else:
+                i += 1
+        rest = rest[i:]
+    elif tool == "gh":
+        out, i = [], 0
+        while i < len(rest):
+            if rest[i] in ("-R", "--repo") and i + 1 < len(rest):
+                opts["repo"] = rest[i + 1]
+                i += 2
+                continue
+            if rest[i].startswith("--repo="):
+                opts["repo"] = rest[i].split("=", 1)[1]
+            else:
+                out.append(rest[i])
+            i += 1
+        rest = out
+    return tool, rest, opts
+
+
+def touches_remote(seg: list[str]) -> bool:
+    tool, rest, _ = parse(seg)
+    if tool in WRAPPERS and "-c" in rest:
+        inner = rest[rest.index("-c") + 1:rest.index("-c") + 2]
+        try:
+            return any(touches_remote(s) for s in split(inner[0])[0]) if inner else False
+        except ValueError:
+            return True
+    return (tool == "git" and rest[:1] == ["push"]) or (
+        tool == "gh" and rest[:1] == ["pr"] and rest[1:2] in (["create"], ["merge"]))
+
+
+def legacy_push(segs: list[list[str]], cwd: str | None, absent_cwd: str | None) -> dict | None:
+    # Only replace the removed native deny. Do not activate template branch
+    # patterns, delivery rules or Git's push probe for an unconfigured project.
+    for seg in segs:
+        tool, rest, opts = parse(seg)
+        if tool == "git" and rest[:1] == ["push"] and (targets := explicit_destinations(rest[1:])):
+            push_cwd = os.path.join(cwd or ".", opts["-C"]) if "-C" in opts else cwd
+            rules = project_policy(push_cwd) if push_cwd != absent_cwd else None
+            if blocked := protected_push(targets, (rules or load()).protected):
+                return blocked
+    return None
+
+
+def judge(cmd: str, cwd: str | None) -> dict | None:
+    try:
+        segs, ops = split(cmd)
+    except ValueError:
+        return None
+    if not segs:
+        return None
+    tool, rest, opts = parse(segs[0])
+    if not any(touches_remote(s) for s in segs):
+        return None
+    policy_cwd = os.path.join(cwd or ".", opts["-C"]) if tool == "git" and rest[:1] == ["push"] and "-C" in opts else cwd
+    try:
+        rules = project_policy(policy_cwd)
+        if rules is None:
+            return legacy_push(segs, cwd, policy_cwd)
+    except (OSError, RulesError) as error:
+        return decision("deny", f"не удалось прочитать branch-rules.json: {error}")
+    base_branch = rules.delivery.get("base") if rules.delivery else None
+    wrapped = tool in WRAPPERS
+    single = len(segs) == 1 and not ops and not wrapped and not any(m in cmd for m in SUBST)
+
+    # Составная команда с пушем или PR: разбирать её целиком нельзя — слова
+    # соседних команд принимаются за ветки (`--base develop` у gh pr читался
+    # как пуш в develop). А отдать на обычный путь прав значит повесить
+    # вопрос человеку: ночью это простой до утра, так и простоял проект
+    # narta. Запрет с причиной агент видит и перезапускает по отдельности.
+    if not single and any(touches_remote(s) for s in segs):
+        return decision("deny", "составная команда с git push / gh pr: выполни их "
+                                "отдельными вызовами, без &&, ;, |, &, скобок и bash -c — "
+                                "одиночные команды можно проверить отдельно")
+    if not single:
+        return None
+    if "-C" in opts:
+        cwd = os.path.join(cwd or ".", opts["-C"])
+    words = [tool, *rest]
+    sub = rest[:2] or [""]
+
+    if tool == "git" and sub[0] == "push":
+        git = os.path.basename(segs[0][0]) == "git"
+        leading = segs[0][1:segs[0].index("push")] if "push" in segs[0] else []
+        if not git or (leading and not (len(leading) == 2 and leading[0] == "-C")):
+            return decision("ask", "git push: не удалось подтвердить параметры запуска Git")
+        if any(char in cmd for char in "$`\\*?[]{}~"):
+            return decision("ask", "git push: назначение зависит от оболочки")
+        remote = (rules.delivery or {}).get("remote") or "origin"
+        return check_push(words[2:], cwd, rules, remote)
+
+    if tool == "gh" and sub == ["pr", "create"]:
+        if not base_branch:
+            return decision("ask", "маршрут PR не задан в delivery.base")
+        if (os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\") or
+                any(sum(arg in names or any(arg.startswith(name + "=") for name in names)
+                        for arg in words[3:]) > 1 for names in (("--base", "-B"), ("--head", "-H")))):
+            return decision("ask", "не удалось однозначно определить ветки PR")
+        base = option(words, "--base", "-B")
+        head = option(words, "--head", "-H") or current_branch(cwd)
+        if base == base_branch and is_work_branch(head, rules):
+            return decision("allow", f"PR из ветки фичи {head} в {base_branch}")
+        return decision("ask", f"PR {head or '?'} → {base or 'ветка по умолчанию'}: "
+                               f"без вопроса — только из ветки фичи в {base_branch} с явным --base {base_branch}")
+
+    if tool == "gh" and sub == ["pr", "merge"]:
+        if os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\*?[]{}~"):
+            return decision("deny", "невозможно подтвердить параметры запуска gh pr merge")
+        return check_merge(words[3:], cwd, opts, rules)
+
+    return None
+
+
+def main() -> None:
+    data = json.load(sys.stdin)
+    cmd = (data.get("tool_input") or {}).get("command") or ""
+    result = judge(cmd, data.get("cwd"))
+    if result:
+        print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

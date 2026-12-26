@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
@@ -126,13 +127,54 @@ test("routine shell defaults are daytime fallbacks for single commands", async t
   await shell("narta-mcp --help")
   assert.deepEqual(prompts, [])
   await assert.rejects(shell("node forbidden.js"), /запрещено/)
-  for (const command of ["git pull --ff-only","node --version && git push origin main",
-    "git push origin main","gh api -X PATCH repos/team/project/git/refs/heads/main"])
+  for (const command of ["git pull --ff-only", "gh api -X PATCH repos/team/project/git/refs/heads/main"])
     await shell(command)
-  assert.deepEqual(prompts, ["git pull --ff-only","node --version && git push origin main",
-    "git push origin main","gh api -X PATCH repos/team/project/git/refs/heads/main"])
+  assert.deepEqual(prompts, ["git pull --ff-only", "gh api -X PATCH repos/team/project/git/refs/heads/main"])
   atNight = true
   await assert.rejects(shell("narta-mcp --help"), /до утра/)
+})
+
+test("V2 shell admission keeps the branch deny even when native approval would succeed", async t => {
+  const { root, other } = fixture(t)
+  const hooks = {}
+  const prompts = []
+  await registerProjectPermissions({
+    session: { hook: async () => {} }, shell: { hook: async () => {} },
+    tool: { hook: async (name, fn) => { hooks[name] = fn } },
+    permission: {
+      hook: async (name, fn) => { hooks[name] = fn },
+      assert: async event => { prompts.push(event.resources[0]) },
+    },
+  }, {
+    root, main: root, pluginRoot: fileURLToPath(new URL("../../", import.meta.url)),
+    night: () => false, defer: () => {},
+    policy: parseProjectPermissions({ version: 2, allow: ["git push origin stable"], ask: [], deny: ["node forbidden.js"] }),
+  })
+  let id = 0
+  const shell = async (command, workdir) => {
+    const source = { id: String(++id), messageID: "message" }
+    const sessionID = "test"
+    await hooks["execute.before"]({ tool: "shell", input: { command, workdir }, sessionID, ...source })
+    const native = { action: "shell", effect: "ask", sessionID, source, resources: [command] }
+    await hooks.evaluate(native)
+    return native.effect
+  }
+  await assert.rejects(shell("git push origin main"), /пуш в защищённую ветку: main/)
+  await assert.rejects(shell("git status && git push origin HEAD:develop"), /пуш в защищённую ветку: develop/)
+  assert.deepEqual(prompts, [])
+
+  const checkout = join(root, "checkout")
+  mkdirSync(join(checkout, ".opencode"), { recursive: true })
+  writeFileSync(join(checkout, ".opencode/branch-rules.json"), JSON.stringify({
+    protected: ["stable"], branches: { feature: "fix/<key>" }, key: "[a-z]+",
+    worktrees: { agent: [], task: [], legacy: [] }, delivery: { base: "stable" },
+  }))
+  await assert.rejects(shell("git push origin stable", checkout), /пуш в защищённую ветку: stable/)
+  const allowed = "gh pr create --head fix/example --base stable"
+  assert.equal(await shell(allowed, checkout), "allow")
+  assert.deepEqual(prompts, [allowed], "checker allow must not bypass the native confirmation")
+  await assert.rejects(shell("node forbidden.js"), /запрещено проектным правилом/)
+  await assert.rejects(shell(allowed, other), /outside/)
 })
 
 test("the shell cannot write protected files or see the neighboring directory", t => {
