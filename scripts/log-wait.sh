@@ -50,8 +50,7 @@ case "$(jq_get hook_event_name)" in
     fi
     if [ "$NIGHT" = night ]; then
       log_event night_deferred tool="$TOOL" class="$CLASS"
-      MORNING="$(project_dir)/.opencode/logs/morning.md"
-      [ -d "$(dirname "$MORNING")" ] || MORNING=""
+      MORNING=$(journal_path "$(work_dir)" morning.md)
       printf '%s' "$HOOK_INPUT" | python3 -c '
 import json, sys, datetime
 d = json.load(sys.stdin)
@@ -65,19 +64,20 @@ if tool == "AskUserQuestion":
         " — варианты: " + "; ".join(str(o.get("label")) for o in q.get("options") or [])
         if q.get("options") else "") for q in qs) or "  - (вопрос без текста)"
     entry = f"- {now} · {who} · вопрос:\n{body}\n"
-    msg = ("Ночной режим: человека нет до утра, вопрос записан в .opencode/logs/morning.md. "
+    msg = ("Ночной режим: человека нет до утра. "
            "Не жди ответа: прими решение по умолчанию с отметкой «Спросить: да», если оно "
            "обратимо, иначе отложи эту задачу и бери следующую независимую.")
 else:
     # Текста команды не пишем — только класс и описание, как в журнале.
     what = inp.get("description") or cls
     entry = f"- {now} · {who} · нужно разрешение: {tool} — {what}\n"
-    msg = ("Ночной режим: это действие требует человека, а его нет до утра. Записано в "
-           ".opencode/logs/morning.md. Не повторяй его в обход и не жди: отложи эту часть "
+    msg = ("Ночной режим: это действие требует человека, а его нет до утра. "
+           "Не повторяй его в обход и не жди: отложи эту часть "
            "и бери следующую независимую задачу этапа.")
 if out:
     with open(out, "a", encoding="utf-8") as f:
         f.write(entry)
+    msg += f" Записано в {out}."
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                   "decision": {"behavior": "deny", "message": msg}}}, ensure_ascii=False))
 ' "$CLASS" "$MORNING"

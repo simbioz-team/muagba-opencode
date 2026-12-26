@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { planDispatch } from "./branches.ts"
 import { preflightLocation, prepareLocation } from "./location-policy.ts"
-import { orchestration } from "./orchestration.ts"
+import { orchestration, type GateOutcome } from "./orchestration.ts"
 import {
   defaultReporting, effectiveRouting, hasOrchestrationOverrides, legacyRoutingFile, readOrchestrationSettings,
   type RoutingSelection, type Settings,
@@ -14,6 +15,7 @@ import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 import type { Scope } from "./usage.ts"
+import { runtimePaths } from "./shared/runtime-paths.ts"
 
 const text = { type: "string", minLength: 1 }
 const list = { type: "array", items: text }
@@ -40,9 +42,20 @@ const attemptKey = (scope: Scope, stepID: string, number: number) =>
 const isBusy = (info: any) =>
   info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
 
+async function gateTransaction<T>(action: () => T): Promise<T> {
+  for (const ms of [25, 75, 175, 350]) {
+    try { return action() } catch (error) {
+      const lock = error as NodeJS.ErrnoException
+      if (lock.code !== "EEXIST" || !lock.path?.endsWith(".lock")) throw error
+      await delay(ms)
+    }
+  }
+  return action()
+}
+
 export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
-  const engine = orchestration(dir)
+  const engine = orchestration(dir, runtimePaths(root))
   // Keep the worker bindings and lifecycle hooks even if configuration is
   // missing or invalid after a worker was started.
   if (!engine.hasState() && !existsSync(legacyRoutingFile(root)) && !hasOrchestrationOverrides(root)) return
@@ -56,6 +69,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
   const projectID = ctx.location.project?.id
   const getSession = async (sessionID: string) => {
     const info = await ctx.session.get({ sessionID })
+    if (!info) throw Object.assign(new Error("Session not found"), {_tag: "NotFoundError"})
     if (info.projectID !== projectID) throw new Error("Unexpected project")
     return info
   }
@@ -158,12 +172,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       dispatching.delete(key)
     }
   }
-  const verifying = new Set<string>()
   async function complete(sessionID: string, info: any) {
     const worker = engine.worker(sessionID)
     if (!worker) return false
-    const {attempt} = worker
-    if (attempt.status !== "running" || verifying.has(sessionID)) return true
+    const attempt = worker.attempt
+    if (attempt.status !== "running" || attempt.gateClaim) return true
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {
       engine.finish(sessionID, "blocked", "settings-mismatch")
@@ -173,21 +186,33 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       engine.finish(sessionID, "checking", "read-only", attempt.base)
       return true
     }
-    verifying.add(sessionID)
+    const claim = await gateTransaction(() => engine.reserveGate(sessionID))
+    if (!claim) return true
+    const publish = async (outcome: GateOutcome) => {
+      if (engine.rememberGateResult(sessionID, claim.id, outcome))
+        await gateTransaction(() => engine.publishGateResult(sessionID, claim.id))
+    }
+    let result: Awaited<ReturnType<typeof runGate>>
+    let before: ReturnType<typeof treeState>
+    let after: ReturnType<typeof treeState>
+    let branch: string
+    const location = claim.attempt.directory!
     try {
-      const location = attempt.directory!
-      const before = treeState(location)
-      const result = await runGate(location, "SubagentStop",
+      before = treeState(location)
+      result = await runGate(location, "SubagentStop",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
-      const failure = result.ok ? undefined : recordGateFailure(root, result)
-      const after = treeState(location)
-      const branch = git(location, "branch", "--show-current")
-      const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&
-        branch === attempt.branch && after.head !== attempt.base
-      const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
-        existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
-      engine.finish(sessionID, passed ? "checking" : "blocked", gate, after.head, failure)
-    } finally { verifying.delete(sessionID) }
+      after = treeState(location)
+      branch = git(location, "branch", "--show-current")
+    } catch (error) {
+      await publish({status: "failed", gate: "interrupted"})
+      throw error
+    }
+    const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
+    const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&
+      branch === claim.attempt.branch && after.head !== claim.attempt.base
+    const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
+      existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
+    await publish({status: passed ? "checking" : "blocked", gate, head: after.head, gateFailure: failure})
     return true
   }
   return {
@@ -272,7 +297,19 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
                 engine.recoverStart(input, coordinator, s.id, a.number)
               }
               if (a?.status !== "running" || !a.sessionID) continue
-              const info = await getSession(a.sessionID)
+              const sessionID = a.sessionID
+              if (a.gateClaim) {
+                await gateTransaction(() => engine.recoverGate(input, coordinator, sessionID))
+                continue
+              }
+              const info = await getSession(sessionID).catch((error?: {_tag?: string; status?: number}) => {
+                if (error?._tag !== "NotFoundError" && error?.status !== 404) throw error
+                return undefined
+              })
+              if (!info) {
+                engine.finish(sessionID, "failed", "session-missing")
+                continue
+              }
               if (isBusy(info)) continue
               if (info.outcome === "succeeded") await complete(a.sessionID, info)
               if (info.outcome === "interrupted" || info.outcome === "failed")

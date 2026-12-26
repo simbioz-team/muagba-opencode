@@ -103,7 +103,9 @@ export function createPermissionHooks(ctx: any, options: Options) {
           timeoutMs: 15_000,
         })
         if (result.code === 2) {
-          logEvent("guard", { hook: "protect-paths", tool: event.tool, path })
+          let owner = dirname(resolve(root, path))
+          while (!existsSync(owner) && dirname(owner) !== owner) owner = dirname(owner)
+          logEvent("guard", { hook: "protect-paths", tool: event.tool, path, cwd: owner, session_id: event.sessionID })
           throw new Error(result.stderr.trim() || `muagba: path is protected: ${path}`)
         }
       }
@@ -141,7 +143,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
         timeoutMs: 15_000,
       })
       if (result.code === 2) {
-        logEvent("guard", { hook: "guard-bash", tool: "shell" })
+        logEvent("guard", { hook: "guard-bash", tool: "shell", cwd: workdir, session_id: event.sessionID })
         throw new Error(result.stderr.trim() || "muagba: command is blocked")
       }
       // Имя новой ветки — после разбора опасных команд: запрет на ветку
@@ -157,7 +159,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
         timeoutMs: 15_000,
       })
       if (branchResult.code === 2) {
-        logEvent("guard", { hook: "branch-guard", tool: "shell" })
+        logEvent("guard", { hook: "branch-guard", tool: "shell", cwd: workdir, session_id: event.sessionID })
         throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
       }
       if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {
@@ -246,15 +248,16 @@ export function createPermissionHooks(ctx: any, options: Options) {
       return
     }
     const initial = event.effect
+    const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
+    const audit = {session_id: event.sessionID, cwd: call?.cwd}
     const recheck = (reason:string) => {
       event.effect = shellRecheck(permissions,night,initial,event.effect,reason,code => {
         logEvent("shell_recheck", {
-          session_id:event.sessionID, call_id:event.source?.id, role, reason:code,
+          ...audit, call_id:event.source?.id, role, reason:code,
           proposed:"ask", effect:"allow", stages:raw.length,
         })
       })
     }
-    const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
     const publication = isPublicationCommand(call?.command ?? raw.join(" "))
     const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
     const parts = call ? shellParts(call.command) : null
@@ -326,7 +329,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       if (hit) {
         event.effect = "deny"
         event.message = `muagba night: запрещено правилом ${hit}`
-        logEvent("night_deny", { action: event.action, rule: hit })
+        logEvent("night_deny", { ...audit, action: event.action, rule: hit })
         noteMorning(String(event.action), resources, event.sessionID, role)
         return
       }
@@ -357,7 +360,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
         if (night && !restriction && !bindingRequiresConfirmation && policy.decision === "ask" && pending.length &&
             nightAllowed("shell",pending,process.env.MUAGBA_NIGHT_APPROVED || "",role)) event.effect = "allow"
         if (policy.reason) event.message = `muagba branch_policy: ${policy.reason}`
-        logEvent("branch_policy", {
+         logEvent("branch_policy", {
+          ...audit,
           action: event.action,
           effect: policy.decision,
         })
@@ -380,8 +384,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
         event.effect = "deny"
         event.message =
           "muagba night: человека нет, действие не утверждено на подготовке. " +
-          "Отложи его в .opencode/logs/morning.md и возьми независимую задачу."
-        logEvent("night_deferred", { action: event.action, role })
+            "Отложи его в утренний журнал (morning.md) и возьми независимую задачу."
+        logEvent("night_deferred", { ...audit, action: event.action, role })
         noteMorning(String(event.action), resources, event.sessionID, role)
       }
     }
@@ -401,7 +405,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     }
 
     if (event.effect !== "allow") {
-      logEvent("permission", { session_id: event.sessionID, action: event.action, role, effect: event.effect })
+      logEvent("permission", { ...audit, action: event.action, role, effect: event.effect })
     }
   }
 

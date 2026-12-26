@@ -7,6 +7,8 @@
 .opencode/muagba-guards-off
 .opencode/setup.json
 .opencode/docsys-home
+/.muagba/local/
+/.muagba/runtime/
 
 # Claude (совместимость на время переноса)
 .claude/worktrees/

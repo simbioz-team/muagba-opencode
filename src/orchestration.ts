@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, appendFileSync } from "node:fs"
-import { join } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
+import type { RuntimePaths } from "./shared/runtime-paths.ts"
+import { orchestrationStore } from "./shared/orchestration-store.ts"
+import { ownerExited, processOwner, type ProcessOwner } from "./shared/runtime-lock.ts"
 import { maxPlanSteps, type Settings } from "./orchestration/configuration.ts"
 
 export type Step = Work & {
@@ -15,6 +16,7 @@ type Attempt = {
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
+  gateClaim?: {id: string; owner?: ProcessOwner}
 }
 export type Run = Scope & {
   coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean
@@ -22,6 +24,16 @@ export type Run = Scope & {
   coordinatorTransfers?: { from: string; to: string; at: number }[]
 }
 type State = { runs: Run[] }
+export type GateOutcome = {
+  status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure
+}
+type GateReceipt = Scope & GateOutcome & {
+  id: string; owner: ProcessOwner; sessionID: string; step: string; attempt: number
+  ended: number
+}
+// A transient filesystem error creating the receipt need not discard the
+// measured result. A different process only ever trusts a durable receipt.
+const unsavedGateReceipts = new Map<string, GateReceipt>()
 const scopeKeys = ["task", "assignment", "run"] as const
 const same = (a: Scope, b: Scope) => scopeKeys.every(k => a[k] === b[k])
 const scopeOf = ({task, assignment, run}: Scope) => ({task, assignment, run})
@@ -38,56 +50,44 @@ function validate(steps: Step[], limit: number) {
     if (select(s).writer && !s.resources?.length) throw new Error(`List shared files/resources for ${s.id}`)
     for (const value of s.resources ?? []) if (!value.trim()) throw new Error("Empty resource")
   }
-  for (const edges of [(s: Step) => s.needs ?? [], (s: Step) => s.parent ? [s.parent] : []]) {
-    const done = new Set<string>()
-    function visit(id: string, path: Set<string>) {
-      if (done.has(id)) return
-      if (!ids.has(id) || path.has(id)) throw new Error(`Unknown or cyclic step: ${id}`)
-      path.add(id)
-      for (const child of edges(ids.get(id)!)) visit(child, path)
-      path.delete(id)
-      done.add(id)
-    }
-    for (const id of ids.keys()) visit(id, new Set())
-  }
+  validateEdges(ids, s => s.needs ?? [])
+  validateEdges(ids, parentsOf)
 }
 
-export function orchestration(dir: string) {
-  const logs = join(dir, "logs")
-  const file = join(logs, "execution.json")
-  const usageFile = join(logs, "usage.jsonl")
-  const load = (): State => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { runs: [] }
-  const loadUsage = (): Usage[] => {
-    if (!existsSync(usageFile)) return []
-    const lines = readFileSync(usageFile, "utf8").split("\n")
-    return lines.flatMap((line, index) => {
-      if (!line) return []
-      try {
-        return [JSON.parse(line)]
-      } catch (error) {
-        // A concurrent append can leave a partial last line in this snapshot.
-        if (index === lines.length - 1) return []
-        throw error
-      }
-    })
+const parentsOf = (step: Step) => step.parent ? [step.parent] : []
+
+function validateEdges(ids: Map<string, Step>, edges: (step: Step) => string[]) {
+  const done = new Set<string>()
+  const path = new Set<string>()
+  function visit(id: string) {
+    if (done.has(id)) return
+    const step = ids.get(id)
+    if (!step || path.has(id)) throw new Error(`Unknown or cyclic step: ${id}`)
+    path.add(id)
+    for (const child of edges(step)) visit(child)
+    path.delete(id)
+    done.add(id)
   }
-  // No async work inside a transaction. Reserve the attempt before creating a tree/session.
-  function update<T>(fn: (state: State) => T) {
-    mkdirSync(logs, { recursive: true })
-    const lock = file + ".lock"
-    writeFileSync(lock, String(process.pid), { flag: "wx" })
-    try {
-      const state = load()
-      const result = fn(state)
-      const tmp = `${file}.${randomUUID()}`
-      writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 })
-      renameSync(tmp, file)
-      return result
-    } finally { unlinkSync(lock) }
-  }
+  for (const id of ids.keys()) visit(id)
+}
+
+const sameOwner = (a: ProcessOwner | undefined, b: ProcessOwner | undefined) =>
+  !!a && !!b && a.pid === b.pid && a.uid === b.uid && a.boot === b.boot &&
+  a.namespace === b.namespace && a.start === b.start
+
+export function orchestration(dir: string, paths?: RuntimePaths) {
+  const store = orchestrationStore<Run, Usage>(dir, paths, (row): row is Run => {
+    const run = row as Run | null
+    return !!run && scopeKeys.every(key => typeof run[key] === "string")
+      && typeof run.coordinator === "string"
+      && Array.isArray(run.steps) && run.steps.every(step =>
+        step && typeof step.id === "string" && Array.isArray(step.attempts) && step.attempts.every(attempt =>
+          attempt && typeof attempt.status === "string" && typeof attempt.route?.agent === "string"))
+  })
+  const {read: loadHistory, update} = store
   function find(state: State, scope: Scope, coordinator: string) {
-    const run = state.runs.find(r => same(r, scope))
-    if (!run || run.coordinator !== coordinator) throw new Error("Unknown run for this coordinator")
+    const run = state.runs.find(r => same(r, scope) && r.coordinator === coordinator)
+    if (!run) throw new Error("Unknown run for this coordinator")
     return run
   }
   function status(run: Run) {
@@ -102,8 +102,34 @@ export function orchestration(dir: string) {
       if (attempt) return { run, step, attempt }
     }
   }
+  function applyReceipt(w: NonNullable<ReturnType<typeof worker>>): boolean {
+    const claim = w.attempt.gateClaim
+    if (!claim || w.attempt !== current(w.step) || w.attempt.status !== "running") return false
+    let receipt: GateReceipt | null | undefined
+    try {
+      receipt = (store.readGateReceipt(claim.id) ?? unsavedGateReceipts.get(claim.id)) as typeof receipt
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
+      return false // Never treat a damaged receipt as successful evidence.
+    }
+    if (!receipt || receipt.id !== claim.id || !sameOwner(receipt.owner, claim.owner) ||
+        receipt.sessionID !== w.attempt.sessionID || receipt.step !== w.step.id ||
+        receipt.attempt !== w.attempt.number || !same(receipt, w.run) ||
+        !["checking", "blocked", "failed"].includes(receipt.status) || typeof receipt.gate !== "string" ||
+        typeof receipt.ended !== "number" || !Number.isSafeInteger(receipt.ended) ||
+        (receipt.status === "checking" && (!receipt.head || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(receipt.head) ||
+          !["pass", "no-check"].includes(receipt.gate)))) return false
+    delete w.attempt.gateClaim
+    const {status, gate, head, gateFailure, ended} = receipt
+    Object.assign(w.attempt, {status, gate, head, gateFailure, ended})
+    return true
+  }
+  function clearReceipt(id: string) {
+    unsavedGateReceipts.delete(id)
+    store.removeGateReceipt(id)
+  }
   function binding(sessionID: string): Binding | undefined {
-    const state = load()
+    const state = loadHistory()
     const w = worker(state, sessionID)
     if (w) {
       const m = w.attempt.route.model
@@ -113,15 +139,15 @@ export function orchestration(dir: string) {
     const run = state.runs.find(r => !r.closed && r.coordinator === sessionID)
     if (run) return { ...scopeOf(run), step: "orchestration", attempt: 1, sessionID, role: "coordinator" }
   }
-  const collect = usageCollector(binding, row => appendFileSync(usageFile, JSON.stringify(row) + "\n", {mode: 0o600}))
+  const collect = usageCollector(binding, store.appendUsage)
   return {
     collect,
-    hasState: () => existsSync(file),
-    snapshot: () => ({ runs: load().runs, usage: loadUsage() }),
-    worker: (id: string) => worker(load(), id),
+    hasState: store.hasState,
+    snapshot: store.snapshot,
+    worker: (id: string) => worker(loadHistory(), id),
     assertManagedDispatch(tool: string, sessionID: string) {
       if (tool !== "subagent" && tool !== "muagba_dispatch") return
-      const state = load()
+      const state = loadHistory()
       const coordinated = state.runs.some(run => !run.closed && (run.coordinator === sessionID ||
         run.coordinatorTransfers?.some(transfer => transfer.from === sessionID)))
       if (coordinated || worker(state, sessionID))
@@ -141,7 +167,7 @@ export function orchestration(dir: string) {
       })
     },
     control(scope: Scope, coordinator: string, action: string, input: any, settings?: Settings) {
-      if (action === "status") return status(find(load(), scope, coordinator))
+      if (action === "status") return status(find(loadHistory(), scope, coordinator))
       return update(state => {
         if (action === "plan") {
           if (!scopeKeys.every(k => validID(scope[k]))) throw new Error("Invalid task/assignment/run")
@@ -223,29 +249,108 @@ export function orchestration(dir: string) {
         Object.assign(a, {status:"failed", ended:Date.now(), reason:"interrupted-before-prompt"})
       })
     },
+    reserveGate(sessionID: string) {
+      return update(state => {
+        const w = worker(state, sessionID)
+        if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+            !w.attempt.route.writer || w.attempt.gateClaim) return undefined
+        const id = randomUUID()
+        w.attempt.gateClaim = {id, owner: processOwner()}
+        return {id, attempt: w.attempt}
+      })
+    },
+    rememberGateResult(sessionID: string, claim: string, outcome: GateOutcome) {
+      const active = worker(loadHistory(), sessionID)
+      const owner = processOwner()
+      if (!active || active.attempt !== current(active.step) || active.attempt.status !== "running" ||
+          active.attempt.gateClaim?.id !== claim || !sameOwner(active.attempt.gateClaim.owner, owner)) return false
+      const receipt: GateReceipt = {
+        ...outcome,
+        ...scopeOf(active.run), id: claim, owner, sessionID, step: active.step.id, attempt: active.attempt.number,
+        ended: Date.now(),
+      }
+      // Persist before trying the common lock. A later resume can publish
+      // these exact facts even if the completing instance is still alive.
+      try { store.saveGateReceipt(claim, receipt) } catch (error) {
+        unsavedGateReceipts.set(claim, receipt)
+        process.emitWarning(`Could not stage gate receipt ${claim}; keeping the owner's result in memory: ${(error as NodeJS.ErrnoException).code ?? "write error"}`)
+      }
+      return true
+    },
+    publishGateResult(sessionID: string, claim: string) {
+      const pending = unsavedGateReceipts.get(claim)
+      if (pending) {
+        try {
+          store.saveGateReceipt(claim, pending)
+          unsavedGateReceipts.delete(claim)
+        } catch { /* Still keep the owner's facts until the state commit succeeds. */ }
+      }
+      const published = update(state => {
+        const w = worker(state, sessionID)
+        return !!w && w.attempt.gateClaim?.id === claim && applyReceipt(w)
+      })
+      if (published) clearReceipt(claim)
+      return published
+    },
+    recoverGate(scope: Scope, coordinator: string, sessionID: string) {
+      const recovered = update(state => {
+        const run = find(state, scope, coordinator)
+        const w = worker(state, sessionID)
+        if (!w || w.run !== run || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+            !w.attempt.gateClaim) return undefined
+        const {id, owner} = w.attempt.gateClaim
+        if (applyReceipt(w)) return {id, applied: true}
+        if (!ownerExited(owner)) return undefined
+        delete w.attempt.gateClaim
+        Object.assign(w.attempt, {status: "failed", gate: "interrupted", reason: "gate-interrupted", ended: Date.now()})
+        return {id, applied: false}
+      })
+      if (recovered?.applied) clearReceipt(recovered.id)
+      return recovered !== undefined
+    },
     finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string, gateFailure?: GateFailure) {
-      if (!existsSync(file) || !active(worker(load(), sessionID)?.attempt)) return
+      if (!active(worker(loadHistory(), sessionID)?.attempt)) return
       update(state => {
         const w = worker(state, sessionID)
-        if (w && active(w.attempt)) Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
+        if (w && active(w.attempt) && !w.attempt.gateClaim)
+          Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
       })
     },
     stats(filter: UsageFilter, format: string, prices?: Prices) {
       const parents = new Map<string, string>()
       const steps = new Map<string, Step>()
-      for (const r of load().runs) for (const s of r.steps) {
-        const key = JSON.stringify([r.task,r.assignment,r.run,s.id])
-        if (s.parent) parents.set(key, s.parent)
-        steps.set(key, s)
+      const {runs, usage} = store.snapshot()
+      const seen = new Set<string>()
+      const warnings: (Scope & {issue: string})[] = []
+      // Canonical records come first. A duplicate legacy scope cannot
+      // overwrite the known title or parent of that run's steps.
+      for (const r of runs) {
+        const scope = JSON.stringify(scopeOf(r))
+        if (seen.has(scope)) continue
+        seen.add(scope)
+        try {
+          const ids = new Map(r.steps.map(s => [s.id, s]))
+          if (ids.size !== r.steps.length) throw new Error("Duplicate step")
+          validateEdges(ids, parentsOf)
+        } catch {
+          warnings.push({...scopeOf(r), issue: "invalid-parent-hierarchy"})
+          continue
+        }
+        for (const s of r.steps) {
+          const key = JSON.stringify([r.task,r.assignment,r.run,s.id])
+          if (s.parent) parents.set(key, s.parent)
+          steps.set(key, s)
+        }
       }
-      const result = report(loadUsage(), parents, filter, prices)
+      const result = report(usage, parents, filter, prices)
       if (format === "csv") return csv(result.calls)
       for (const group of result.groups) {
         if (group.dimension !== "step") continue
         const step = steps.get(JSON.stringify(group.key))
         if (step) Object.assign(group, {title:step.title, kind:step.kind, parent:step.parent})
       }
-      return JSON.stringify(format === "detail" ? result : { total: result.total, groups: result.groups })
+      const output = format === "detail" ? result : { total: result.total, groups: result.groups }
+      return JSON.stringify(warnings.length ? {...output, warnings} : output)
     },
   }
 }

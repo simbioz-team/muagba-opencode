@@ -2,8 +2,10 @@ import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
-import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
+import { dirname, join } from "node:path"
+import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
+import { runtimePaths } from "./shared/runtime-paths.ts"
+import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
@@ -104,21 +106,25 @@ export default Plugin.define({
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
-      const logRoot = event === "shell_recheck" ? main : root
-      if (!hasLogs(logRoot)) return
+      const cwd = typeof extra.cwd === "string" ? extra.cwd : root
       const record = {
         ts: new Date().toISOString(),
         event,
-        cwd: root,
         ...extra,
+        cwd,
       }
       try {
-        appendFileSync(join(agentDir(logRoot), "logs", "agents.jsonl"), JSON.stringify(record) + "\n")
+        const path = cwd === root ? paths?.journal : runtimePaths(cwd).journal
+        if (!path) return
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        appendFileSync(path, JSON.stringify(record) + "\n", { mode: 0o600 })
       } catch {
         // Logging must never break a tool call.
       }
     }
 
+    let paths: ReturnType<typeof runtimePaths> | undefined
+    try { paths = runtimePaths(root) } catch { /* Logging is best-effort. */ }
     logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
 
     // Корень плагина для скриптов вне сессии (land, night-switch). При
@@ -185,7 +191,15 @@ export default Plugin.define({
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
       nightMode, profile: launch.restriction, noteMorning, connection,
-      logEvent,
+      logEvent: (event, extra) => {
+        if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
+          logEvent(event, extra)
+        } else {
+          void auditDirectory(extra.session_id).then(cwd => {
+            if (cwd) logEvent(event, {...extra, cwd})
+          }).catch(() => undefined)
+        }
+      },
     })
     await ctx.tool.hook("execute.before", policyHooks.before)
     await ctx.tool.hook("execute.after", policyHooks.after)
@@ -519,19 +533,27 @@ export default Plugin.define({
     const journalReminder = new Map<string, number>()
     const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
     const invariantsPath = join(agentDir(root), "invariants.md")
+    async function auditDirectory(sessionID: string) {
+      const info = await ctx.session.get({sessionID}).catch(() => undefined)
+      if (info) return info.projectID === projectID ? info.location?.directory : undefined
+      const session = sessions.get(sessionID)
+      if (session?.projectID === projectID) return session?.location
+    }
+
     function noteMorning(action: string, resources: string[], sessionID: string, role?: string) {
-      const dir = join(agentDir(main), "logs")
       const label = resources.map(r => /^(?:git|gh|docker) [a-z-]+(?= |$)/.exec(r)?.[0])
         .filter(Boolean).join(", ")
-      try {
-        mkdirSync(dir, { recursive: true })
+      void auditDirectory(sessionID).then(cwd => {
+        if (!cwd) return
+        const path = cwd === root ? paths?.morning : runtimePaths(cwd).morning
+        if (!path) return
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
         appendFileSync(
-          join(dir, "morning.md"),
-          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${label}; ${role ?? "—"} ${sessionID}; ${root}\n`,
+          path,
+          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${label}; ${role ?? "—"} ${sessionID}; ${cwd}\n`,
+          { mode: 0o600 },
         )
-      } catch {
-        // Morning report is best-effort.
-      }
+      }).catch(() => undefined) // An audit write cannot affect authorization.
     }
     let projectRunner: Awaited<ReturnType<typeof registerProjectPermissions>> | undefined
     if (projectPermissions) {
@@ -597,7 +619,7 @@ export default Plugin.define({
       }
 
       const result = await runGate(location, event, gateTimeoutMs, projectRunner)
-      const failure = result.ok ? undefined : recordGateFailure(root, result)
+      const failure = result.ok ? undefined : recordGateFailure(location, result, state.head)
       const diagnostic = failure ? {
         output_tail: failure.outputTail.slice(-400),
         output_log: failure.logPath,
@@ -677,6 +699,7 @@ export default Plugin.define({
             }
             sessions.set(data.sessionID, meta)
             logEvent("agent_start", {
+              cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
               parent_id: data.parentID,
               agent_type: data.agent,
@@ -684,6 +707,7 @@ export default Plugin.define({
             })
             if (data.parentID) {
               logEvent("SubagentStart", {
+                cwd: e.location?.directory ?? meta.location,
                 agent_id: data.sessionID,
                 agent_type: data.agent,
                 session_id: data.parentID,
@@ -731,7 +755,7 @@ export default Plugin.define({
                   value:
                     "Ночной режим: человека нет до утра. Всё, что требует его — вопрос или " +
                     "действие сверх утверждённого на подготовке, — получит отказ и попадёт в " +
-                    ".opencode/logs/morning.md. Обратимое реши по умолчанию с «Спросить: да», " +
+                    "утренний журнал (morning.md). Обратимое реши по умолчанию с «Спросить: да», " +
                     "необратимое отложи и возьми следующую независимую задачу.",
                 })
               } else {
@@ -845,9 +869,10 @@ export default Plugin.define({
               ...known,
               parentID: info?.parentID ?? known.parentID,
               agent: info?.agent ?? known.agent,
-              location: info?.location?.directory ?? root,
+              location: info?.location?.directory ?? e.location?.directory ?? known.location ?? root,
             }
             logEvent("turn", {
+              cwd: meta.location,
               session_id: sessionID,
               parent_id: meta.parentID,
               agent_type: meta.agent,
@@ -857,6 +882,7 @@ export default Plugin.define({
             })
             if (meta.parentID) {
               logEvent("SubagentStop", {
+                cwd: meta.location,
                 agent_id: sessionID,
                 agent_type: meta.agent,
                 session_id: meta.parentID,
@@ -864,9 +890,11 @@ export default Plugin.define({
                 tokens: info?.tokens,
               })
             }
-            if (managedRun && meta.parentID) {
+            if (meta.parentID) {
               try {
-                if (await managedRun.complete(sessionID, info)) continue
+                const runner = managedRun ?? (!invalidPolicy
+                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions)) : undefined)
+                if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })
                 continue
@@ -905,6 +933,7 @@ export default Plugin.define({
             }
             const envNames = action === "shell" ? [...new Set(resources.flatMap(environmentNames))] : []
             logEvent("wait", {
+              cwd: e.location?.directory ?? origin.location?.directory ?? meta?.location,
               ...(envNames.length ? { env_names: envNames } : {}),
               session_id: sessionID,
               request_id: data.id,
@@ -919,13 +948,15 @@ export default Plugin.define({
 
           if (e.type === "session.compaction.ended") {
             if (data.sessionID) {
-              logEvent("compact", { session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
-              const compactDir = join(agentDir(root), "logs", "compact")
-              if (existsSync(compactDir) && data.text) {
+              const info = await ctx.session.get({sessionID: data.sessionID}).catch(() => undefined)
+              if (!info || info.projectID !== projectID) continue
+              const cwd = e.location?.directory ?? info.location?.directory ?? root
+              logEvent("compact", { cwd, session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
+              if (typeof data.text === "string") {
                 try {
-                  appendFileSync(join(compactDir, `${data.sessionID}.md`), String(data.text))
+                  archiveCompaction(cwd, data.sessionID, e.id, data.text)
                 } catch {
-                  // ignore
+                  logEvent("compact_archive_failed", {cwd, session_id: data.sessionID})
                 }
               }
               try {
