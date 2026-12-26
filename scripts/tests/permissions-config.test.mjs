@@ -3,13 +3,145 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { readPermissionRules, renderPermissions, syncPermissions } from "../../src/permissions-config.ts"
+import { readIntegrationPermissionLayers, readPermissionRules, renderPermissions, syncPermissions } from "../../src/permissions-config.ts"
 import { shellRule } from "../../src/policy.ts"
 import { collectPermissionSources } from "../../src/permission-sources.ts"
+import * as sourcesModule from "../../src/permissions/connection-rules.ts"
 
 const rule = (resource, effect = "allow") => ({action:"shell", resource, effect})
-const source = {name:"Docsys", rules:[rule("docsys check *")]}
+const source = {name:"Плагин Docsys", rules:[rule("docsys check *")]}
 const base = [rule("python3 *"), rule("git push * main*", "deny")]
+
+test("MCP rules follow a connection rather than a display name", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-connection-rules-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const definitions = new Map([
+    ["docs", {type:"remote", url:"https://first.example/mcp"}],
+    ["narta-agent", {type:"remote", url:"https://agent.example/mcp"}],
+    ["narta", {type:"remote", url:"https://owner.example/mcp"}],
+    ["other", {type:"remote", url:"https://other.example/mcp"}],
+  ])
+  const states = [...definitions.keys()].map(name => ({name,status:{status:"connected"}}))
+  const load = () => sourcesModule.connectionPermissions(root, [], states, definitions)
+  const decide = (state, action) => state.decision(action, ["*"])?.effect
+  const file = join(root, ".muagba/permissions/mcp/docs.yaml")
+  const identity = load().connections.find(entry => entry.name === "docs").identity
+  mkdirSync(join(root, ".muagba/permissions/mcp"), {recursive:true})
+  const yaml = `# Owner reviewed\nversion: 1\nidentity: ${identity}\nrules:\n  - action: docs_delete\n    resource: "*"\n    effect: deny\n  - action: docs_read\n    resource: "*"\n    effect: allow\n`
+  writeFileSync(file, yaml)
+  assert.equal(decide(load(), "docs_read"), "allow")
+  assert.equal(decide(load(), "docs_delete"), "deny")
+  assert.equal(decide(load(), "docs_other"), "ask")
+  assert.equal(decide(load(), "narta-agent_get"), "allow")
+  assert.equal(decide(load(), "narta_get"), "ask")
+  assert.equal(decide(load(), "other_get"), "allow")
+  const owner = load().connections.find(entry => entry.name === "narta")
+  writeFileSync(owner.file, `version: 1\nidentity: ${owner.identity}\nrules: [{action: "*", resource: "*", effect: allow}]\n`)
+  assert.equal(decide(load(), "narta_get"), "ask")
+
+  states[0].status.status = "failed"
+  assert.equal(decide(load(), "docs_read"), "ask")
+  assert.equal(decide(load(), "docs_delete"), "deny")
+  states[0].status.status = "connected"
+  definitions.set("docs", {...definitions.get("docs"), disabled:true})
+  assert.equal(decide(load(), "docs_read"), "deny")
+  definitions.delete("docs")
+  assert.equal(decide(load(), "docs_read"), "deny")
+  definitions.set("docs", {type:"remote", url:"https://second.example/mcp"})
+  assert.equal(decide(load(), "docs_read"), "ask")
+  assert.equal(readFileSync(file, "utf8"), yaml)
+})
+
+test("MCP namespace collisions and out-of-scope YAML cannot inherit access", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-connection-scope-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const declarations = new Map([
+    ["docs", {type:"local", command:["docs"]}],
+    ["docs_admin", {type:"local", command:["admin"]}],
+  ])
+  const states = [...declarations.keys()].map(name => ({name,status:{status:"connected"}}))
+  const load = () => sourcesModule.connectionPermissions(root, [], states, declarations)
+  const identity = load().connections.find(entry => entry.name === "docs").identity
+  const directory = join(root, ".muagba/permissions/mcp")
+  mkdirSync(directory, {recursive:true})
+  const file = join(directory, "docs.yaml")
+  writeFileSync(file, `version: 1\nidentity: ${identity}\nrules: [{action: "elsewhere_*", resource: "*", effect: allow}]\n`)
+  assert.equal(load().decision("docs_read", ["*"]).effect, "deny")
+  assert.match(load().decision("docs_read", ["*"]).source, /docs\.yaml/)
+  writeFileSync(file, `version: 1\nidentity: ${identity}\nrules: [{action: "*", resource: "*", effect: allow}]\n`)
+  assert.equal(load().decision("docs_read", ["*"]).effect, "allow")
+  assert.equal(load().decision("docs_admin_read", ["*"]).effect, "deny")
+})
+
+test("plugin rules apply only while the matching installation is active", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-plugin-rules-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const plugin = {id:"docsys", state:{status:"active"}, source:{type:"local", path:join(root, "first")}}
+  const load = () => sourcesModule.connectionPermissions(root, [plugin], [], new Map())
+  const identity = load().connections.find(entry => entry.name === "docsys").identity
+  const directory = join(root, ".muagba/permissions/plugins")
+  mkdirSync(directory, {recursive:true})
+  const file = join(directory, "docsys.yaml")
+  const yaml = `version: 1\nidentity: ${identity}\nrules: [{action: "shell", resource: "docsys check *", effect: allow}]\n`
+  writeFileSync(file, yaml)
+  assert.equal(load().decision("shell", ["docsys check ."]).effect, "allow")
+  assert.equal(load().decision("shell", ["docsys check .", "unrelated"]), undefined)
+  plugin.state.status = "failed"
+  assert.equal(load().decision("shell", ["docsys check ."]), undefined)
+  plugin.state.status = "active"
+  plugin.source.path = join(root, "replacement")
+  assert.equal(load().decision("shell", ["docsys check ."]), undefined)
+  assert.equal(readFileSync(file, "utf8"), yaml)
+})
+
+test("legacy MCP restrictions survive migration without carrying over name-only grants", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-legacy-mcp-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const directory = join(root, ".opencode/mcp-permissions/doc_server")
+  mkdirSync(directory, {recursive:true})
+  const file = join(directory, "opencode.jsonc")
+  const source = JSON.stringify({permissions:[
+    {action:"*", resource:"*", effect:"allow"},
+    {action:"doc_server_write", resource:"*", effect:"ask"},
+    {action:"doc_server_remove", resource:"*", effect:"deny"},
+  ]})
+  writeFileSync(file, source)
+  const definitions = new Map([["doc server", {type:"remote", url:"https://first.example/mcp"}]])
+  const states = [{name:"doc server",status:{status:"connected"}}]
+  const decision = action => sourcesModule.connectionPermissions(root, [], states, definitions).decision(action, ["*"])
+  assert.equal(decision("doc_server_read").effect, "ask")
+  assert.equal(decision("doc_server_write").effect, "ask")
+  assert.equal(decision("doc_server_remove").effect, "deny")
+  definitions.set("doc server", {type:"remote", url:"https://next.example/mcp"})
+  assert.equal(decision("doc_server_remove").effect, "deny")
+  states[0].status.status = "failed"
+  assert.equal(decision("doc_server_remove").effect, "deny")
+  assert.equal(decision("doc_server_read").effect, "ask")
+  assert.equal(readFileSync(file, "utf8"), source)
+  writeFileSync(file, "{ unreadable")
+  states[0].status.status = "connected"
+  assert.equal(decision("doc_server_read").effect, "deny")
+})
+
+test("a package revision or installation change invalidates a reviewed grant", t => {
+  const root = mkdtempSync(join(tmpdir(), "muagba-package-identity-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const plugin = {id:"fixture",state:{status:"active"},source:{
+    type:"package",target:"fixture@latest",version:"1.0.0",path:join(root,"installed-v1"),
+  }}
+  const load = () => sourcesModule.connectionPermissions(root, [plugin], [], new Map())
+  const reviewed = load().connections[0]
+  mkdirSync(join(root, ".muagba/permissions/plugins"), {recursive:true})
+  writeFileSync(reviewed.file, `version: 1\nidentity: ${reviewed.identity}\nrules: [{action: "fixture_read", resource: "*", effect: allow}]\n`)
+  assert.equal(load().decision("fixture_read", ["*"])?.effect, "allow")
+  plugin.source.version = "1.1.0"
+  assert.notEqual(load().connections[0].identity, reviewed.identity)
+  assert.notEqual(load().decision("fixture_read", ["*"])?.effect, "allow")
+  plugin.source.version = "1.0.0"
+  plugin.source.path = join(root, "replacement")
+  assert.notEqual(load().connections[0].identity, reviewed.identity)
+  assert.notEqual(load().decision("fixture_read", ["*"])?.effect, "allow")
+})
 
 test("refresh preserves project comments, overrides and native settings and is idempotent", () => {
   const project = `{
@@ -30,6 +162,10 @@ test("refresh preserves project comments, overrides and native settings and is i
   const rules = readPermissionRules(first)
   assert.equal(shellRule("python3 -V", rules).effect, "ask")
   assert.equal(shellRule("docsys check .", rules).effect, "allow")
+  assert.deepEqual(readIntegrationPermissionLayers(first), {
+    project: [rule("python3 *", "ask")],
+    cached: [rule("docsys check *")],
+  })
   const next = renderPermissions(first, base, [])
   assert.doesNotMatch(next, /docsys check/)
   assert.equal(renderPermissions(next, base, []), next)

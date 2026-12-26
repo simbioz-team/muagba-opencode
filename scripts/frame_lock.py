@@ -113,7 +113,10 @@ def items(root: Path):
     """(ключ, путь в проекте, копия в плагине, id блока или None)."""
     man = load(SYNC / "manifest.json")
     for f in man.get("files", []):
-        yield f["path"], root / f["path"], SYNC / "files" / f["path"], None, f
+        # A project-owned file may accept shipped updates to an unchanged
+        # copy without being locked against the project's own edits.
+        if f.get("guard", True):
+            yield f["path"], root / f["path"], SYNC / "files" / f["path"], None, f
     for b in man.get("blocks", []):
         yield f"block:{b['id']}", root / b["path"], SYNC / "blocks" / f"{b['id']}.md", b["id"], b
 
