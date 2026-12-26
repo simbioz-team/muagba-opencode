@@ -7,3 +7,11 @@
 # typescript:
 #   timeout: 90
 #
+
+# Проверка пакета именно этого репозитория и его выпущенного тега.
+release-package:
+  command: [python3, tests/e2e/release_package.py]
+  requires: [node]
+  timeout: 360
+  severity: blocking
+  reuse: false

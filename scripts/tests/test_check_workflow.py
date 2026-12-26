@@ -1,6 +1,9 @@
 import argparse
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -9,8 +12,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from src.checks.workflow import (
-    changed_files, dependency_key, evidence_key, load_configuration, load_previous, run_checks, select_checks,
+from src.checks.workflow import (  # noqa: E402
+    changed_files, dependency_key, evidence_key, load_configuration, load_previous, matching_successes,
+    run_checks, select_checks,
 )
 
 
@@ -20,7 +24,36 @@ def test_documentation_pr_does_not_run_code_suites():
         "repository",
         "documentation",
     ]
-    assert select_checks(configuration, "merge_to_main", ["docs/workflow.md"]) == configuration["groups"]["full"]
+
+
+def test_release_package_check_is_project_only_and_selected_only_for_release(tmp_path):
+    configuration = load_configuration(ROOT)
+    name = "release-package"
+    regular = configuration["groups"]["full"]
+    assert name not in regular
+    assert select_checks(configuration, "scheduled", ["docs/workflow.md"]) == regular
+    assert select_checks(configuration, "merge_to_main", ["docs/workflow.md"]) == [*regular, name]
+    for event in set(configuration["workflow"]) - {"merge_to_main"}:
+        assert name not in select_checks(configuration, event, ["unknown/path"])
+    readiness = configuration["readiness"]
+    assert configuration["groups"][readiness["release"]["group"]] == [*regular, name]
+    for level in set(readiness) - {"release"}:
+        assert name not in configuration["groups"][readiness[level]["group"]]
+    assert configuration["checks"][name]["severity"] == "blocking"
+    assert configuration["checks"][name]["reuse"] is False
+
+    installed = tmp_path / "installed"
+    defaults = installed / ".muagba/defaults"
+    shutil.copytree(ROOT / ".muagba/defaults", defaults)
+    shutil.copy2(ROOT / ".muagba/manifest.json", installed / ".muagba/manifest.json")
+    for filename in ("checks.yaml", "groups.yaml", "workflow.yaml", "readiness.yaml"):
+        assert (defaults / "checks" / filename).read_bytes() == (
+            ROOT / "src/checks/defaults" / filename
+        ).read_bytes()
+    packaged = load_configuration(installed)
+    assert name not in packaged["checks"]
+    assert select_checks(packaged, "merge_to_main") == packaged["groups"]["full"] == regular
+    assert packaged["groups"][packaged["readiness"]["release"]["group"]] == regular
 
 
 def test_unknown_files_use_the_configured_group_and_ts_uses_affected_tests():
@@ -91,13 +124,13 @@ def test_evidence_reuse_only_accepts_current_successes(tmp_path):
         {**passed, "check": "inconsistent", "code": 3}, {**malformed, "check": "missing-blocking"},
         {**passed, "check": "invalid-date", "started_at": "not-a-date"},
     ]}))
-    assert list(load_previous(report, old_key)) == ["good"]
+    assert list(matching_successes(load_previous(report), old_key)) == ["good"]
     (tmp_path / "new.py").write_text("print('new')\n")
-    assert not load_previous(report, evidence_key(tmp_path, configuration, args, None))
+    assert not matching_successes(load_previous(report), evidence_key(tmp_path, configuration, args, None))
     report.write_text(json.dumps({"key": old_key, "checks": [passed, {**passed, "outcome": "failed", "code": 1}]}))
-    assert not load_previous(report, old_key)
+    assert not matching_successes(load_previous(report), old_key)
     report.write_text("{")
-    assert not load_previous(report, old_key)
+    assert not matching_successes(load_previous(report), old_key)
 
 
 def test_blocking_and_informational_checks_keep_their_actual_outcome(tmp_path):
@@ -174,6 +207,284 @@ def test_timeout_keeps_partial_output_in_report_and_console(tmp_path, capsys):
     assert "started-check" in capsys.readouterr().out
 
 
+def test_private_input_timeout_preserves_status_without_publishing_partial_output(tmp_path, capsys):
+    settings = {"checks": {"slow": {
+        "command": [
+            sys.executable, "-c",
+            "import sys, time; print('private-out', flush=True); "
+            "print('private-err', file=sys.stderr, flush=True); time.sleep(10)",
+        ],
+        "timeout": 1, "severity": "blocking", "inputs": {"env": ["CHECK_SECRET"]},
+    }}}
+    [result] = run_checks(tmp_path, settings, ["slow"])
+    assert (result["outcome"], result["code"]) == ("unavailable", None)
+    assert "таймаут" in result["reason"] and "вывод скрыт" in result["reason"]
+    console = capsys.readouterr()
+    for private in ("private-out", "private-err"):
+        assert private not in result["reason"]
+        assert private not in console.out + console.err
+
+
 def test_bad_event_does_not_select_an_empty_success():
     with pytest.raises(KeyError):
         select_checks(load_configuration(ROOT), "unknown", ["docs/workflow.md"])
+
+
+def test_default_hooks_groups_always_keep_the_repository_path_guard():
+    configuration = load_configuration(ROOT)
+    for group in configuration["groups"].values():
+        if "shell-and-hooks" in group:
+            assert "repository" in group
+    assert not configuration["checks"]["repository"].get("paths")
+
+
+@pytest.fixture
+def check_project(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", root], check=True)
+    return root
+
+
+def configure_check_project(root, checks):
+    settings = {
+        "config": {"version": 1},
+        "checks": checks,
+        "groups": {"test": list(checks)},
+        "workflow": {"test": {"group": "test", "scope": "affected"}},
+        "readiness": {},
+    }
+    manifest = {
+        "muagbaVersion": json.loads((ROOT / "package.json").read_text())["version"],
+        "schemaVersions": {},
+        "managedFiles": {},
+    }
+    defaults = root / ".muagba/defaults/checks"
+    defaults.mkdir(parents=True)
+    for name, value in settings.items():
+        file = defaults / f"{name}.yaml"
+        file.write_text(json.dumps(value), encoding="utf-8")
+        filename = f"checks/{file.name}"
+        manifest["schemaVersions"][filename] = 1
+        manifest["managedFiles"][f"defaults/{filename}"] = sha256(file.read_bytes()).hexdigest()
+    (root / ".muagba/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "test_sample.py").write_text("def test_sample():\n    assert True\n", encoding="utf-8")
+    (root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\nlocal/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", root, "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", root, "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+         "commit", "-qm", "test"], check=True,
+    )
+
+
+def cli(root, *args, event="test", env=None):
+    return subprocess.run(
+        [sys.executable, "-m", "src.checks.workflow", "--project", root, "--event", event, *args],
+        cwd=ROOT, env=env, capture_output=True,
+    )
+
+
+def check_command(*args, **config):
+    return {"command": [sys.executable, *args], "timeout": 15, "severity": "blocking", **config}
+
+
+def read_report(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("missing", ["opencode", "tag"])
+def test_non_reusable_release_check_reexecutes_even_when_report_key_matches(check_project, tmp_path, missing):
+    configure_check_project(check_project, {
+        "ordinary": check_command("-c", "pass"),
+        "release-package": check_command(
+            "-c", "from pathlib import Path; import subprocess, sys; "
+            "sys.exit(not (Path('local/opencode').is_file() and "
+            "subprocess.run(['git', 'rev-parse', '--verify', 'refs/tags/v0.6.1']).returncode == 0))",
+            reuse=False,
+        ),
+    })
+    opencode = check_project / "local/opencode"
+    opencode.parent.mkdir()
+    opencode.touch()
+    tag = ["git", "-C", check_project, "tag"]
+    subprocess.run([*tag, "v0.6.1"], check=True)
+    report = tmp_path / "checks.json"
+    result = cli(check_project, "--report", report)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    previous = read_report(report)
+
+    if missing == "opencode":
+        opencode.unlink()
+    else:
+        subprocess.run([*tag, "-d", "v0.6.1"], check=True)
+    result = cli(check_project, "--report", report, "--reuse", report)
+    current = read_report(report)
+    assert current["key"] == previous["key"]
+    assert (result.returncode, current["status"]) == (1, "failed")
+    ordinary, release = current["checks"]
+    assert ordinary["reused"]
+    assert not release.get("reused")
+    assert release["outcome"] == "failed"
+
+
+def test_pytest_addopts_invalidates_previous_pass(check_project, tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    configure_check_project(check_project, {"pytest": check_command("-m", "pytest", "-q")})
+    before = tmp_path / "before.json"
+    result = cli(check_project, "--report", before)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--no-such-pytest-option-t2602")
+    fresh = cli(check_project)
+    assert fresh.returncode == 1, (fresh.stdout, fresh.stderr)
+    after = tmp_path / "after.json"
+    attempt = cli(check_project, "--reuse", before, "--report", after)
+    assert (attempt.returncode, read_report(after)["checks"][0]["outcome"]) == (1, "failed")
+
+
+@pytest.mark.parametrize("variable", ["NODE_OPTIONS", "npm_config_script_shell", "UV_NO_CONFIG"])
+def test_tool_environment_changes_invalidate_key(check_project, monkeypatch, variable):
+    configure_check_project(check_project, {"test": check_command("-c", "pass")})
+    args = argparse.Namespace(event="test", level=None, base=None)
+    monkeypatch.delenv(variable, raising=False)
+    before = evidence_key(check_project, {"checks": {}}, args, None)
+    monkeypatch.setenv(variable, "")
+    assert evidence_key(check_project, {"checks": {}}, args, None) != before
+
+
+def test_declared_environment_input_only_invalidates_its_check_and_stays_private(check_project, tmp_path, monkeypatch):
+    monkeypatch.delenv("T2602_TEST_SECRET", raising=False)
+    configure_check_project(check_project, {
+        "independent": check_command("-c", "pass"),
+        "dependent": check_command(
+            "-c", "import os, sys; sys.exit(os.environ.get('T2602_TEST_SECRET'))",
+            inputs={"env": ["T2602_TEST_SECRET"]},
+        ),
+    })
+    report = tmp_path / "result.json"
+    before = cli(check_project, "--report", report)
+    assert before.returncode == 0, before.stderr
+    secret = "secret-t2602-should-not-be-in-evidence"
+    monkeypatch.setenv("T2602_TEST_SECRET", secret)
+    after = cli(check_project, "--report", report, "--reuse", report)
+    assert after.returncode == 1, after.stderr
+    independent, dependent = read_report(report)["checks"]
+    assert independent["reused"]
+    assert (dependent["outcome"], dependent["code"]) == ("failed", 1)
+    assert "вывод скрыт" in dependent["reason"]
+    assert secret.encode() not in after.stdout + after.stderr
+    assert secret.encode() not in report.read_bytes()
+
+
+@pytest.mark.parametrize("in_tree", [False, True])
+def test_same_report_can_be_reused_then_prep_error_replaces_previous_pass(check_project, tmp_path, in_tree):
+    configure_check_project(check_project, {"test": check_command("-c", "print('check ran')")})
+    # Даже вне игнорируемого runtime отчёт не должен становиться собственным входом.
+    report = (check_project if in_tree else tmp_path) / "checks.json"
+    first = cli(check_project, "--base", "HEAD", "--report", report)
+    assert first.returncode == 0 and b"check ran" in first.stdout, first.stderr
+    second = cli(check_project, "--base", "HEAD", "--report", report, "--reuse", report)
+    assert second.returncode == 0 and read_report(report)["checks"][0].get("reused"), second.stderr
+    broken = cli(check_project, "--base", "no-such-ref", "--report", report, "--reuse", report)
+    assert broken.returncode == 2, broken.stderr
+    error = read_report(report)
+    assert error["status"] == "error" and error["key"] is None and error["checks"] == []
+    assert "no-such-ref" in error["reason"]
+    recovered = cli(check_project, "--base", "HEAD", "--report", report, "--reuse", report)
+    assert recovered.returncode == 0 and b"check ran" in recovered.stdout, recovered.stderr
+    assert read_report(report)["status"] == "passed"
+
+
+def test_declared_ignored_file_input_invalidates_reuse_without_exposing_pytest_assert(
+    check_project, tmp_path, monkeypatch,
+):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    configure_check_project(check_project, {"file": check_command(
+        "-m", "pytest", "-q",
+        inputs={"files": ["local/settings"]},
+    )})
+    (check_project / "test_sample.py").write_text(
+        "from pathlib import Path\n"
+        "def test_sample():\n"
+        "    assert Path('local/settings').read_text() == 'ready'\n",
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+    settings = check_project / "local/settings"
+    settings.parent.mkdir()
+    settings.write_text("ready", encoding="utf-8")
+    first = cli(check_project, "--report", report)
+    assert first.returncode == 0, first.stderr
+    unchanged = cli(check_project, "--report", report, "--reuse", report)
+    assert unchanged.returncode == 0 and read_report(report)["checks"][0]["reused"]
+    secret = "private-fixture-fragment"
+    settings.write_text(f"{secret}\nsecond line", encoding="utf-8")
+    failed = cli(check_project, "--report", report, "--reuse", report)
+    assert failed.returncode == 1, failed.stderr
+    data = read_report(report)
+    [record] = data["checks"]
+    assert (data["status"], record["outcome"], record["code"]) == ("failed", "failed", 1)
+    assert not record.get("reused")
+    assert secret.encode() not in report.read_bytes()
+    assert secret.encode() not in failed.stdout + failed.stderr
+    assert "вывод скрыт" in record["reason"]
+    assert "вывод скрыт" in failed.stdout.decode("utf-8")
+    without_report = cli(check_project)
+    assert without_report.returncode == 1
+    assert secret.encode() not in without_report.stdout + without_report.stderr
+
+
+def test_previous_green_report_is_not_visible_during_new_execution(check_project, tmp_path):
+    report = tmp_path / "report.json"
+    configure_check_project(check_project, {"inspect": check_command(
+        "-c", f"import json; data = json.load(open({str(report)!r})); "
+              "assert data['status'] == 'running' and data['key'] is None and data['checks'] == []",
+    )})
+    for _ in range(2):
+        run = cli(check_project, "--report", report)
+        assert run.returncode == 0, (run.stdout, run.stderr)
+        assert read_report(report)["status"] == "passed"
+    assert set(tmp_path.iterdir()) == {check_project, report}
+
+
+def test_unavailable_blocking_check_writes_non_success_report(check_project, tmp_path):
+    configure_check_project(check_project, {"missing": {
+        "command": ["./no-such-executable"], "timeout": 1, "severity": "blocking",
+    }})
+    report = tmp_path / "report.json"
+    run = cli(check_project, "--report", report)
+    assert run.returncode == 1, (run.stdout, run.stderr)
+    data = read_report(report)
+    assert data["status"] == data["checks"][0]["outcome"] == "unavailable"
+    assert "no-such-executable" in data["checks"][0]["reason"]
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_non_utf8_git_path_runs_full_affected_group_and_writes_utf8_report(check_project, tmp_path, tracked):
+    paths_guard = check_project / "scripts/tests/paths.sh"
+    paths_guard.parent.mkdir(parents=True)
+    paths_guard.write_text("echo 'path guard ran'\n", encoding="utf-8")
+    configure_check_project(check_project, {
+        "python": check_command(
+            "-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+                  "from src.checks.repository import main; sys.exit(main())",
+            paths=["*.py"],
+        ),
+        "docs": check_command(
+            "-c", f"import sys; sys.stdout.buffer.write({'документация'.encode()!r})", paths=["*.md"],
+        ),
+    })
+    with open(os.fsencode(check_project) + b"/bad-\xff.py", "wb") as stream:
+        stream.write(b"# test\n")
+    if tracked:
+        subprocess.run(["git", "-C", check_project, "add", "."], check=True)
+    report = tmp_path / "report.json"
+    env = {**os.environ, "PYTHONIOENCODING": "ascii", "PYTHONUTF8": "0", "LC_ALL": "C"}
+    plan = cli(check_project, "--base", "HEAD", "--plan-json", env=env)
+    assert plan.returncode == 0, plan.stderr
+    assert [item["check"] for item in json.loads(plan.stdout)] == ["python", "docs"]
+    run = cli(check_project, "--base", "HEAD", "--report", report, env=env)
+    assert run.returncode == 0, run.stderr
+    assert "используется вся группа" in run.stdout.decode("utf-8")
+    assert b"path guard ran" in run.stdout
+    assert "документация" in run.stdout.decode("utf-8")
+    assert read_report(report)["changed"] == ["bad-\udcff.py"]
