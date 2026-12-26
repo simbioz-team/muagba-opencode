@@ -7,3 +7,6 @@
 # review:
 #   group: quick
 #
+
+release:
+  group: release

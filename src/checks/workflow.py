@@ -105,7 +105,8 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None,
         check = configuration["checks"][name]
         dependencies = {key: dependency_keys.get(key) for key in check.get("requires", [])}
         input_key = inputs.get(name)
-        if (name in reused and all(dependencies.values()) and reused[name]["dependencies"] == dependencies
+        if (check.get("reuse", True) and name in reused
+                and all(dependencies.values()) and reused[name]["dependencies"] == dependencies
                 and (name not in inputs or input_key is not None) and reused[name].get("inputs_key") == input_key
                 and reused[name]["blocking"] == (check["severity"] == "blocking")):
             print(f"==> {name} (из предыдущего отчёта)", flush=True)

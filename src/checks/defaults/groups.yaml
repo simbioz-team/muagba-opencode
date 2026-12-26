@@ -1,3 +1,3 @@
 quick: [repository, documentation, question-bank, typescript, lint]
 ready: [repository, documentation, question-bank, typescript, lint, node-tests, python-tests, shell-and-hooks, template-sync]
-full: [repository, documentation, question-bank, typescript, lint, node-tests, python-tests, shell-and-hooks, template-sync, release-package]
+full: [repository, documentation, question-bank, typescript, lint, node-tests, python-tests, shell-and-hooks, template-sync]

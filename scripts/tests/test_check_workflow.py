@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -23,16 +24,36 @@ def test_documentation_pr_does_not_run_code_suites():
         "repository",
         "documentation",
     ]
-    assert select_checks(configuration, "merge_to_main", ["docs/workflow.md"]) == configuration["groups"]["full"]
 
 
-def test_release_package_check_is_blocking_and_not_part_of_develop():
+def test_release_package_check_is_project_only_and_selected_only_for_release(tmp_path):
     configuration = load_configuration(ROOT)
     name = "release-package"
-    assert name in select_checks(configuration, "merge_to_main", ["docs/workflow.md"])
-    assert name in configuration["groups"][configuration["readiness"]["release"]["group"]]
-    assert name not in select_checks(configuration, "merge_to_develop", ["unknown/path"])
+    regular = configuration["groups"]["full"]
+    assert name not in regular
+    assert select_checks(configuration, "scheduled", ["docs/workflow.md"]) == regular
+    assert select_checks(configuration, "merge_to_main", ["docs/workflow.md"]) == [*regular, name]
+    for event in set(configuration["workflow"]) - {"merge_to_main"}:
+        assert name not in select_checks(configuration, event, ["unknown/path"])
+    readiness = configuration["readiness"]
+    assert configuration["groups"][readiness["release"]["group"]] == [*regular, name]
+    for level in set(readiness) - {"release"}:
+        assert name not in configuration["groups"][readiness[level]["group"]]
     assert configuration["checks"][name]["severity"] == "blocking"
+    assert configuration["checks"][name]["reuse"] is False
+
+    installed = tmp_path / "installed"
+    defaults = installed / ".muagba/defaults"
+    shutil.copytree(ROOT / ".muagba/defaults", defaults)
+    shutil.copy2(ROOT / ".muagba/manifest.json", installed / ".muagba/manifest.json")
+    for filename in ("checks.yaml", "groups.yaml", "workflow.yaml", "readiness.yaml"):
+        assert (defaults / "checks" / filename).read_bytes() == (
+            ROOT / "src/checks/defaults" / filename
+        ).read_bytes()
+    packaged = load_configuration(installed)
+    assert name not in packaged["checks"]
+    assert select_checks(packaged, "merge_to_main") == packaged["groups"]["full"] == regular
+    assert packaged["groups"][packaged["readiness"]["release"]["group"]] == regular
 
 
 def test_unknown_files_use_the_configured_group_and_ts_uses_affected_tests():
@@ -269,6 +290,41 @@ def check_command(*args, **config):
 
 def read_report(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("missing", ["opencode", "tag"])
+def test_non_reusable_release_check_reexecutes_even_when_report_key_matches(check_project, tmp_path, missing):
+    configure_check_project(check_project, {
+        "ordinary": check_command("-c", "pass"),
+        "release-package": check_command(
+            "-c", "from pathlib import Path; import subprocess, sys; "
+            "sys.exit(not (Path('local/opencode').is_file() and "
+            "subprocess.run(['git', 'rev-parse', '--verify', 'refs/tags/v0.6.1']).returncode == 0))",
+            reuse=False,
+        ),
+    })
+    opencode = check_project / "local/opencode"
+    opencode.parent.mkdir()
+    opencode.touch()
+    tag = ["git", "-C", check_project, "tag"]
+    subprocess.run([*tag, "v0.6.1"], check=True)
+    report = tmp_path / "checks.json"
+    result = cli(check_project, "--report", report)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    previous = read_report(report)
+
+    if missing == "opencode":
+        opencode.unlink()
+    else:
+        subprocess.run([*tag, "-d", "v0.6.1"], check=True)
+    result = cli(check_project, "--report", report, "--reuse", report)
+    current = read_report(report)
+    assert current["key"] == previous["key"]
+    assert (result.returncode, current["status"]) == (1, "failed")
+    ordinary, release = current["checks"]
+    assert ordinary["reused"]
+    assert not release.get("reused")
+    assert release["outcome"] == "failed"
 
 
 def test_pytest_addopts_invalidates_previous_pass(check_project, tmp_path, monkeypatch):
