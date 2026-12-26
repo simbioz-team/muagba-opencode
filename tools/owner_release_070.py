@@ -66,14 +66,16 @@ def publish(number: int, sha: str) -> None:
     require(info["baseRefName"] == "main" and info["headRefName"] == BRANCH
             and not info["isCrossRepository"] and info["headRefOid"] == sha, "Не тот PR или SHA")
     require(not run("git", "ls-remote", "origin", f"refs/tags/{TAG}"), "Тег уже есть. Сверьте его вручную.")
+    require(info["state"] in {"OPEN", "MERGED"}, "PR закрыт без слияния")
+    passed = {c.get("name") for c in info["statusCheckRollup"] if c.get("conclusion") == "SUCCESS"}
+    require({"bumped", "check"} <= passed, "Нет успешных check и bumped")
+    run("gh", "pr", "checks", str(number), "--repo", REPO)
     if info["state"] == "OPEN":
         require(not info["isDraft"] and info["mergeStateStatus"] == "CLEAN", "PR не готов к слиянию")
-        passed = {c.get("name") for c in info["statusCheckRollup"] if c.get("conclusion") == "SUCCESS"}
-        require({"bumped", "check"} <= passed, "Нет успешных check и bumped")
-        run("gh", "pr", "checks", str(number), "--repo", REPO)
         run("git", "fetch", "origin", "main")
         run("git", "merge-base", "--is-ancestor", "origin/main", sha)
-        require(input(f"Ревью пройдено. Для слияния и выпуска введите {TAG}: ") == TAG, "Отмена")
+    require(input(f"Подтвердите ревью и выпуск PR #{number} ({sha}): введите {TAG}: ") == TAG, "Отмена")
+    if info["state"] == "OPEN":
         run("gh", "pr", "merge", str(number), "--repo", REPO, "--merge", "--match-head-commit", sha)
     merged = json.loads(run(*pr, "state,mergeCommit"))
     require(merged["state"] == "MERGED", "PR не влит")
