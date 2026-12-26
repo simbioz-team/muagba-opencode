@@ -186,6 +186,24 @@ def test_timeout_keeps_partial_output_in_report_and_console(tmp_path, capsys):
     assert "started-check" in capsys.readouterr().out
 
 
+def test_private_input_timeout_preserves_status_without_publishing_partial_output(tmp_path, capsys):
+    settings = {"checks": {"slow": {
+        "command": [
+            sys.executable, "-c",
+            "import sys, time; print('private-out', flush=True); "
+            "print('private-err', file=sys.stderr, flush=True); time.sleep(10)",
+        ],
+        "timeout": 1, "severity": "blocking", "inputs": {"env": ["CHECK_SECRET"]},
+    }}}
+    [result] = run_checks(tmp_path, settings, ["slow"])
+    assert (result["outcome"], result["code"]) == ("unavailable", None)
+    assert "таймаут" in result["reason"] and "вывод скрыт" in result["reason"]
+    console = capsys.readouterr()
+    for private in ("private-out", "private-err"):
+        assert private not in result["reason"]
+        assert private not in console.out + console.err
+
+
 def test_bad_event_does_not_select_an_empty_success():
     with pytest.raises(KeyError):
         select_checks(load_configuration(ROOT), "unknown", ["docs/workflow.md"])
@@ -295,7 +313,9 @@ def test_declared_environment_input_only_invalidates_its_check_and_stays_private
     assert after.returncode == 1, after.stderr
     independent, dependent = read_report(report)["checks"]
     assert independent["reused"]
-    assert dependent["outcome"] == "failed"
+    assert (dependent["outcome"], dependent["code"]) == ("failed", 1)
+    assert "вывод скрыт" in dependent["reason"]
+    assert secret.encode() not in after.stdout + after.stderr
     assert secret.encode() not in report.read_bytes()
 
 
@@ -318,21 +338,43 @@ def test_same_report_can_be_reused_then_prep_error_replaces_previous_pass(check_
     assert read_report(report)["status"] == "passed"
 
 
-def test_declared_ignored_file_input_invalidates_reuse(check_project, tmp_path):
+def test_declared_ignored_file_input_invalidates_reuse_without_exposing_pytest_assert(
+    check_project, tmp_path, monkeypatch,
+):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     configure_check_project(check_project, {"file": check_command(
-        "-c", "from pathlib import Path; assert Path('local/settings').read_text() == 'ready'",
+        "-m", "pytest", "-q",
         inputs={"files": ["local/settings"]},
     )})
+    (check_project / "test_sample.py").write_text(
+        "from pathlib import Path\n"
+        "def test_sample():\n"
+        "    assert Path('local/settings').read_text() == 'ready'\n",
+        encoding="utf-8",
+    )
     report = tmp_path / "report.json"
     settings = check_project / "local/settings"
     settings.parent.mkdir()
     settings.write_text("ready", encoding="utf-8")
     first = cli(check_project, "--report", report)
     assert first.returncode == 0, first.stderr
-    settings.write_text("broken", encoding="utf-8")
-    second = cli(check_project, "--report", report, "--reuse", report)
-    assert second.returncode == 1, second.stderr
-    assert read_report(report)["checks"][0]["outcome"] == "failed"
+    unchanged = cli(check_project, "--report", report, "--reuse", report)
+    assert unchanged.returncode == 0 and read_report(report)["checks"][0]["reused"]
+    secret = "private-fixture-fragment"
+    settings.write_text(f"{secret}\nsecond line", encoding="utf-8")
+    failed = cli(check_project, "--report", report, "--reuse", report)
+    assert failed.returncode == 1, failed.stderr
+    data = read_report(report)
+    [record] = data["checks"]
+    assert (data["status"], record["outcome"], record["code"]) == ("failed", "failed", 1)
+    assert not record.get("reused")
+    assert secret.encode() not in report.read_bytes()
+    assert secret.encode() not in failed.stdout + failed.stderr
+    assert "вывод скрыт" in record["reason"]
+    assert "вывод скрыт" in failed.stdout.decode("utf-8")
+    without_report = cli(check_project)
+    assert without_report.returncode == 1
+    assert secret.encode() not in without_report.stdout + without_report.stderr
 
 
 def test_previous_green_report_is_not_visible_during_new_execution(check_project, tmp_path):

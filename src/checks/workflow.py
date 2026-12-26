@@ -1,6 +1,7 @@
 """Исполнение проектного набора проверок по событию и затронутым путям."""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from hashlib import file_digest, sha256
@@ -30,6 +31,7 @@ ENVIRONMENT_NAMES = {
 }
 ENVIRONMENT_PREFIXES = ("GIT_", "LC_", "NODE_", "NPM_", "PIP_", "PYTEST_", "PYTHON", "UV_", "XDG_")
 NON_UTF8 = re.compile(r"[\udc80-\udcff]")
+PRIVATE_OUTPUT_REASON = "вывод скрыт: проверка использует объявленные приватные входы"
 
 
 def load_configuration(root):
@@ -111,30 +113,45 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None,
             continue
         started_at = datetime.now(timezone.utc).isoformat()
         start = time.monotonic()
-        print(f"==> {name}", flush=True)
-        with TemporaryFile() as output:
+        declared = check.get("inputs", {})
+        private = bool(declared.get("env") or declared.get("files"))
+        suffix = f" ({PRIVATE_OUTPUT_REASON})" if private else ""
+        print(f"==> {name}{suffix}", flush=True)
+        # Не сохраняем даже часть вывода приватной проверки: инструменты могут
+        # переформатировать значения входов так, что поиск по строке не поможет.
+        with (nullcontext(None) if private else TemporaryFile()) as output:
             reason = None
             try:
                 status = subprocess.run(
                     check["command"], cwd=root, timeout=check["timeout"], check=False,
-                    stdout=output, stderr=subprocess.STDOUT,
+                    stdout=subprocess.DEVNULL if output is None else output, stderr=subprocess.STDOUT,
                 ).returncode
                 outcome = "passed" if status == 0 else "failed"
                 if status:
                     reason = f"команда завершилась с кодом {status}"
             except (OSError, subprocess.TimeoutExpired) as exc:
-                print(exc, file=sys.stderr)
                 status = None
                 outcome = "unavailable"
-                reason = str(exc)
-            if reason:
-                output.seek(max(0, output.tell() - 4096))
-                tail = output.read().decode("utf-8", errors="replace").strip()
-                if tail:
-                    reason = f"{reason}\n{tail}"
-            output.seek(0)
-            shutil.copyfileobj(TextIOWrapper(output, encoding="utf-8", errors="replace"), sys.stdout)
-            sys.stdout.flush()
+                if not private:
+                    print(exc, file=sys.stderr)
+                    reason = str(exc)
+                elif isinstance(exc, subprocess.TimeoutExpired):
+                    reason = f"превышен таймаут ({check['timeout']} с)"
+                else:
+                    reason = f"не удалось запустить команду (errno: {exc.errno})"
+            if output is not None:
+                if reason:
+                    output.seek(max(0, output.tell() - 4096))
+                    tail = output.read().decode("utf-8", errors="replace").strip()
+                    if tail:
+                        reason = f"{reason}\n{tail}"
+                    reason = redact(reason)
+                output.seek(0)
+                shutil.copyfileobj(TextIOWrapper(output, encoding="utf-8", errors="replace"), sys.stdout)
+                sys.stdout.flush()
+            elif reason:
+                print(reason, file=sys.stderr, flush=True)
+                reason = f"{reason}; {PRIVATE_OUTPUT_REASON}"
         records.append({
             "check": name,
             "outcome": outcome,
@@ -143,7 +160,7 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None,
             "severity": check["severity"],
             "dependencies": dependencies,
             "started_at": started_at,
-            "reason": redact(reason) if reason else None,
+            "reason": reason,
             "duration_ms": round((time.monotonic() - start) * 1000),
             **({"inputs_key": input_key} if name in inputs else {}),
         })
