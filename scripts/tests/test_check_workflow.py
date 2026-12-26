@@ -50,6 +50,15 @@ def test_legacy_hook_and_setup_registry_are_checked_for_the_files_they_consume()
     assert "shell-and-hooks" in select_checks(configuration, "merge_to_develop", ["package.json"])
 
 
+def test_branch_policy_python_suite_is_selected_for_both_ci_events():
+    configuration = load_configuration(ROOT)
+    for event in ("merge_to_develop", "merge_to_main"):
+        for path in ("scripts/branch_policy.py", "scripts/test_branch_policy.py"):
+            checks = select_checks(configuration, event, [path])
+            assert checks.count("python-tests") == 1
+            assert checks.count("shell-and-hooks") == 1
+
+
 def test_changes_include_deleted_and_untracked_paths(tmp_path):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     (tmp_path / "old.py").write_text("print('old')\n")

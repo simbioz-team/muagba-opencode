@@ -44,6 +44,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,8 +97,19 @@ def find_file(root: str | os.PathLike | None, fallback: bool = True) -> tuple[Pa
     """(файл, проектный ли он). Без fallback проектный файл обязателен."""
     if root is not None:
         p = project_file(root)
-        if p.is_file():
-            return p, True
+        try:
+            p.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise RulesError(f"{p}: не читается ({e})") from e
+        else:
+            try:
+                if stat.S_ISREG(p.stat().st_mode):
+                    return p, True
+            except OSError as e:
+                raise RulesError(f"{p}: не читается ({e})") from e
+            raise RulesError(f"{p}: ожидается обычный файл")
     if not fallback:
         raise RulesNotFound(f"нет {project_file(root)}")
     p = default_file()
@@ -124,8 +136,8 @@ def validate(data) -> list[str]:
     protected = data.get("protected")
     if "delivery" in data:
         d = data["delivery"]
-        if not isinstance(d, dict) or set(d) - {"base", "remote", "pushEveryTasks"}:
-            errors.append("delivery: допустимы base, remote и pushEveryTasks")
+        if not isinstance(d, dict) or set(d) - {"base", "remote", "pushEveryTasks", "merge"}:
+            errors.append("delivery: допустимы base, remote, pushEveryTasks и merge")
         else:
             n = d.get("pushEveryTasks", 5)
             if type(n) is not int or n < 1:
@@ -135,6 +147,13 @@ def validate(data) -> list[str]:
             remote = d.get("remote")
             if remote is not None and (not isinstance(remote, str) or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*", remote)):
                 errors.append("delivery.remote: нужно имя remote или null")
+            if "merge" in d:
+                merge = d["merge"]
+                if (not isinstance(merge, dict) or set(merge) - {"method", "requiredChecks", "workflow"}
+                    or merge.get("method") not in ("merge", "squash", "rebase")
+                    or not _is_str_list(merge.get("requiredChecks"))
+                    or ("workflow" in merge and (not isinstance(merge["workflow"], str) or not merge["workflow"].strip()))):
+                    errors.append("delivery.merge: нужны method и requiredChecks, workflow — имя файла или workflow")
     if not _is_str_list(protected) or not protected:
         errors.append("protected: нужен непустой список имён защищённых веток")
 

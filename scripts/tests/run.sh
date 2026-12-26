@@ -2425,12 +2425,11 @@ jw reinject | grep -q 'docs/journal/2026-01-01.md' \
   || fail "journal_watch: после сжатия не назван журнал" "$(jw reinject)"
 rm -rf "$JW"
 
-# --- образец branch_policy в каркасе ----------------------------------------
-# Лежит выключенным, но проект, включивший его, получает ровно этот код —
-# значит, его тесты обязаны быть зелёными здесь.
+# --- единый модуль проверки публикации --------------------------------------
+# В CI его тесты уже выполняет pytest, поэтому --hooks-only их пропускает.
 if [ "${1:-}" != --hooks-only ]; then
-  OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS/../template/.opencode/hooks" -q 2>&1) \
-    || fail "branch_policy: тесты образца красные" "$OUT"
+  OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$SCRIPTS" -p 'test_branch_policy.py' -q 2>&1) \
+    || fail "branch_policy: тесты проверки публикации красные" "$OUT"
 fi
 
 # --- guards_switch: человек снимает и возвращает ограничения агентов -------
