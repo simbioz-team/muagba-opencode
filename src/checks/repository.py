@@ -1,13 +1,14 @@
 """Быстрая проверка синтаксиса файлов из Git и раскладки репозитория."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 
 def main():
-    files = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+    files = os.fsdecode(subprocess.check_output(["git", "ls-files", "-z"])).split("\0")
     for name in filter(None, files):
         file = Path(name)
         if not file.is_file():
