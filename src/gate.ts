@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { agentDir } from "./config.ts"
+import { checkReportDirectory } from "./shared/runtime-paths.ts"
 import { runScript } from "./adapter.ts"
 
 export interface GateResult {
@@ -131,13 +132,13 @@ export async function runGate(
   }
 }
 
-/** Retain the full failure even if its worktree is later removed. */
-export function recordGateFailure(root: string, result: GateResult): GateFailure {
+/** Keep the excerpt in shared state, and the full report in the checked worktree. */
+export function recordGateFailure(root: string, result: GateResult, revision = ""): GateFailure {
   const failure: GateFailure = { code: result.code, outputTail: result.output.slice(-6_000) }
   if (!result.output) return failure
-  const directory = join(agentDir(root), "logs", "gate")
-  const path = join(directory, `${randomUUID()}.log`)
   try {
+    const directory = checkReportDirectory(root, revision)
+    const path = join(directory, `${randomUUID()}.log`)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     writeFileSync(path, result.output + "\n", { flag: "wx", mode: 0o600 })
     failure.logPath = path

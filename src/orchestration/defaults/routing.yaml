@@ -1,0 +1,3 @@
+# Project model references are provider/model#variant. Without YAML presets,
+# the existing .opencode/routing.json supplies models.
+roles: {}

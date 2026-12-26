@@ -2,7 +2,8 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ruleMatches } from "./night.ts"
 
-const effects = ["ask", "deny", "allow"] as const
+// A broad confirmation rule is not an exception to a matching prohibition.
+const effects = ["deny", "ask", "allow"] as const
 type Effect = typeof effects[number]
 export type ProjectPermissions = Record<Effect, string[]> & { version: 2 }
 
@@ -30,12 +31,16 @@ export function parseProjectPermissions(value: unknown): ProjectPermissions | un
   return policy
 }
 
-export function projectEffect(policy: ProjectPermissions, tool: string, command?: string, fallback: Effect = "ask") {
+export function projectRuleEffect(policy: ProjectPermissions, tool: string, command?: string) {
   const subject = command ?? tool
   const qualified = `${tool}:${command ?? "*"}`
   return effects.find(effect => policy[effect].some(pattern =>
     ruleMatches(pattern, subject) || ruleMatches(pattern, qualified) ||
-    (pattern.endsWith(" *") && (pattern.slice(0, -2) === subject || pattern.slice(0, -2) === qualified)))) ?? fallback
+    (pattern.endsWith(" *") && (pattern.slice(0, -2) === subject || pattern.slice(0, -2) === qualified))))
+}
+
+export function projectEffect(policy: ProjectPermissions, tool: string, command?: string, fallback: Effect = "ask") {
+  return projectRuleEffect(policy, tool, command) ?? fallback
 }
 
 export function isInside(root: string, path: string) {

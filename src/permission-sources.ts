@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { readPermissionRules, type PermissionSource } from "./permissions-config.ts"
 
 type Plugin = {
-  id: string
+  id?: string
   state?: {status: string}
   source: {type: string; path?: string; target?: string; version?: string}
 }
@@ -16,7 +16,14 @@ function canonicalPackage(target: string) {
 }
 
 function packageRoot(cache: string, target: string, revision: string) {
-  for (const entry of readdirSync(cache, {withFileTypes:true, throwIfNoEntry:false}) ?? []) {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(cache, {withFileTypes:true})
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  for (const entry of entries) {
     if (!entry.isDirectory()) continue
     const directory = join(cache, entry.name)
     for (const instance of readdirSync(directory, {withFileTypes:true})) {
@@ -41,7 +48,7 @@ function packageRoot(cache: string, target: string, revision: string) {
 
 function pluginRules(plugin: Plugin, cache: string): PermissionSource | undefined {
   const {source} = plugin
-  if (plugin.id === "muagba.base" || !["local","package"].includes(source.type) ||
+  if (!plugin.id || plugin.id === "muagba.base" || !["local","package"].includes(source.type) ||
       plugin.state?.status !== "active") return
   let directory: string | undefined
   if (source.type === "local" && source.path && isAbsolute(source.path)) {
@@ -81,7 +88,7 @@ function mcpRules(root: string, server: Mcp, config?: McpConfig): PermissionSour
 export function collectPermissionSources(root: string, plugins: Plugin[], servers: Mcp[],
     config: Map<string,McpConfig>, cache = join(process.env.XDG_CACHE_HOME || join(homedir(),".cache"),"opencode/npm")) {
   const sources: PermissionSource[] = []
-  for (const plugin of plugins.toSorted((a,b) => a.id.localeCompare(b.id))) {
+  for (const plugin of plugins.toSorted((a,b) => (a.id ?? "").localeCompare(b.id ?? ""))) {
     const source = pluginRules(plugin,cache)
     if (source) sources.push(source)
   }

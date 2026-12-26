@@ -62,6 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shell_split import command_class  # noqa: E402
+from runtime_paths import journal_records, shared_history  # noqa: E402
 
 UTC = dt.timezone.utc
 
@@ -475,21 +476,24 @@ def opencode_report(root: str, lo, hi, db: Path, task_re: re.Pattern | None = No
 
 def journal_report(root: str, lo, hi) -> int:
     """Очереди по журналу агентов OpenCode: роли, ходы, гейт, ожидания."""
-    path = Path(root) / ".opencode" / "logs" / "agents.jsonl"
-    if not path.is_file():
-        print(f"pipeline_queues: журнала нет в {path}")
+    if not shared_history(root):
+        print(f"pipeline_queues: журнала нет в {root}")
         return 1
     starts: dict[str, tuple] = {}
     runs: list[dict] = []
     decisions: dict[str, int] = {}
     waits: dict[str, int] = {}
     turns = 0
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    events = []
+    for e in journal_records(root):
         try:
-            e = json.loads(line)
             t = dt.datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
+            if t.tzinfo is None:
+                t = t.astimezone()
         except Exception:
             continue
+        events.append((t, e))
+    for t, e in sorted(events, key=lambda event: event[0]):
         if (lo and t < lo) or (hi and t > hi):
             continue
         kind = e.get("event")
@@ -539,7 +543,7 @@ def main() -> int:
     ap.add_argument("--spec-re", default=r"\b(\d{3})\b", help="номер спеки; пустая строка — без спек")
     ap.add_argument("--ci", action="store_true")
     ap.add_argument("--csv")
-    ap.add_argument("--journal", action="store_true", help="читать .opencode/logs/agents.jsonl")
+    ap.add_argument("--journal", action="store_true", help="читать общий журнал проекта")
     ap.add_argument("--opencode", nargs="?", const="", metavar="БД",
                     help="сессии OpenCode из SQLite (по умолчанию ~/.local/share/opencode/opencode.db)")
     ap.add_argument("--transcripts", help="каталог стенограмм (по умолчанию ~/.claude/projects/<проект>)")
@@ -557,7 +561,7 @@ def main() -> int:
     tdir = Path(o.transcripts) if o.transcripts else Path.home() / ".claude" / "projects" / slug(root)
     files = sorted(glob.glob(str(tdir / "*.jsonl")))
     if o.journal or not files:
-        if (Path(root) / ".opencode" / "logs" / "agents.jsonl").is_file():
+        if shared_history(root):
             return journal_report(root, lo, hi)
     if not files:
         print(f"pipeline_queues: стенограмм нет в {tdir}")

@@ -60,6 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shell_split import command_class, segments  # noqa: E402
+from runtime_paths import journal_records  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -242,21 +243,6 @@ def spec_questions(root: Path) -> list[tuple[str, int, int, int]]:
     return out
 
 
-def agents_log(root: Path) -> Path | None:
-    """Журнал агентов пишется в основной checkout (`CLAUDE_PROJECT_DIR`), а
-    preflight могут запустить и из рабочего дерева."""
-    own = root / ".opencode" / "logs" / "agents.jsonl"
-    if own.is_file():
-        return own
-    r = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute",
-                        "--git-common-dir"], capture_output=True, text=True)
-    if r.returncode == 0 and r.stdout.strip():
-        main = Path(r.stdout.strip()).parent / ".opencode" / "logs" / "agents.jsonl"
-        if main.is_file():
-            return main
-    return None
-
-
 def past_waits(root: Path, days: int) -> tuple[dict[str, list[float]], int]:
     """({класс Bash-команды: [секунд ожидания]}, вопросов человеку) за `days` дней.
 
@@ -266,24 +252,20 @@ def past_waits(root: Path, days: int) -> tuple[dict[str, list[float]], int]:
     выходило в 0: фоновый ревьюер закончил через пять секунд. Событие без
     продолжения даёт 0 — сколько ждало, неизвестно, но что ждало, известно.
     """
-    log = agents_log(root)
-    if not log:
-        return {}, 0
     since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
     events = []
     try:
-        lines = log.read_text(encoding="utf-8").splitlines()
+        for e in journal_records(root):
+            try:
+                ts = datetime.datetime.fromisoformat(e["ts"])
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=datetime.timezone.utc)
+            except (ValueError, KeyError, TypeError):
+                continue
+            events.append((ts, e))
     except OSError:
         return {}, 0
-    for line in lines:
-        try:
-            e = json.loads(line)
-            ts = datetime.datetime.fromisoformat(e["ts"])
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=datetime.timezone.utc)
-        except (ValueError, KeyError, TypeError):
-            continue
-        events.append((ts, e))
+    events.sort(key=lambda event: event[0])
     waits: dict[str, list[float]] = {}
     asked = 0
     for i, (ts, e) in enumerate(events):

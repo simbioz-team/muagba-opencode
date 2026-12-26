@@ -12,8 +12,8 @@ export type CatalogModel = ModelRef & {
   capabilities?: { tools?: boolean }; limit?: { context?: number }
   variants?: { id: string }[]
 }
-const profileNames = ["fast", "standard", "advanced", "expert"] as const
-const effortNames = ["minimal", "low", "normal", "high", "maximum"] as const
+export const profileNames = ["fast", "standard", "advanced", "expert"] as const
+export const effortNames = ["minimal", "low", "normal", "high", "maximum"] as const
 const limitNames = ["workers", "writers", "experts", "attempts"] as const
 export type Profile = typeof profileNames[number]
 export type Effort = typeof effortNames[number]
@@ -33,7 +33,7 @@ export type Policy = {
   active: string
   presets: Record<string, Preset>
 }
-const modelPattern = /^[\w.-]+\/[\w./:-]+(?:#[\w.-]+)?$/
+export const modelPattern = /^[\w.-]+\/[\w./:-]+(?:#[\w.-]+)?$/
 const presetNamePattern = /^[\w.-]+$/
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -67,9 +67,9 @@ function limits(value: unknown): Limits | undefined {
   for (const name of limitNames) {
     const number = value[name]
     if (number === undefined) continue
-    if (!Number.isSafeInteger(number) || number < 1)
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1)
       throw new Error(`Invalid routing limit: ${name}`)
-    result[name] = number as number
+    result[name] = number
   }
   return result
 }
@@ -89,19 +89,20 @@ export function normalizeRoutingPolicy(data: unknown): Policy | undefined {
   if (data.version !== 2 || typeof data.active !== "string" || !data.active ||
       !object(data.presets) || !Object.keys(data.presets).length)
     throw new Error("Invalid routing policy")
-  const presets: Record<string, Preset> = {}
+  const entries: [string, Preset][] = []
   for (const [name, raw] of Object.entries(data.presets)) {
     if (!presetNamePattern.test(name) || !object(raw))
       throw new Error("Invalid routing policy")
     if (raw.description !== undefined && typeof raw.description !== "string")
       throw new Error("Invalid routing preset description")
-    presets[name] = {
-      ...(raw.description !== undefined ? {description: raw.description} : {}),
+    entries.push([name, {
+      ...(typeof raw.description === "string" ? {description: raw.description} : {}),
       profiles: profiles(raw.profiles),
       ...(raw.limits !== undefined ? {limits: limits(raw.limits)} : {}),
-    }
+    }])
   }
-  if (!presets[data.active]) throw new Error(`Unknown routing preset: ${data.active}`)
+  const presets = Object.fromEntries(entries)
+  if (!Object.hasOwn(presets, data.active)) throw new Error(`Unknown routing preset: ${data.active}`)
   return {version: 2, active: data.active, presets}
 }
 
@@ -113,7 +114,7 @@ export function resolvePreset(policy: Policy, name?: string) {
   }
   if (policy?.version !== 2) throw new Error("Expected routing policy version 1 or 2")
   const active = name ?? policy.active
-  const preset = policy.presets?.[active]
+  const preset = Object.hasOwn(policy.presets, active) ? policy.presets[active] : undefined
   if (!preset) throw new Error(`Unknown routing preset: ${active}`)
   return {name: active, preset}
 }
@@ -150,17 +151,42 @@ const base: Record<Work["kind"], Selection> = {
   acceptance: ["acceptance", "standard", "normal"],
 }
 
-export function select(work: Work, repeatedDefect = false) {
+// A profile can select a peer or a stronger role, but cannot turn a read-only
+// step into a writer, substitute a role with different duties, or bypass escalation.
+export const configurableRoles = {
+  lookup: ["researcher-light", "researcher"],
+  mechanical: ["implementer-light", "implementer", "implementer-deep"],
+  implementation: ["implementer", "implementer-deep"],
+  fix: ["implementer", "implementer-deep"],
+  review: ["reviewer", "reviewer-deep"],
+} as const
+export type SelectionOverrides = {
+  [K in keyof typeof configurableRoles]?: typeof configurableRoles[K][number]
+}
+const promotedSlots: Record<string, [Profile, Effort]> = {
+  researcher: ["standard", "normal"],
+  implementer: ["standard", "normal"],
+  "implementer-deep": ["advanced", "high"],
+  "reviewer-deep": ["expert", "high"],
+}
+
+export function select(work: Work, repeatedDefect = false, overrides?: SelectionOverrides) {
   if (!kinds.includes(work.kind) || !Array.isArray(work.risk) ||
       work.risk.some(x => typeof x !== "string" || !x.trim()) ||
       (work.minContext != null && (!Number.isSafeInteger(work.minContext) || work.minContext < 0)))
     throw new Error("Invalid work kind, risk or context")
   let [agent, profile, effort] = base[work.kind]
   const writer = agent.startsWith("implementer")
+  const alternative = overrides?.[work.kind as keyof SelectionOverrides]
+  if (alternative && alternative !== agent) {
+    agent = alternative
+    const slot = promotedSlots[agent]
+    if (slot) [profile, effort] = slot
+  }
   const high = work.complexity === "high" || repeatedDefect || work.risk.length > 0
   if (high) {
     if (writer) agent = "implementer-deep"
-    if (agent === "reviewer") agent = "reviewer-deep"
+    if (work.kind === "review") agent = "reviewer-deep"
     if (agent === "researcher-light") agent = "researcher"
     profile = work.risk.length || repeatedDefect || profile === "expert" || agent === "reviewer-deep"
       ? "expert" : "advanced"
@@ -171,11 +197,11 @@ export function select(work: Work, repeatedDefect = false) {
 }
 
 export function route(policy: Policy, catalog: CatalogModel[], work: Work,
-                      repeatedDefect = false, presetName?: string) {
+                      repeatedDefect = false, presetName?: string, overrides?: SelectionOverrides) {
   const normalized = normalizeRoutingPolicy(policy)
   if (!normalized) throw new Error("Missing routing policy")
   const {name, preset} = resolvePreset(normalized, presetName)
-  const choice = select(work, repeatedDefect)
+  const choice = select(work, repeatedDefect, overrides)
   const refs = preset.profiles?.[choice.profile]?.[choice.effort]
   const rejected: string[] = []
   if (Array.isArray(refs)) {

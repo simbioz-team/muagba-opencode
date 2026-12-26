@@ -9,11 +9,14 @@ bad=$(grep -RIn --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=tests
   '\.claude/' "$ROOT/scripts" "$ROOT/template" "$ROOT/sync" "$ROOT/skills" \
   "$ROOT/questions" "$ROOT/agents" 2>/dev/null \
   | grep -v '~/.claude' \
-  | grep -v '\.claude/worktrees/\*' || true)
+  | grep -v '\.claude/worktrees/\*' \
+  | grep -vE '/scripts/runtime_paths\.py:[0-9]+: +return \(root / "\.opencode/logs", root / "\.claude/logs"\)$' || true)
 # Исключение — именованная группа legacy в правилах имён веток: шаблон
 # `.claude/worktrees/*` описывает старый каталог деревьев, которые уборщик
 # обязан узнавать на перенесённых проектах. Это не проектный путь базы, а
 # имя группы правил; без него брошенные деревья старых проектов не убрать.
+# Второе точное исключение — реестр исторических журналов: резолвер обязан
+# узнавать существующие журналы обоих типов, но не заводит новые .claude/.
 if [ -n "$bad" ]; then
   echo "FAIL: остались проектные пути .claude/"
   echo "$bad"

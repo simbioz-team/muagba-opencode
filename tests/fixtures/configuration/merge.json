@@ -1,0 +1,51 @@
+{
+  "schema": {
+    "type": "object",
+    "properties": {
+      "limit": { "type": "integer", "minimum": 1 },
+      "quick": {
+        "type": "object",
+        "properties": {
+          "timeout": { "type": "integer" },
+          "enabled": { "type": "boolean" }
+        }
+      },
+      "checks": { "type": "array", "items": { "type": "string" } },
+      "label": { "type": ["string", "null"] }
+    }
+  },
+  "base": {
+    "file": "defaults.yaml",
+    "values": {
+      "limit": 4,
+      "quick": { "timeout": 30, "enabled": true },
+      "checks": ["lint", "types"],
+      "label": "default"
+    }
+  },
+  "project": {
+    "file": "project.yaml",
+    "values": {
+      "quick": { "timeout": 60 },
+      "checks": ["lint"],
+      "label": null
+    }
+  },
+  "local": { "file": "local.yaml", "values": { "limit": 3 } },
+  "launch": { "file": "launch", "values": { "limit": 5 } },
+  "expected": {
+    "value": {
+      "limit": 3,
+      "quick": { "timeout": 60, "enabled": true },
+      "checks": ["lint"],
+      "label": null
+    },
+    "sources": {
+      "/limit": "local.yaml",
+      "/quick/timeout": "project.yaml",
+      "/quick/enabled": "defaults.yaml",
+      "/checks": "project.yaml",
+      "/label": "project.yaml"
+    }
+  }
+}

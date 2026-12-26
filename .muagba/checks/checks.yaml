@@ -1,0 +1,17 @@
+# Команды и область проверок
+#
+# Укажите только изменения относительно базовых настроек MUAGBA.
+# Базовые настройки: ../defaults/checks/checks.yaml
+#
+# Пример:
+# typescript:
+#   timeout: 90
+#
+
+# Проверка пакета именно этого репозитория и его выпущенного тега.
+release-package:
+  command: [python3, tests/e2e/release_package.py]
+  requires: [node]
+  timeout: 360
+  severity: blocking
+  reuse: false

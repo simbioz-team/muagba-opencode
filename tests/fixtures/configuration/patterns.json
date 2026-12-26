@@ -1,0 +1,32 @@
+[
+  {
+    "pattern": "^\\s+$",
+    "valid": [" ", "\t\n\u000b\f\r", "\u00a0", "\u1680", "\u2000\u200a", "\u2028\u2029", "\u202f\u205f\u3000\ufeff"],
+    "invalid": ["\u0085", "\u001c", "\u180e", "\u200b", " \u0085", "x"]
+  },
+  {
+    "pattern": "^\\S+$",
+    "valid": ["\u0085", "\u001c", "\u180e", "\u200b", "\ud83d\ude00", "x"],
+    "invalid": ["\u00a0", "\ufeff", "x\n", "x\u2028"]
+  },
+  {
+    "pattern": "^[\\s$\\]]+$",
+    "valid": ["\u00a0]\u200a$\ufeff"],
+    "invalid": ["\u0085", "a"]
+  },
+  {
+    "pattern": "^[\\S ]+$",
+    "valid": ["\u0085 x", "\ud83d\ude00"],
+    "invalid": ["\u00a0", "\n"]
+  },
+  {
+    "pattern": "^[^\\Sw]+$",
+    "valid": ["\u00a0\u2029"],
+    "invalid": ["\u0085", "w", "a"]
+  },
+  {
+    "pattern": "^\\\\s[\\\\s$]\\$$",
+    "valid": ["\\ss$", "\\s\\$", "\\s$$"],
+    "invalid": ["\\s\u00a0$", "\\ss$\n", " s$"]
+  }
+]

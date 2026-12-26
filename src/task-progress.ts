@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { agentDir } from "./config.ts"
 import { orchestration, type Run } from "./orchestration.ts"
 import type { Scope, Usage } from "./usage.ts"
+import { runtimePaths } from "./shared/runtime-paths.ts"
 
 export type TaskStatus = "done" | "running" | "checking" | "blocked" | "accepted" | "pending"
 export type ProgressTask = {
@@ -127,7 +128,7 @@ export function readTaskProgress(root: string, coordinator: string, requested?: 
   } catch {
     // A single task list works without Git.
   }
-  const { runs, usage } = orchestration(agentDir(root)).snapshot()
+  const { runs, usage } = orchestration(agentDir(root), runtimePaths(root)).snapshot()
   const progress = projectTaskProgress(root, branch, coordinator, runs, usage, requested)
   if (progress || requested) return progress
   const own = runs.filter(run => run.coordinator === coordinator).reverse()

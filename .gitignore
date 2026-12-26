@@ -1,9 +1,14 @@
 # OpenCode: рабочие деревья, логи и личные настройки
+/.opencode/opencode.jsonc
+/.opencode/routing.json
+/.opencode/muagba-root
 .opencode/worktrees/
 .opencode/logs/
 .opencode/muagba-guards-off
 .opencode/setup.json
 .opencode/docsys-home
+/.muagba/local/
+/.muagba/runtime/
 
 # Claude (совместимость на время переноса)
 .claude/worktrees/
@@ -13,6 +18,7 @@ CLAUDE.local.md
 
 # Зависимости плагина
 node_modules/
+.venv/
 # Секреты
 .env
 .env.*

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "resource", "effect"],
+        "properties": {
+          "action": { "type": "string", "minLength": 1 },
+          "resource": { "type": "string", "minLength": 1 },
+          "effect": { "enum": ["allow", "ask", "deny"] }
+        }
+      }
+    }
+  },
+  "dependentRequired": { "rules": ["version", "identity"], "identity": ["version"] }
+}

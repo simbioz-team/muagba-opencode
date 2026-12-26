@@ -1,0 +1,2 @@
+# Global limit for new managed plans; existing plans are not revalidated.
+maxPlanSteps: 500

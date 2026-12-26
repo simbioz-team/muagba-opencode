@@ -6,7 +6,7 @@
 
 | Механика Claude | В OpenCode | Где |
 |---|---|---|
-| `branch_policy.py` | Образец вызывает плагин: если проект положил `.opencode/hooks/branch_policy.py`, `permission.evaluate` зовёт его на `shell` и применяет `allow`/`ask`/`deny`. Нет файла — нет правила. Статический `deny` политика не ослабляет. | `src/server.ts`, `template/.opencode/hooks/branch_policy.py` |
+| `branch_policy.py` | MUAGBA запускает один модуль из пакета. Он читает проектный `.opencode/branch-rules.json`, проверяет фактическое назначение пуша и условия слияния в GitHub. Без файла модуль сохраняет прежний запрет явного пуша в `main` / `develop`. Проектные версии скрипта не загружаются; действующие запреты OpenCode не отменяются. | `src/server.ts`, `scripts/branch_policy.py`, [проверка публикации](../../README.md#проверка-публикации) |
 | `log-agent.sh` + `agent_usage.py` | Плагин сам пишет `agent_start`, `SubagentStart`, `SubagentStop`, `turn` с ролью, моделью, токенами и стоимостью — и для прямого `subagent`, и для `muagba_dispatch`. Проверено журналом e2e: `SubagentStart`/`Stop` для `researcher-light`, `implementer`, `reviewer`. Файловых стенограмм, из которых `agent_usage` считает `requests`/`ctx_max`, у OpenCode нет — сводка остаётся для Claude-совместимости. | `src/server.ts` |
 | `log-wait.sh` | `permission.asked` → событие `wait` с `tool`, `class` (через `shell_split.py`) и `agent_type`. `preflight` считает по нему простой; раньше ждал `tool`, которого не было, и видел ноль. | `src/server.ts`, `scripts/preflight.py` |
 | `journal_watch.py` | Рост контекста → напоминание `muagba-journal`; после сжатия плагин возвращает путь к `docs/journal/` и инварианты. Отдельный `postcompact`-файл не нужен: выжимку пишет сам OpenCode. | `src/server.ts` |

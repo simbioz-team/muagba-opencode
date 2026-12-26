@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "plugins": [
+    "github:simbioz-team/muagba-opencode#v0.6.1"
+  ],
+
+  "instructions": [".opencode/invariants.md"],
+
+  "permissions": [
+    // Работа от имени агента
+    {
+      "action": "narta-agent_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+
+    // Работа от имени владельца
+    {
+      "action": "narta_*",
+      "resource": "*",
+      "effect": "ask"
+    }
+  ]
+}

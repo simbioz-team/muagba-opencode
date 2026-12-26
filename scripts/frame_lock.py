@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from guards_switch import is_off as guards_is_off  # noqa: E402
+from runtime_paths import append_journal  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SYNC = PLUGIN / "sync"
@@ -113,7 +114,10 @@ def items(root: Path):
     """(ключ, путь в проекте, копия в плагине, id блока или None)."""
     man = load(SYNC / "manifest.json")
     for f in man.get("files", []):
-        yield f["path"], root / f["path"], SYNC / "files" / f["path"], None, f
+        # A project-owned file may accept shipped updates to an unchanged
+        # copy without being locked against the project's own edits.
+        if f.get("guard", True):
+            yield f["path"], root / f["path"], SYNC / "files" / f["path"], None, f
     for b in man.get("blocks", []):
         yield f"block:{b['id']}", root / b["path"], SYNC / "blocks" / f"{b['id']}.md", b["id"], b
 
@@ -238,17 +242,6 @@ def guard(root: Path) -> list[str]:
     return restored
 
 
-def log_event(rec: dict) -> None:
-    if os.environ.get("MUAGBA_NO_LOG"):
-        return
-    d = Path(os.environ.get("MUAGBA_PROJECT_DIR") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()) / ".opencode" / "logs"
-    if not d.is_dir():
-        return
-    rec = {"ts": datetime.datetime.now().isoformat(timespec="seconds"), **rec}
-    with contextlib.suppress(OSError), open(d / "agents.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-
 def hook_guard() -> int:
     try:
         inp = json.load(sys.stdin)
@@ -267,9 +260,13 @@ def hook_guard() -> int:
     for root in roots:
         for r in guard(root):
             restored.append(r)
-            log_event({"event": "guard", "session_id": inp.get("session_id"),
-                       "agent_type": inp.get("agent_type") or None, "cwd": str(cwd),
-                       "hook": "frame-lock", "decision": "restored", "target": r})
+            if not os.environ.get("MUAGBA_NO_LOG"):
+                append_journal(root, {
+                    "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+                    "event": "guard", "session_id": inp.get("session_id"),
+                    "agent_type": inp.get("agent_type") or None, "cwd": str(cwd),
+                    "hook": "frame-lock", "decision": "restored", "target": r,
+                })
     if not restored:
         return 0
     msg = ("Возвращено: " + ", ".join(restored) + " — файлы базы muagba-base, правка агента "

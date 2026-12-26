@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { homedir } from "node:os"
+import { ruleMatches } from "./night.ts"
 import { isRoutineShell, routineShell } from "./routine-shell.ts"
 
 export const readers = new Set(["architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance"])
@@ -629,6 +630,20 @@ export function mergeRules(policy: Policy, role: string, root: string, existing:
   const first = existing[0]
   const offset = first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
   return [...existing.slice(0,offset), ...roleRules(policy,role,root), ...existing.slice(offset)]
+}
+
+export function inheritsToolFallback(policy: Policy, role: string, root: string, action: string,
+    agent: Rule[], session: Rule[]) {
+  const generated = roleRules(policy, role, root)
+  const offset = agent[0]?.action === "*" && agent[0].resource === "*" && agent[0].effect === "allow" ? 1 : 0
+  const ownsFallback = generated.every(({action, resource, effect}, index) => {
+    const actual = agent[offset + index]
+    return actual?.action === action && actual.resource === resource && actual.effect === effect
+  })
+  // Only supersede MUAGBA's own catch-all. Treat any later rule for the
+  // action as intentional, even when its resource is more specific.
+  const mayApply = (rule: Rule) => /[?\[\]]/.test(rule.action) || ruleMatches(rule.action, action)
+  return ownsFallback && !agent.slice(offset + 1).some(mayApply) && !session.some(mayApply)
 }
 
 // Only the extra shell heuristic can be advisory. OpenCode and the project's

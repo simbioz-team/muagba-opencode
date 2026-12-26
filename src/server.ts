@@ -2,21 +2,25 @@ import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
-import { agentDir, guardsOff, hasLogs, PLUGIN_ROOT } from "./config"
-import { claudeToolInput, runScript } from "./adapter"
-import { nightDenied, nightAllowed } from "./night"
-import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
-import { routineShell } from "./routine-shell.ts"
-import { hasCompiledPermissions, readPermissionRules, syncPermissions } from "./permissions-config.ts"
-import { collectPermissionSources } from "./permission-sources.ts"
+import { dirname, join } from "node:path"
+import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
+import { runtimePaths } from "./shared/runtime-paths.ts"
+import { archiveCompaction } from "./context/compaction-archive.ts"
+import { configurationSetupTool } from "./configuration/setup.ts"
+import { orchestrationDefinitions } from "./orchestration/configuration.ts"
+import { runScript } from "./adapter"
+import { projectRoot, loadPolicy } from "./permissions"
+import { hasCompiledPermissions, readPermissionRules } from "./permissions-config.ts"
+import { createPermissionHooks } from "./permission-hooks.ts"
+import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
+import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
-import { branchStage, environmentNames, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, registeredPushWorktree, shellParts, shellRule, simpleFeaturePush, timeoutCommand } from "./policy"
-import { BranchRulesError, loadRules, planDispatch } from "./branches"
-import { managed } from "./managed"
+import { environmentNames } from "./policy"
+import { BranchRulesError, planDispatch } from "./branches"
+import { directDispatch, managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
-import { matchingSiblingPolicy, prepareLocation, provisionSibling } from "./location-policy"
+import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
 import {
@@ -30,14 +34,6 @@ import {
 } from "./gate"
 
 const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
-const READ_ONLY_ROLES = new Set([
-  "architect",
-  "researcher",
-  "researcher-light",
-  "reviewer",
-  "reviewer-deep",
-  "acceptance",
-])
 
 type SessionMeta = {
   parentID?: string
@@ -110,21 +106,25 @@ export default Plugin.define({
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
-      const logRoot = event === "shell_recheck" ? main : root
-      if (!hasLogs(logRoot)) return
+      const cwd = typeof extra.cwd === "string" ? extra.cwd : root
       const record = {
         ts: new Date().toISOString(),
         event,
-        cwd: root,
         ...extra,
+        cwd,
       }
       try {
-        appendFileSync(join(agentDir(logRoot), "logs", "agents.jsonl"), JSON.stringify(record) + "\n")
+        const path = cwd === root ? paths?.journal : runtimePaths(cwd).journal
+        if (!path) return
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+        appendFileSync(path, JSON.stringify(record) + "\n", { mode: 0o600 })
       } catch {
         // Logging must never break a tool call.
       }
     }
 
+    let paths: ReturnType<typeof runtimePaths> | undefined
+    try { paths = runtimePaths(root) } catch { /* Logging is best-effort. */ }
     logEvent("setup", { plugin_id: "muagba.base", projectID, pluginRoot })
 
     // Корень плагина для скриптов вне сессии (land, night-switch). При
@@ -179,305 +179,31 @@ export default Plugin.define({
       event.env.MUAGBA_DIR = agentDir(root)
     })
 
-    const calls = new Map<string,{command:string; cwd:string}>()
-    const treeLists = new Map<string,Set<string>>()
-    const trees = () => new Set(execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
-      {encoding:"utf8",timeout:3000}).split("\0").filter(r=>r.startsWith("worktree ")).map(r=>r.slice(9)))
-    const callKey = (session:string, source:any) => JSON.stringify([session,source?.messageID,source?.id])
-    await ctx.tool.hook("execute.before", async (event: any) => {
-      if (invalidPolicy) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
-      if (event.tool === "question" && nightMode(event.sessionID)) {
-        noteMorning("question", [], event.sessionID)
-        throw new Error("muagba night: вопрос отложен до утра, продолжи независимую работу")
-      }
-      if (projectPermissions) return
-      if (!nightMode(event.sessionID) && guardsOff(root)) return
-      const input = event.input ?? {}
-      const dir = agentDir(root)
-      if (permissions && event.tool === "execute" && typeof input.code === "string") {
-        const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
-        if (move) await provisionSibling(main,resolve(root,move[2]))
-      }
-
-      if (event.tool === "edit" || event.tool === "write" || event.tool === "patch") {
-        const payload = claudeToolInput(event.tool, input)
-        const paths: string[] =
-          event.tool === "patch" && payload.tool_input.patch_paths?.length
-            ? payload.tool_input.patch_paths
-            : [payload.tool_input.file_path]
-        for (const path of paths) {
-          if (!path) continue
-          if (permissions && resolve(root,path) === join(main,".opencode","permissions.json"))
-            throw new Error("muagba: политику разрешений меняет владелец проекта")
-          const result = await runScript(join(pluginRoot, "scripts", "protect-paths.sh"), {
-            cwd: root,
-            input: JSON.stringify({ ...payload, tool_input: { ...payload.tool_input, file_path: path } }),
-            env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
-            timeoutMs: 15_000,
-          })
-          if (result.code === 2) {
-            logEvent("guard", { hook: "protect-paths", tool: event.tool, path })
-            throw new Error(result.stderr.trim() || `muagba: path is protected: ${path}`)
-          }
-        }
-      }
-
-      if (event.tool === "shell") {
-        const command = String(input.command ?? "")
-        let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
-        const checked = timeoutCommand(command) ?? command
-        if (permissions) verifyInvocation(permissions,checked,root,workdir)
-        if (permissions && permissions.profiles.some(p => p.checks?.includes(checked) ||
-            (p.checkArgs && checked.startsWith("./.opencode/check.sh ")))) {
-          const role = event.agent ?? (await ctx.session.get({sessionID:event.sessionID})).agent
-          if (!role || !checkCommand(permissions, role, checked, root, workdir))
-            throw new Error("muagba: не совпала роль, каталог или содержимое запускателя")
-        }
-        if (workdir !== root) {
-          try {
-            workdir = execFileSync("git", ["-C", workdir, "rev-parse", "--show-toplevel"],
-              { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
-          } catch { /* каталог вне Git */ }
-        }
-        if (/(?:^|[\s;&|])\S*\.opencode\/(?:push-branch|land)(?:\s|$)/.test(command) &&
-            existsSync(join(workdir, ".opencode", "branch-rules.json")) &&
-            loadRules(workdir).rules.delivery && (await ctx.session.get({sessionID: event.sessionID})).parentID)
-          throw new Error("Публикацией и интеграцией управляет координатор")
-        const result = await runScript(join(pluginRoot, "scripts", "guard-bash.sh"), {
-          cwd: workdir,
-          input: JSON.stringify({
-            tool_name: "Bash",
-            tool_input: { command: String(input.command ?? "") },
-            cwd: workdir,
-          }),
-          env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
-          timeoutMs: 15_000,
-        })
-        if (result.code === 2) {
-          logEvent("guard", { hook: "guard-bash", tool: "shell" })
-          throw new Error(result.stderr.trim() || "muagba: command is blocked")
-        }
-        // Имя новой ветки — после разбора опасных команд: запрет на ветку
-        // не должен прятать запрет на `reset --hard` в той же строке.
-        const branchResult = await runScript(join(pluginRoot, "scripts", "branch_guard.sh"), {
-          cwd: workdir,
-          input: JSON.stringify({
-            tool_name: "Bash",
-            tool_input: { command: String(input.command ?? "") },
-            cwd: workdir,
-          }),
-          env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
-          timeoutMs: 15_000,
-        })
-        if (branchResult.code === 2) {
-          logEvent("guard", { hook: "branch-guard", tool: "shell" })
-          throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
-        }
-        if (event.id && event.messageID && (permissions || /\btimeout\b|git -[cC] /.test(command) || existsSync(join(dir,"hooks","branch_policy.py")))) {
-          if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
-          if (calls.size >= 512) calls.delete(calls.keys().next().value!)
-          calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
-        }
-      }
-    })
-
-    await ctx.tool.hook("execute.after", async (event: any) => {
-      if (projectPermissions) return
-      const key = callKey(event.sessionID,event)
-      const before = treeLists.get(key)
-      treeLists.delete(key)
-      calls.delete(callKey(event.sessionID,event))
-      if (before && event.status === "completed") {
-        for (const tree of trees()) if (!before.has(tree)) await provisionSibling(main,tree)
-      }
-      if (guardsOff(root)) return
-      if (!["edit", "write", "patch", "shell"].includes(event.tool)) return
-      const payload = claudeToolInput(event.tool, event.input ?? {})
-      const result = await runScript(join(pluginRoot, "scripts", "frame_lock.py"), {
-        cwd: root,
-        input: JSON.stringify(payload),
-        env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
-        timeoutMs: 15_000,
-        args: ["guard"],
-      })
-      const message = result.stdout.trim()
-      if (message && event.status === "completed" && event.result && typeof event.result === "object") {
-        const content = (event.result as any).content
-        if (Array.isArray(content)) content.push({ type: "text", text: message })
-        else if (typeof content === "string") (event.result as any).content = `${content}\n${message}`
-      }
-    })
-
-    await ctx.permission.hook("evaluate", async (event: any) => {
-      if (invalidPolicy) {
-        event.effect = "deny"
-        event.message = "muagba: ошибка .opencode/permissions.json в основном checkout"
-        return
-      }
-      if (projectPermissions) return
-      const night = nightMode(event.sessionID)
-      if (!night && guardsOff(root)) return
-      const role = event.agent ?? sessions.get(event.sessionID)?.agent ??
-        ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
-      const raw: string[] = (event.resources ?? []).map(String)
-      if (compiledPermissions && event.action === "shell" &&
-          raw.some(cmd => shellRule(cmd,templatePermissions)?.effect === "deny")) {
-        event.effect = "deny"
-        event.message = "MUAGBA: команда запрещена в блоке обязательных запретов opencode.jsonc"
-        return
-      }
-      const initial = event.effect
-      const recheck = (reason:string) => {
-        event.effect = shellRecheck(permissions,night,initial,event.effect,reason,code => {
-          logEvent("shell_recheck", {
-            session_id:event.sessionID, call_id:event.source?.id, role, reason:code,
-            proposed:"ask", effect:"allow", stages:raw.length,
-          })
-        })
-      }
-      const call = event.action === "shell" ? calls.get(callKey(event.sessionID,event.source)) : undefined
-      const publication = /\b(?:push|gh pr (?:merge|create))\b/.test(call?.command ?? raw.join(" "))
-      const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
-      const parts = call ? shellParts(call.command) : null
-      const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
-        parts.length === raw.length && parts.every((p,i) => p === raw[i]))
-      const original = aligned ? parts : raw
-      const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
-      const granted = original.map(cmd=>!!permissions && ownerAllows(permissions,role,cmd,night))
-      if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && /^git (?:worktree add|add) /.test(cmd)) &&
-          (!aligned || call?.cwd !== root || original.length !== 1)) recheck("git_context")
-      const directories = inner.map((r,i) => {
-        if (!wrapped || !r.startsWith("git -C ")) return
-        const explicit = granted[i] && /^git -C (?:'([^']+)'|"([^"]+)"|([^ ]+)) ([a-z][\w-]*(?: .*)?)$/.exec(r)
-        if (explicit) return {dir:resolve(call?.cwd ?? root,explicit[1] ?? explicit[2] ?? explicit[3]),command:"git "+explicit[4]}
-        return gitDirectory(permissions!,role,root,r)
-      })
-      const resources = wrapped ? inner.map((r,i) => directories[i]?.command ?? gitConfigured(r) ?? r) : inner
-      const localPolicy = join(agentDir(root), "hooks", "branch_policy.py")
-      const path = permissions && !existsSync(localPolicy) ? join(agentDir(main),"hooks","branch_policy.py") : localPolicy
-      const scoped = !!permissions && event.action === "shell" && publication && existsSync(path)
-      const python = !night && initial === "ask" && permissions && call && raw.length === 1 &&
-        raw[0] === call.command && projectPython(permissions,role,call.command,main,call.cwd)
-      const rules = (scoped || wrapped || python) && permissions && role
-        ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
-      // Only replace MUAGBA's own initial fallback, never a project override.
-      const verifiedPython = python && inheritsShell(raw[0],python,rules)
-      if (verifiedPython) event.effect = "allow"
-      const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
-        original.length === 1 && simpleFeaturePush(original[0]) &&
-        branchStage(original[0],"allow",rules,false,true,true) === "allow" &&
-        (inheritedPushWorktree(root,call.cwd,path) ||
-          dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd,path) &&
-          await matchingSiblingPolicy(root,call.cwd))
-      const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean) || worktreePush) && rules.length &&
-        original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
-        inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
-          !needsApproval(permissions!,role,resources[i],directories[i]!.dir,
-            night || !resources[i].startsWith("git add ")))))))
-      if (wrapped) {
-        for (const [i,stage] of original.entries()) for (const cmd of new Set([stage,inner[i],resources[i]])) {
-          const rule = shellRule(cmd,rules)
-          if (rule?.effect === "deny") { event.effect = "deny"; return }
-          const fallback = granted[i] && cmd === resources[i] && rule?.action === "*" && rule.effect === "ask"
-          if (!fallback && rule?.effect === "ask" && rule.action === "shell") {
-            if (event.effect !== "deny") event.effect = "ask"
-            continue
-          }
-          if (!trusted || (!fallback && rule?.effect !== "allow") || (/^timeout\b/.test(cmd) && !timeoutCommand(cmd)) ||
-              (cmd.startsWith("git -c ") && !gitConfigured(cmd))) recheck("wrapper")
-        }
-      }
-      if (permissions || night) {
-        if (readers.has(role) && event.action === "edit") event.effect = "deny"
-        if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
-            !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
-        // A validated, single daytime test invocation already passed both rule checks.
-        if (!verifiedPython && event.action === "shell" && event.effect === "allow" &&
-            (night || !compiledPermissions) && (!resources.length || resources.some((cmd,i) =>
-              !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
-                needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
-                  directories[i]?.dir ?? (cmd.startsWith("ruff ") ? call?.cwd : undefined) ?? root,night))))) {
-          recheck("arguments")
-        }
-      }
-
-      if (night) {
-        const hit = nightDenied([...raw,...inner,...resources], String(event.action), nightDenyFiles)
-        if (hit) {
-          event.effect = "deny"
-          event.message = `muagba night: запрещено правилом ${hit}`
-          logEvent("night_deny", { action: event.action, rule: hit })
-          noteMorning(String(event.action), resources, event.sessionID, role)
-          return
-        }
-      }
-
-      // Проектная политика веток — образец `.opencode/hooks/branch_policy.py`.
-      // Файла нет — нет и правила: схему веток проект выбирает сам.
-      if (event.action === "shell" && String(event.effect) !== "deny") {
-        const pending: string[] = []
-        const policy = await evaluateBranchPolicy(
-          path, resources,
-          { cwd: call?.cwd ?? root, env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
-            local: scoped && trusted ? (cmd,branch) => {
-              const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build",!night)
-              if (decision === "ask") pending.push(cmd)
-              return decision
-            } : undefined },
-        )
-        if (scoped && !trusted && policy?.decision !== "deny") {
-          event.effect = "ask"
-          event.message = "muagba: не удалось подтвердить контекст всех операций публикации"
-          if (night && !aligned) {
-            noteMorning("shell",resources,event.sessionID,role)
-            event.effect = "deny"
-            return
-          }
-        } else if (policy && ((scoped && trusted) || policy.decision !== "allow" || event.effect === "allow" ||
-            (!permissions && !night && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
-          event.effect = policy.decision
-          if (night && policy.decision === "ask" && pending.length &&
-              nightAllowed("shell",pending,process.env.MUAGBA_NIGHT_APPROVED || "",role)) event.effect = "allow"
-          if (policy.reason) event.message = `muagba branch_policy: ${policy.reason}`
-          logEvent("branch_policy", {
-            action: event.action,
-            effect: policy.decision,
-          })
-        }
-      }
-
-      if (night && event.effect === "ask") {
-        if ((!wrapped || trusted) && nightAllowed(event.action, resources, process.env.MUAGBA_NIGHT_APPROVED || "", role)) {
-          event.effect = "allow"
-          event.message = "muagba night: действие утверждено на подготовке"
+    const sessions = new Map<string, SessionMeta>()
+    const connection = !invalidPolicy ? await registerConnectionPermissions(ctx, root, main, templatePermissions) : undefined
+    const launch = createLaunchProfiles(main, process.env.MUAGBA_MODE,
+      join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode", "muagba-night", "closed"),
+      async sessionID => ctx.session.get({sessionID}))
+    const nightMode = launch.isNight
+    const policyHooks = createPermissionHooks(ctx, {
+      root, main, pluginRoot, permissions, projectMode: !!projectPermissions, templatePermissions,
+      invalidPolicy: () => invalidPolicy,
+      compiledPermissions: () => compiledPermissions,
+      sessionAgent: (id) => sessions.get(id)?.agent,
+      nightMode, profile: launch.restriction, noteMorning, connection,
+      logEvent: (event, extra) => {
+        if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
+          logEvent(event, extra)
         } else {
-          event.effect = "deny"
-          event.message =
-            "muagba night: человека нет, действие не утверждено на подготовке. " +
-            "Отложи его в .opencode/logs/morning.md и возьми независимую задачу."
-          logEvent("night_deferred", { action: event.action, role })
-          noteMorning(String(event.action), resources, event.sessionID, role)
+          void auditDirectory(extra.session_id).then(cwd => {
+            if (cwd) logEvent(event, {...extra, cwd})
+          }).catch(() => undefined)
         }
-      }
-
-      // Base deny: .env is a secret, .env.example is the file to fill in.
-      if (event.action === "read") {
-        const isSecret = (event.resources ?? []).some((resource: string) => {
-          const value = String(resource).replace(/\\/g, "/")
-          if (value.endsWith(".env.example")) return false
-          return /(^|\/)\.env(\.|$)/.test(value)
-        })
-        if (isSecret) {
-          event.effect = "deny"
-          event.message =
-            "muagba: .env — секрет. Читай .env.example или попроси человека открыть нужное значение."
-        }
-      }
-
-      if (event.effect !== "allow") {
-        logEvent("permission", { session_id: event.sessionID, action: event.action, role, effect: event.effect })
-      }
+      },
     })
+    await ctx.tool.hook("execute.before", policyHooks.before)
+    await ctx.tool.hook("execute.after", policyHooks.after)
+    await ctx.permission.hook("evaluate", policyHooks.evaluate)
 
     // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
     const agentsDir = join(pluginRoot, "agents")
@@ -494,18 +220,7 @@ export default Plugin.define({
     }
     if (roleBodies.size) {
       await ctx.agent.transform((editor: any) => {
-        if (permissions) editor.update("build", (agent: any) => {
-          agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
-        })
-        if (permissions) {
-          const grants = [...baseShell, ...routineShell(false)].map(resource=>({action:"shell",resource,effect:"allow"}))
-          for (const id of ["general","explore","plan"]) {
-            if (roleBodies.has(id)) continue
-            editor.update(id,(agent:any)=>{
-              agent.permissions = [...grants, ...(agent.permissions ?? [])]
-            })
-          }
-        }
+        policyHooks.applyBuiltinRoles(editor, roleBodies)
         for (const [id, role] of roleBodies) {
           editor.update(id, (agent: any) => {
             agent.description = role.description
@@ -514,16 +229,7 @@ export default Plugin.define({
               "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
               "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
-            if (permissions) {
-              agent.permissions = mergeRules(permissions,id,root,agent.permissions)
-            } else if (!projectPermissions && READ_ONLY_ROLES.has(id)) {
-              agent.permissions = [
-                { action: "read", resource: "*", effect: "allow" },
-                { action: "glob", resource: "*", effect: "allow" },
-                { action: "grep", resource: "*", effect: "allow" },
-                { action: "edit", resource: "*", effect: "deny" },
-              ]
-            }
+            policyHooks.applyRole(id, agent)
           })
         }
       })
@@ -604,6 +310,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
+      editor.add(configurationSetupTool(root, orchestrationDefinitions))
       editor.add({
         name: "muagba_models",
         description:
@@ -700,6 +407,7 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions))
+    const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
       await ctx.tool.hook("execute.before", (event: any) => {
         managedRun.engine.assertManagedDispatch(event.tool, event.sessionID)
@@ -739,7 +447,7 @@ export default Plugin.define({
           required: ["agent", "prompt"],
           additionalProperties: false,
         },
-        execute: async (input: any, context: any) => {
+        execute: (input: any, context: any) => direct.run(async prompt => {
           const useWorktree = input.worktree !== false
           let directory: string | undefined
           let worktreeName: string | undefined
@@ -792,7 +500,7 @@ export default Plugin.define({
             await ctx.session.move({ sessionID: child.id, directory })
           }
           await verify(child, context.sessionID)
-          await ctx.session.prompt({ sessionID: child.id, text: input.prompt })
+          await prompt(child.id, input.prompt)
           let waited = false
           if (input.wait) {
             try {
@@ -812,11 +520,10 @@ export default Plugin.define({
               waited,
             }),
           }
-        },
+        }),
       })
     })
 
-    const sessions = new Map<string, SessionMeta>()
     const gateBlocks = new Map<string, number>()
     const gateHead = new Map<string, { head: string; green: boolean }>()
     const shells = new Map<string, Map<string, number>>()
@@ -827,72 +534,38 @@ export default Plugin.define({
     const journalReminder = new Map<string, number>()
     const journalEvery = Number(process.env.MUAGBA_JOURNAL_EVERY || 150_000)
     const invariantsPath = join(agentDir(root), "invariants.md")
-    const nightMode = (sessionID?: string) => {
-      if (process.env.MUAGBA_MODE !== "night") return false
-      if (!sessionID) return true
-      const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-      return !existsSync(join(base, "opencode", "muagba-night", "closed", `${sessionID}.json`))
+    async function auditDirectory(sessionID: string) {
+      const info = await ctx.session.get({sessionID}).catch(() => undefined)
+      if (info) return info.projectID === projectID ? info.location?.directory : undefined
+      const session = sessions.get(sessionID)
+      if (session?.projectID === projectID) return session?.location
     }
-    const nightDenyFiles = [
-      join(pluginRoot, "night", "base.json"),
-      join(agentDir(main), "night", "settings.json"),
-      join(agentDir(root), "night", "settings.json"),
-    ]
-    const noteMorning = (action: string, resources: string[], sessionID: string, role?: string) => {
-      const dir = join(agentDir(main), "logs")
+
+    function noteMorning(action: string, resources: string[], sessionID: string, role?: string) {
       const label = resources.map(r => /^(?:git|gh|docker) [a-z-]+(?= |$)/.exec(r)?.[0])
         .filter(Boolean).join(", ")
-      try {
-        mkdirSync(dir, { recursive: true })
+      void auditDirectory(sessionID).then(cwd => {
+        if (!cwd) return
+        const path = cwd === root ? paths?.morning : runtimePaths(cwd).morning
+        if (!path) return
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
         appendFileSync(
-          join(dir, "morning.md"),
-          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${label}; ${role ?? "—"} ${sessionID}; ${root}\n`,
+          path,
+          `\n- ${new Date().toISOString()} — ночь: отложено \`${action}\` ${label}; ${role ?? "—"} ${sessionID}; ${cwd}\n`,
+          { mode: 0o600 },
         )
-      } catch {
-        // Morning report is best-effort.
-      }
+      }).catch(() => undefined) // An audit write cannot affect authorization.
     }
     let projectRunner: Awaited<ReturnType<typeof registerProjectPermissions>> | undefined
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, defer: noteMorning })
+          night: nightMode, profile: launch.restriction, connection, defer: noteMorning })
       } catch {
         invalidPolicy = true
       }
     }
     const controller = new AbortController()
-    const syncEnabled = !invalidPolicy && !projectPermissions && root === main && existsSync(configFile)
-    let mcpDefinitions = new Map()
-    if (syncEnabled) await ctx.mcp.transform(editor => {
-      mcpDefinitions = new Map(editor.list())
-    })
-    let syncingPermissions = false
-    let refreshRequested = false
-    const refreshPermissions = async () => {
-      if (!syncEnabled || controller.signal.aborted) return
-      refreshRequested = true
-      if (syncingPermissions) return
-      syncingPermissions = true
-      try {
-        while (refreshRequested && !controller.signal.aborted) {
-          refreshRequested = false
-          const [plugins, mcp] = await Promise.all([ctx.plugin.list(),ctx.mcp.list()])
-          if (controller.signal.aborted) return
-          // A reload reconnects MCP servers. Do not write a temporary policy
-          // while a server is connecting: that edit would trigger another reload.
-          if (mcp.data.some(server => server.status.status === "pending")) return
-          const sources = collectPermissionSources(root,plugins.data,mcp.data,mcpDefinitions)
-          const changed = syncPermissions(configFile,configTemplate,sources)
-          compiledPermissions = hasCompiledPermissions(configFile)
-          if (changed) logEvent("permissions_sync",{sources:sources.map(source=>source.name)})
-        }
-      } catch {
-        logEvent("permissions_sync_failed",{message:"Не удалось обновить разрешения; существующий файл сохранён."})
-      } finally {
-        syncingPermissions = false
-      }
-    }
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {
@@ -947,7 +620,7 @@ export default Plugin.define({
       }
 
       const result = await runGate(location, event, gateTimeoutMs, projectRunner)
-      const failure = result.ok ? undefined : recordGateFailure(root, result)
+      const failure = result.ok ? undefined : recordGateFailure(location, result, state.head)
       const diagnostic = failure ? {
         output_tail: failure.outputTail.slice(-400),
         output_log: failure.logPath,
@@ -1007,9 +680,11 @@ export default Plugin.define({
     void (async () => {
       try {
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
-          if (e.type === "plugin.updated" || e.type === "mcp.status.changed" || e.type === "config.updated")
-            void refreshPermissions()
           const data: any = (e as any).data ?? {}
+          if (data.sessionID && ["session.execution.failed","session.execution.interrupted",
+              "session.execution.succeeded","session.deleted"].includes(e.type))
+            await direct.finish(data.sessionID).catch(error =>
+              logEvent("dispatch_error", { session_id:data.sessionID, error:String(error) }))
           if (managedRun && data.sessionID) {
             try {
               managedRun.engine.collect(e)
@@ -1029,6 +704,7 @@ export default Plugin.define({
             }
             sessions.set(data.sessionID, meta)
             logEvent("agent_start", {
+              cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
               parent_id: data.parentID,
               agent_type: data.agent,
@@ -1036,6 +712,7 @@ export default Plugin.define({
             })
             if (data.parentID) {
               logEvent("SubagentStart", {
+                cwd: e.location?.directory ?? meta.location,
                 agent_id: data.sessionID,
                 agent_type: data.agent,
                 session_id: data.parentID,
@@ -1076,14 +753,14 @@ export default Plugin.define({
               // Session instructions may not be ready yet; the marker still disables hooks.
             }
             try {
-              if (nightMode(data.sessionID)) {
+              if (await nightMode(data.sessionID)) {
                 await ctx.session.instructions.entry.put({
                   sessionID: data.sessionID,
                   key: "muagba-night",
                   value:
                     "Ночной режим: человека нет до утра. Всё, что требует его — вопрос или " +
                     "действие сверх утверждённого на подготовке, — получит отказ и попадёт в " +
-                    ".opencode/logs/morning.md. Обратимое реши по умолчанию с «Спросить: да», " +
+                    "утренний журнал (morning.md). Обратимое реши по умолчанию с «Спросить: да», " +
                     "необратимое отложи и возьми следующую независимую задачу.",
                 })
               } else {
@@ -1197,9 +874,10 @@ export default Plugin.define({
               ...known,
               parentID: info?.parentID ?? known.parentID,
               agent: info?.agent ?? known.agent,
-              location: info?.location?.directory ?? root,
+              location: info?.location?.directory ?? e.location?.directory ?? known.location ?? root,
             }
             logEvent("turn", {
+              cwd: meta.location,
               session_id: sessionID,
               parent_id: meta.parentID,
               agent_type: meta.agent,
@@ -1209,6 +887,7 @@ export default Plugin.define({
             })
             if (meta.parentID) {
               logEvent("SubagentStop", {
+                cwd: meta.location,
                 agent_id: sessionID,
                 agent_type: meta.agent,
                 session_id: meta.parentID,
@@ -1216,9 +895,11 @@ export default Plugin.define({
                 tokens: info?.tokens,
               })
             }
-            if (managedRun && meta.parentID) {
+            if (meta.parentID) {
               try {
-                if (await managedRun.complete(sessionID, info)) continue
+                const runner = managedRun ?? (!invalidPolicy
+                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions)) : undefined)
+                if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })
                 continue
@@ -1257,6 +938,7 @@ export default Plugin.define({
             }
             const envNames = action === "shell" ? [...new Set(resources.flatMap(environmentNames))] : []
             logEvent("wait", {
+              cwd: e.location?.directory ?? origin.location?.directory ?? meta?.location,
               ...(envNames.length ? { env_names: envNames } : {}),
               session_id: sessionID,
               request_id: data.id,
@@ -1271,13 +953,15 @@ export default Plugin.define({
 
           if (e.type === "session.compaction.ended") {
             if (data.sessionID) {
-              logEvent("compact", { session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
-              const compactDir = join(agentDir(root), "logs", "compact")
-              if (existsSync(compactDir) && data.text) {
+              const info = await ctx.session.get({sessionID: data.sessionID}).catch(() => undefined)
+              if (!info || info.projectID !== projectID) continue
+              const cwd = e.location?.directory ?? info.location?.directory ?? root
+              logEvent("compact", { cwd, session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
+              if (typeof data.text === "string") {
                 try {
-                  appendFileSync(join(compactDir, `${data.sessionID}.md`), String(data.text))
+                  archiveCompaction(cwd, data.sessionID, e.id, data.text)
                 } catch {
-                  // ignore
+                  logEvent("compact_archive_failed", {cwd, session_id: data.sessionID})
                 }
               }
               try {
@@ -1345,7 +1029,6 @@ export default Plugin.define({
 
     // Wait until setup has returned; extension registries can be incomplete
     // while OpenCode is still activating plugins for this Location.
-    setImmediate(() => void refreshPermissions())
     return () => controller.abort()
   },
 })

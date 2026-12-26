@@ -1,0 +1,31 @@
+[project]
+name = "muagba-development"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "jsonschema>=4.26,<5",
+    "ruamel.yaml>=0.18,<0.20",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["scripts/tests", "scripts/test_branch_policy.py", "template/.opencode/hooks"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.12"
+explicit_package_bases = true

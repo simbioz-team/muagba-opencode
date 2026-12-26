@@ -10,8 +10,9 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 read_hook_input
 
-LOG_DIR="$(project_dir)/.opencode/logs"
-mkdir -p "$LOG_DIR" 2>/dev/null || exit 0
+[ -n "${MUAGBA_NO_LOG:-}" ] && exit 0
+JOURNAL=$(journal_path "$(work_dir)")
+[ -n "$JOURNAL" ] || exit 0
 
 printf '%s' "$HOOK_INPUT" | python3 -c '
 import json, sys, datetime
@@ -45,5 +46,5 @@ if d.get("hook_event_name") == "SubagentStop" and d.get("agent_transcript_path")
     except Exception:
         pass
 print(json.dumps(rec, ensure_ascii=False))
-' "$(dirname "${BASH_SOURCE[0]}")" >> "$LOG_DIR/agents.jsonl" 2>/dev/null
+' "$(dirname "${BASH_SOURCE[0]}")" >> "$JOURNAL" 2>/dev/null
 exit 0

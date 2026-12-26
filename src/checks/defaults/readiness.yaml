@@ -1,0 +1,6 @@
+review:
+  group: quick
+merge:
+  group: ready
+release:
+  group: full

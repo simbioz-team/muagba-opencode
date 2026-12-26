@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { agentDir } from "./config.ts"
+
+export function nightPolicyFiles(pluginRoot: string, main: string, root: string): string[] {
+  return [...new Set([join(pluginRoot, "night/base.json"),
+    join(agentDir(main), "night/settings.json"), join(agentDir(root), "night/settings.json")])]
+}
 
 // Правила ночи читаются из base.json плагина и настроек проекта. В базовом
 // файле они записаны без обёртки (`git push --force*`), проектные настройки
