@@ -89,7 +89,8 @@ function fixture(t, nested = true) {
   const source = {type:"package", target:"git+https://github.com/simbioz-team/muagba-opencode.git#main", version:"sha"}
   const api = async (endpoint, directory) => {
     assert.ok([root, dir].includes(directory))
-    if (endpoint === "config") return [{type:"document", info:{plugins:[source.target], mcp:{token:"secret"}}}]
+    if (endpoint === "config") return [{type:"document", path:join(directory,"opencode.jsonc"),
+      info:{plugins:[source.target], mcp:{token:"secret"}}}]
     if (endpoint === "location") return {directory, project:{id:"p", canonical:root}}
     if (endpoint === "plugin") return {location:{directory}, data:[{id:"muagba.base", source, state:{status:"active"}}]}
     assert.equal(endpoint, "agent")
@@ -98,6 +99,27 @@ function fixture(t, nested = true) {
   const prepare = () => prepareLocation(ctx, root, dir, "reviewer", api)
   return {root, dir, policy, put, child, target, prepare, api, ctx}
 }
+
+for (const separate of [false,true]) test(`YAML routing ignores inactive JSON in ${separate ? "separate" : "canonical"} checkout`, async t => {
+  const {root,dir,child,api,ctx} = fixture(t,false)
+  const coordinator = separate ? join(root,"../coordinator") : root
+  if (separate) execFileSync("git",["-C",root,"worktree","add","-q","--detach",coordinator])
+  writeFileSync(join(root,"opencode.jsonc"),"{}")
+  mkdirSync(join(coordinator,".muagba/orchestration"),{recursive:true})
+  const yaml = join(coordinator,".muagba/orchestration/routing.yaml")
+  const policy = {version:2, active:"team", presets:{team:{profiles:{standard:{normal:["test/model"]}}}}}
+  writeFileSync(yaml,JSON.stringify({active:policy.active,presets:policy.presets}))
+  writeFileSync(join(root,".opencode/routing.json"),"{broken-canonical")
+  mkdirSync(join(dir,".opencode"),{recursive:true})
+  const workerLegacy = join(dir,".opencode/routing.json")
+  writeFileSync(workerLegacy,"{broken-worker")
+  if (!separate) await provisionSibling(root,dir,api)
+  const verify = await prepareLocation(ctx,coordinator,dir,"reviewer",api,"test/model",{source:"yaml",policy})
+  assert.equal(readFileSync(workerLegacy,"utf8"),"{broken-worker")
+  await verify(child,"boss")
+  writeFileSync(yaml,readFileSync(yaml,"utf8").replace("test/model","test/other"))
+  await assert.rejects(verify(child,"boss"),/Changed permissions or routing policy/)
+})
 
 test("nested tree keeps every named routing preset without extra fields", async t => {
   const {root, dir, prepare, child, put} = fixture(t)
