@@ -1,5 +1,5 @@
 {
-  "muagbaVersion": "0.6.0",
+  "muagbaVersion": "0.7.0",
   "schemaVersions": {
     "config.yaml": 1,
     "checks/config.yaml": 1,
