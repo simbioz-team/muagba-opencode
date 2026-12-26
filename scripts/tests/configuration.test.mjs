@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,6 +13,7 @@ import {
 import { configurationSetupTool } from "../../src/configuration/setup.ts"
 import {
   initializeProjectConfiguration,
+  readProjectConfiguration,
   readProjectManifest,
   requireConfigurationSchema,
 } from "../../src/configuration/manifest.ts"
@@ -66,6 +67,11 @@ test("project defaults are stable and overrides link to their files", t => {
   requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.2", [1])
   assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", "99.0.0", [1]), /несовместима/)
   assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.1", [2]), /версия схемы 1/)
+  unlinkSync(paths.user)
+  assert.deepEqual(readProjectConfiguration(project, "checks/workflow.yaml", "0.6.1", [1], fixture.schema), {
+    value: { timeout: 30 },
+    sources: { "/timeout": paths.base },
+  })
   writeFileSync(paths.base, "timeout: 60\n")
   assert.throws(() => readProjectManifest(project), /базовые настройки изменены/)
 })

@@ -7,6 +7,7 @@ import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
 import { runtimePaths } from "./shared/runtime-paths.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
+import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
 import { baseShell, gitConfigured, gitDirectory, projectRoot, projectPython, loadPolicy, mergeRules, readers, checkCommand, needsApproval, nightGrant, ownerAllows, shellRecheck, verifyInvocation } from "./permissions"
@@ -614,7 +615,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
-      editor.add(configurationSetupTool(root))
+      editor.add(configurationSetupTool(root, orchestrationDefinitions))
       editor.add({
         name: "muagba_models",
         description:

@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from io import StringIO
@@ -88,18 +89,33 @@ def _source_file(sources, field, fallback):
         field = field.rsplit("/", 1)[0]
 
 
+def _portable_pattern(pattern):
+    # ECMAScript uses ASCII word/digit classes and a strict end-of-string
+    # anchor. Keep dollar signs in character classes and escaped literals.
+    fragments = r"\\.|(?:\[(?:\\.|[^\\\]])*\])|\$"
+    return "(?a)" + re.sub(fragments, lambda match: r"\Z" if match[0] == "$" else match[0], pattern)
+
+
 def _portable_patterns(schema):
-    if isinstance(schema, list):
-        return [_portable_patterns(item) for item in schema]
     if not isinstance(schema, dict):
         return schema
-    result = {key: _portable_patterns(value) for key, value in schema.items()}
+    result = schema.copy()
+    for key in ("$defs", "properties", "dependentSchemas"):
+        if isinstance(schema.get(key), dict):
+            result[key] = {name: _portable_patterns(value) for name, value in schema[key].items()}
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        if isinstance(schema.get(key), list):
+            result[key] = [_portable_patterns(item) for item in schema[key]]
+    for key in ("additionalProperties", "unevaluatedProperties", "propertyNames", "items", "contains",
+                "unevaluatedItems", "if", "then", "else", "not"):
+        if isinstance(schema.get(key), dict):
+            result[key] = _portable_patterns(schema[key])
     if isinstance(schema.get("pattern"), str):
-        # JSON Schema uses ECMAScript: \w and \d do not match Unicode letters or digits.
-        result["pattern"] = f"(?a){schema['pattern']}"
+        result["pattern"] = _portable_pattern(schema["pattern"])
     if isinstance(schema.get("patternProperties"), dict):
         result["patternProperties"] = {
-            f"(?a){pattern}": _portable_patterns(value) for pattern, value in schema["patternProperties"].items()
+            _portable_pattern(pattern): _portable_patterns(value)
+            for pattern, value in schema["patternProperties"].items()
         }
     return result
 
@@ -201,9 +217,13 @@ def resolve_configuration(schema, base, project, local_layers=(), check_override
 
 def main(argv=None):
     if __package__:
-        from .manifest import read_project_manifest, require_configuration_schema
+        from .manifest import read_project_configuration
     else:
-        from manifest import read_project_manifest, require_configuration_schema
+        from manifest import read_project_configuration
+
+    def defaults_directory(path):
+        return next((parent for parent in path.parents
+                     if parent.name == "defaults" and parent.parent.name == ".muagba"), None)
 
     parser = argparse.ArgumentParser(description="Проверка и просмотр YAML-настроек MUAGBA")
     parser.add_argument("schema", type=Path, help="Схема JSON Draft 2020-12")
@@ -213,27 +233,31 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         schema = json.loads(args.schema.read_text(encoding="utf-8"))
-        base_path = args.base.resolve()
-        defaults = next(
-            (parent for parent in base_path.parents if parent.name == "defaults" and parent.parent.name == ".muagba"),
-            None,
-        )
+        base_path = Path(os.path.abspath(args.base))
+        resolved_base = args.base.resolve(strict=True)
+        defaults = defaults_directory(base_path)
+        if resolved_base != base_path and (defaults or defaults_directory(resolved_base)):
+            raise _error(args.base, "", "конфигурация проекта не использует символические ссылки")
         if defaults:
-            manifest = read_project_manifest(defaults.parent.parent)
-            if not manifest:
-                raise _error(defaults.parent / "manifest.json", "", "отсутствует манифест проекта")
+            relative = base_path.relative_to(defaults)
+            if args.project and Path(os.path.abspath(args.project)) != defaults.parent / relative:
+                raise _error(args.project, "", f"ожидается переопределение проекта {defaults.parent / relative}")
             package = Path(__file__).resolve().parents[2] / "package.json"
             version = json.loads(package.read_text(encoding="utf-8"))["version"]
-            require_configuration_schema(manifest, base_path.relative_to(defaults).as_posix(), version,
-                                         [args.schema_version])
-        base = {"file": str(args.base), "values": read_configuration(args.base, schema)}
-        project = {
-            "file": str(args.project or args.base),
-            "values": parse_configuration(args.project.read_text(encoding="utf-8"), args.project)
-            if args.project
-            else {},
-        }
-        result = resolve_configuration(schema, base, project)
+            result = read_project_configuration(
+                defaults.parent.parent, relative.as_posix(), version, [args.schema_version], schema,
+            )
+            if result is None:
+                raise _error(defaults.parent / "manifest.json", "", "отсутствует манифест проекта")
+        else:
+            base = {"file": str(args.base), "values": read_configuration(resolved_base, schema)}
+            project = {
+                "file": str(args.project or args.base),
+                "values": parse_configuration(args.project.read_text(encoding="utf-8"), args.project)
+                if args.project
+                else {},
+            }
+            result = resolve_configuration(schema, base, project)
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 2

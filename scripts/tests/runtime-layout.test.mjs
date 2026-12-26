@@ -7,6 +7,7 @@ import {fileURLToPath} from "node:url"
 import {promisify} from "node:util"
 import {test} from "node:test"
 import {orchestration} from "../../src/orchestration.ts"
+import {managed} from "../../src/managed.ts"
 import {recordGateFailure} from "../../src/gate.ts"
 import {runtimePaths} from "../../src/shared/runtime-paths.ts"
 
@@ -183,6 +184,9 @@ test("live engines discover late legacy stores, sharing a lock in the real Git c
   const scope = {task: "T", assignment: "A", run: "active"}
   const steps = [{id: "review", title: "review", kind: "review", risk: []}]
   engine.control(scope, "main-sid", "plan", {steps})
+  const workerWithoutRouting = managed({location: {project: {id: "fixture"}}}, worker, async () => [])
+  assert.ok(workerWithoutRouting, "worker lifecycle remains available without routing when shared state exists")
+  assert.equal(workerWithoutRouting.engine.control(scope, "main-sid", "status", {}).run, "active")
 
   const lock = join(common, "muagba-orchestration.lock")
   put(lock, "other-writer")

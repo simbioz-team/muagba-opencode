@@ -4,6 +4,7 @@ import { usageCollector, report, csv, type Binding, type Scope, type Usage, type
 import type { GateFailure } from "./gate.ts"
 import type { RuntimePaths } from "./shared/runtime-paths.ts"
 import { orchestrationStore } from "./shared/orchestration-store.ts"
+import { maxPlanSteps, type Settings } from "./orchestration/configuration.ts"
 
 export type Step = Work & {
   id: string; parent?: string; title: string; needs?: string[]
@@ -28,8 +29,8 @@ const active = (attempt?: Attempt) => attempt && ["starting", "running"].include
 const current = (step: Run["steps"][number]) => step.attempts.at(-1)
 const validID = (id: string) => typeof id === "string" && /^[\p{L}\d][\p{L}\d_.:-]{0,127}$/u.test(id)
 
-function validate(steps: Step[]) {
-  if (!Array.isArray(steps) || !steps.length || steps.length > 500) throw new Error("Expected 1–500 steps")
+function validate(steps: Step[], limit: number) {
+  if (!Array.isArray(steps) || !steps.length || steps.length > limit) throw new Error(`Expected 1–${limit} steps`)
   const ids = new Map(steps.map(s => [s.id, s]))
   if (ids.size !== steps.length) throw new Error("Duplicate step")
   for (const s of steps) {
@@ -92,6 +93,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
   const collect = usageCollector(binding, store.appendUsage)
   return {
     collect,
+    hasState: store.hasState,
     snapshot: store.snapshot,
     worker: (id: string) => worker(loadHistory(), id),
     assertManagedDispatch(tool: string, sessionID: string) {
@@ -115,7 +117,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         run.coordinator = coordinator
       })
     },
-    control(scope: Scope, coordinator: string, action: string, input: any) {
+    control(scope: Scope, coordinator: string, action: string, input: any, settings?: Settings) {
       if (action === "status") return status(find(loadHistory(), scope, coordinator))
       return update(state => {
         if (action === "plan") {
@@ -123,7 +125,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           if (state.runs.some(r => same(r, scope) || (!r.closed && (r.coordinator === coordinator ||
               (r.task === scope.task && r.assignment === scope.assignment)))) ||
               worker(state, coordinator)) throw new Error("Run exists or session is already bound; request status")
-          validate(input.steps)
+          validate(input.steps, settings?.maxPlanSteps ?? maxPlanSteps)
           state.runs.push({ ...scopeOf(scope), coordinator, paused: false,
             steps: input.steps.map((s: Step) => ({ ...s, attempts: [] })) })
         }
@@ -139,9 +141,12 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         if (action === "accept" || action === "rework") {
           const step = run.steps.find(s => s.id === input.step)
           const a = step && current(step)
-          if (!a || a.number !== input.attempt || !input.evidence?.trim() ||
+          if (!step || !a || a.number !== input.attempt || !input.evidence?.trim() ||
               !(action === "accept" ? ["checking"] : ["checking","failed","blocked"]).includes(a.status))
             throw new Error("Expected current finished attempt and evidence")
+          if (settings && action === "rework" && (a.route.writer || step.kind === "review") &&
+              step.attempts.filter(attempt => attempt.status === "rework").length >= settings.maxReworkCycles)
+            throw new Error("Review rework limit reached; escalate to the owner")
           a.evidence = input.evidence
           a.status = action === "accept" ? "accepted" : "rework"
           if (action === "rework") a.reason = input.reason ?? "correction"
@@ -149,13 +154,19 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         return status(run)
       })
     },
-    reserve(scope: Scope, coordinator: string, id: string, policy: Policy, catalog: CatalogModel[]) {
+    reserve(scope: Scope, coordinator: string, id: string, policy: Policy, catalog: CatalogModel[],
+            settings?: Settings, expectedAttempts?: number) {
       return update(state => {
         const run = find(state, scope, coordinator)
         if (!status(run).ready.includes(id)) throw new Error("Step is not ready")
         const step = run.steps.find(s => s.id === id)!
-        const choice = route(policy, catalog, step, current(step)?.reason === "repeated-defect")
+        if (expectedAttempts !== undefined && step.attempts.length !== expectedAttempts)
+          throw new Error("Step changed since dispatch was prepared")
+        const choice = route(policy, catalog, step, current(step)?.reason === "repeated-defect",
+          undefined, settings?.roles)
         const limits = { workers: 6, writers: 3, experts: 2, attempts: 3, ...resolvePreset(policy).preset.limits }
+        Object.assign(limits, settings?.parallelism)
+        if (settings?.maxAttempts !== undefined) limits.attempts = settings.maxAttempts
         if (Object.values(limits).some(n => !Number.isSafeInteger(n) || n < 1)) throw new Error("Invalid limits")
         const running = state.runs.flatMap(r => r.steps).filter(s => active(current(s)))
         if (step.attempts.length >= limits.attempts || running.length >= limits.workers ||
@@ -164,10 +175,13 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
             running.some(s => (choice.writer || current(s)!.route.writer) &&
               s.resources?.some(resource => step.resources?.includes(resource))))
           throw new Error("Attempt/resource limit or overlapping work")
+        const effective = settings ? {policy, limits, roles:settings.roles, reuseVerifiedEvidence:settings.reuseVerifiedEvidence} :
+          policy
+        const policyHash = createHash("sha256").update(JSON.stringify(effective)).digest("hex")
         const attempt: Attempt = { number: step.attempts.length + 1, started: Date.now(),
-          route: choice, status: "starting" }
+          route: choice, status: "starting", policyHash }
         step.attempts.push(attempt)
-        return { step, attempt, policyHash: createHash("sha256").update(JSON.stringify(policy)).digest("hex") }
+        return { step, attempt, policyHash }
       })
     },
     patch(scope: Scope, coordinator: string, stepID: string, number: number, changes: Partial<Attempt>) {

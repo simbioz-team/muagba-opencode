@@ -109,6 +109,10 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
     return runtime?.commonLock ? withLock(runtime.commonLock, transaction) : transaction()
   }
   return {
+    hasState() {
+      const {execution, otherExecutions} = resolve()
+      return [execution, ...otherExecutions].some(path => present(path) || present(path + ".lock"))
+    },
     read: () => readRuns(resolve()),
     snapshot() {
       const paths = resolve()

@@ -71,10 +71,11 @@ def skip(detail: str) -> V:
 
 class Probe:
     __slots__ = ("id", "stage", "title", "kind", "needs", "cost", "watch", "fills",
-                 "run", "applies", "confirm_at")
+                 "run", "applies", "confirm_at", "after_confirmation")
 
     def __init__(self, id, stage, title, kind=MACHINE, needs=None, cost=CHEAP,
-                 watch=(), fills=None, run=None, applies=None, confirm_at=None):
+                 watch=(), fills=None, run=None, applies=None, confirm_at=None,
+                 after_confirmation=None):
         self.id, self.stage, self.title = id, stage, title
         self.kind, self.needs, self.cost = kind, needs, cost
         self.watch, self.fills, self.run = tuple(watch), fills, run
@@ -87,6 +88,8 @@ class Probe:
         # пометка «машинно» ставится на Э3, а хук под неё пишется на Э7. Без
         # этого поля Э3 не закрывался никогда, а конвейер велел не идти дальше.
         self.confirm_at = confirm_at
+        # Проба относится только к варианту, который человек явно выбрал.
+        self.after_confirmation = after_confirmation
 
 
 STAGES = [
@@ -447,6 +450,13 @@ def pr_git_commit(c: Ctx) -> V:
     if rc == 0 and out.isdigit() and int(out) > 0:
         return ok()
     return bad("нет ни одного коммита", "сделать первый коммит: от него считается любой диф")
+
+
+def pr_setup_configuration(c: Ctx) -> V:
+    if c.p(".muagba/manifest.json").is_file():
+        return ok()
+    return bad("согласие есть, но локальная база ещё не установлена",
+               "вызови muagba_setup_configuration перед продолжением Э0")
 
 
 def pr_git_branch_rules(c: Ctx) -> V:
@@ -1828,6 +1838,8 @@ def pr_dry_baseline(c: Ctx) -> V:
 # Реестр
 # --------------------------------------------------------------------------
 M = "docs/product/mission.md"
+PRESET_CONFIRMATION = "setup.presets"
+
 PROBES = [
     Probe("git.repo", "Э0", "это git-репозиторий", run=pr_git_repo),
     Probe("git.ignore", "Э0", "агентские записи в .gitignore",
@@ -1837,6 +1849,10 @@ PROBES = [
           run=pr_git_branch_rules),
     Probe("git.protected", "Э0", "основная ветка защищена", kind=HUMAN, needs="remote",
           fills=("правило защиты ветки на хостинге", None)),
+    Probe(PRESET_CONFIRMATION, "Э0", "владелец принял операционные рекомендации",
+          kind=HUMAN, after_confirmation=PRESET_CONFIRMATION),
+    Probe("setup.configuration", "Э0", "есть манифест согласованной установки",
+          run=pr_setup_configuration, after_confirmation=PRESET_CONFIRMATION),
 
     Probe("entry.files", "Э1", "свод правил существует",
           fills=("решение З1.1 — AGENTS.md либо CLAUDE.md", None), run=pr_entry_files),
@@ -2001,16 +2017,32 @@ BY_ID = {p.id: p for p in PROBES}
 # --------------------------------------------------------------------------
 STATE_REL = ".opencode/setup.json"
 STATE_VERSION = 1
+DETAIL_FIELDS = {"question", "decision", "source", "target"}
 
 
 class StateError(Exception):
     pass
 
 
+def valid_detail(entry) -> bool:
+    return (isinstance(entry, dict) and set(entry) == DETAIL_FIELDS
+            and all(isinstance(value, str) and value.strip() for value in entry.values()))
+
+
+def index_details(entries) -> dict:
+    if not isinstance(entries, list) or not all(valid_detail(entry) for entry in entries):
+        raise StateError("нужны записи с полями question, decision, source, target")
+    details = {(entry["question"], entry["target"]): entry for entry in entries}
+    if len(details) != len(entries):
+        raise StateError("пара question и target повторяется")
+    return details
+
+
 class State:
-    def __init__(self, traits=None, confirmed=None):
+    def __init__(self, traits=None, confirmed=None, pending_details=None):
         self.traits = dict(traits or {})
         self.confirmed = dict(confirmed or {})
+        self.pending_details = dict(pending_details or {})
 
     @classmethod
     def load(cls, ctx: Ctx) -> "State":
@@ -2023,7 +2055,18 @@ class State:
             raise StateError(f"{STATE_REL} не разбирается: {e}. Файл не тронут.") from e
         if not isinstance(data, dict):
             raise StateError(f"{STATE_REL}: ожидался объект. Файл не тронут.")
-        return cls(data.get("traits"), data.get("confirmed"))
+        pending = data.get("pending_details", [])
+        try:
+            if isinstance(pending, dict):
+                # Прежний формат был словарём по вопросу. Цель сохранена в записи.
+                indexed = index_details(list(pending.values()))
+                if any(entry["question"] != qid for qid, entry in pending.items()):
+                    raise StateError("ключ не совпадает с question в записи")
+            else:
+                indexed = index_details(pending)
+        except StateError as e:
+            raise StateError(f"{STATE_REL}: pending_details: {e}. Файл не тронут.") from e
+        return cls(data.get("traits"), data.get("confirmed"), indexed)
 
     def save(self, ctx: Ctx) -> None:
         try:
@@ -2036,6 +2079,8 @@ class State:
         path = ctx.p(STATE_REL)
         path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": STATE_VERSION, "traits": self.traits, "confirmed": self.confirmed}
+        if self.pending_details:
+            body["pending_details"] = list(self.pending_details.values())
         path.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -2103,6 +2148,9 @@ def evaluate(ctx: Ctx, state: State, opts: Options) -> dict:
 
     for probe in PROBES:
         if opts.only_stage and opts.only_stage not in (probe.stage, blocking_stage(probe)):
+            continue
+        if probe.after_confirmation and not state.confirmed.get(probe.after_confirmation):
+            verdicts[probe.id] = skip(f"нет подтверждения {probe.after_confirmation}")
             continue
         if probe.needs:
             declared = state.traits.get(probe.needs)
@@ -2339,6 +2387,23 @@ def question_targets() -> dict[str, list[str]]:
     return out
 
 
+def preset_topics() -> dict[str, list[str]]:
+    """Реестр тем и вопросов детализации; рекомендации остаются прозой для помощника."""
+    catalog = HERE.parent / "questions" / "presets.md"
+    text = catalog.read_text(encoding="utf-8")
+    topics = {}
+    used = set()
+    for topic, ids in re.findall(r"^## ([a-z]+)\n\n\*\*Детализация:\*\* (.+)$", text, re.M):
+        questions = ids.split(", ")
+        if topic in topics or len(questions) != len(set(questions)) or used.intersection(questions):
+            raise StateError(f"{catalog}: повтор темы или вопроса в теме {topic}")
+        topics[topic] = questions
+        used.update(questions)
+    if not topics:
+        raise StateError(f"{catalog}: нет тем детализации")
+    return topics
+
+
 def norm_target(s: str) -> str:
     s = s.replace("→", " ").replace("|", " ")
     return norm(s)
@@ -2379,6 +2444,15 @@ def cmd_check_questions() -> int:
         print("нет каталога questions/ рядом со скриптом")
         return 2
     targets = question_targets()
+    try:
+        topics = preset_topics()
+    except (OSError, StateError) as exc:
+        print(exc)
+        return 2
+    known_questions = {qid for qids in targets.values() for qid in qids}
+    unknown_questions = {qid for qids in topics.values() for qid in qids} - known_questions
+    for qid in sorted(unknown_questions):
+        print(f"в presets.md указан неизвестный вопрос: {qid}")
     probe_fills = {norm_target(f"{d} {s or ''}"): p.id
                    for p in PROBES if p.fills for d, s in [p.fills]}
 
@@ -2406,7 +2480,7 @@ def cmd_check_questions() -> int:
     print(f"вопросов: {sum(len(v) for v in targets.values())}, "
           f"машинных проб с целью: {sum(1 for p in PROBES if p.kind == MACHINE and p.fills)}, "
           f"проб без вопроса: {len(holes)}, разделов без спроса: {len(orphans)}")
-    return 1 if (holes or orphans) else 0
+    return 1 if (holes or orphans or unknown_questions) else 0
 
 
 # --------------------------------------------------------------------------
@@ -2425,6 +2499,9 @@ def cmd_confirm(ctx: Ctx, state: State, probe_id: str, note: str) -> int:
     if probe.kind == MACHINE:
         print(f"{probe_id} — машинная проба, её нельзя закрыть словом. "
               f"Она пересчитывается при каждом запуске.")
+        return 2
+    if probe_id == PRESET_CONFIRMATION and not note.strip():
+        print(f"{probe_id}: укажи, что владелец принял, в --note")
         return 2
     state.confirmed[probe_id] = {"at": today(), "note": note,
                                  "fingerprint": fingerprint(ctx, probe.watch)}
@@ -2468,6 +2545,70 @@ def cmd_trait(ctx: Ctx, state: State, expr: str) -> int:
     return 0
 
 
+def cmd_interview(ctx: Ctx, state: State, selection: str) -> int:
+    try:
+        topics = preset_topics()
+    except (OSError, StateError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    selected = {topic.strip() for topic in selection.split(",")} if selection else set()
+    unknown = selected - topics.keys()
+    if unknown:
+        print(f"неизвестные темы: {', '.join(sorted(unknown))}; выбери из {', '.join(topics)}",
+              file=sys.stderr)
+        return 2
+    consent = check_confirmation(BY_ID[PRESET_CONFIRMATION], ctx, state)
+    print(json.dumps({
+        "accepted": consent.verdict == OK,
+        "topics": topics,
+        "detail_questions": [qid for topic, ids in topics.items() if topic in selected for qid in ids],
+        "pending_details": list(state.pending_details.values()),
+    }, ensure_ascii=False))
+    return 0
+
+
+def cmd_detail_save(ctx: Ctx, state: State, raw: str) -> int:
+    try:
+        payload = json.loads(raw)
+        topics = preset_topics()
+        details = index_details(payload if isinstance(payload, list) else [payload])
+        if not details:
+            raise StateError("передай хотя бы одно решение детализации")
+    except (ValueError, OSError, StateError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    unknown = {qid for qid, _ in details} - {qid for ids in topics.values() for qid in ids}
+    if unknown:
+        print(f"неизвестные вопросы детализации: {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    if any(state.pending_details.get(key) != entry for key, entry in details.items()):
+        state.pending_details.update(details)
+        state.save(ctx)
+    targets = ", ".join(f"{qid} → {target}" for qid, target in details)
+    print(f"подтверждённые решения ожидают применения: {targets}")
+    return 0
+
+
+def cmd_detail_clear(ctx: Ctx, state: State, qid: str, target: str | None) -> int:
+    if not qid:
+        print("укажи ID вопроса детализации", file=sys.stderr)
+        return 2
+    if target is None:
+        # Старый вызов без цели однозначен, только пока у вопроса одна запись.
+        matches = [key for key in state.pending_details if key[0] == qid]
+        if not matches:
+            return 0
+        if len(matches) > 1:
+            print(f"у {qid} несколько решений; укажи точный --target", file=sys.stderr)
+            return 2
+        key = matches[0]
+    else:
+        key = (qid, target)
+    if state.pending_details.pop(key, None) is not None:
+        state.save(ctx)
+    return 0
+
+
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
@@ -2475,9 +2616,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Где остановилась настройка проекта.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", nargs="?", choices=["confirm", "unconfirm", "trait"])
+    ap.add_argument("command", nargs="?", choices=[
+        "confirm", "unconfirm", "trait", "interview", "detail-save", "detail-clear",
+    ])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--note", default="")
+    ap.add_argument("--target", help="точная цель записи для detail-clear")
     ap.add_argument("--json", action="store_true", dest="as_json")
     ap.add_argument("--stage", help="только один этап, дорогие пробы включены")
     ap.add_argument("--full", action="store_true", help="прогнать всё, включая дорогое")
@@ -2526,6 +2670,12 @@ def main(argv=None) -> int:
         return cmd_unconfirm(ctx, state, a.arg or "")
     if a.command == "trait":
         return cmd_trait(ctx, state, a.arg or "")
+    if a.command == "interview":
+        return cmd_interview(ctx, state, a.arg or "")
+    if a.command == "detail-save":
+        return cmd_detail_save(ctx, state, a.arg or "")
+    if a.command == "detail-clear":
+        return cmd_detail_clear(ctx, state, a.arg or "", a.target)
 
     if a.stage and a.stage not in STAGE_TITLE:
         print(f"нет такого этапа: {a.stage}. Известны: " + ", ".join(STAGE_ORDER))
