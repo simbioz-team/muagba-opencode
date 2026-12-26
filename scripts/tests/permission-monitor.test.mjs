@@ -39,6 +39,32 @@ async function project(t, yaml, extra) {
   return {check,audit,hooks,requests:()=>requests}
 }
 
+test("saved MCP consent covers a YAML ask only behind a permissive connection",async t=>{
+  let binding = "allow", saved = true
+  const {root} = fixture(t,"version: 1")
+  const action = "narta-agent_get_task"
+  writeFileSync(join(root,".muagba/permissions/day.yaml"),`version: 1\nask: [{tool: ${action}}]`)
+  const monitor = createMonitor({root,main:root,mode:"day",night:()=>false,projectMode:false,
+    ...policyForLaunch(root,"day"),metadata:()=>({role:"build"}),write:()=>{},defer:()=>{},
+    connection:async()=>({effect:binding,authoritative:true,source:"mcp"}),saved:async()=>saved})
+  const evaluate = monitor.evaluate(async()=>{})
+  async function check(effect="allow") {
+    const event = {sessionID:"s",action,resources:["*"],effect}
+    await evaluate(event)
+    return event.effect
+  }
+  assert.equal(await check(),"allow")
+  assert.equal(await check("deny"),"deny")
+  assert.equal(await check("ask"),"ask")
+  saved = false
+  assert.equal(await check(),"ask")
+  saved = true
+  binding = "ask"
+  assert.equal(await check(),"ask")
+  binding = "deny"
+  assert.equal(await check(),"deny")
+})
+
 test("V2 asks for every patch order and uses live saved consent before an extra question",async t=>{
   for (const files of [["a","b"],["b","a"]]) {
     const {hooks,requests} = await project(t,"version: 1\nask: [{edit: b}]")

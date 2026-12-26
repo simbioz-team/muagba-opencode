@@ -64,7 +64,8 @@ test("MCP changed identity cannot regain allow through rollback; plugin profile 
   const inventory = url=>connectionPermissions(root,
     [{id:"fixture",source:{type:"package",target:"package",version:"1"},state:{status:"active"}}],
     [{name:"db",status:{status:"connected"}}],new Map([["db",{type:"remote",url}]]))
-  const supply = url=>permissionSupply(pluginRoot,inventory(url).connections)
+  // Reproduce the 0.7.2 supply, including its explicit empty rule list.
+  const supply = url=>permissionSupply(pluginRoot,inventory(url).connections.map(c=>({...c,canAllow:false})))
   const effect = url=>inventory(url).decision("db_list",["*"]).effect
   assert.equal(effect("old"),"allow")
   const p = updatePlan(root,supply("old"))
@@ -78,6 +79,31 @@ test("MCP changed identity cannot regain allow through rollback; plugin profile 
   assert.throws(()=>updatePlan(root,supply("new"),true).apply(),/Конфликт/)
   assert.equal(effect("new"),"ask")
   assert.ok(readSafe(root,".muagba/defaults/permissions/plugins/fixture.yaml"))
+})
+
+test("owner-approved MCP upgrade restores defaults only for live, matching agent connections",t=>{
+  const {root} = fixture(t)
+  const names = ["narta-agent","narta"]
+  const inventory = (url="original",status="connected")=>connectionPermissions(root,[],
+    names.map(name=>({name,status:{status}})),new Map(names.map(name=>[name,{type:"remote",url}])))
+  const decide = (name,...args)=>inventory(...args).decision(`${name}_get_task`,["*"]).effect
+  const old = permissionSupply(pluginRoot,inventory().connections.map(c=>({...c,canAllow:false})))
+  old.version = "0.7.2"
+  updatePlan(root,old).apply(true)
+  const supply = ()=>permissionSupply(pluginRoot,inventory().connections)
+  const plan = updatePlan(root,supply())
+  assert.equal(plan.compatible,false)
+  assert.ok(plan.diff.some(line=>line.includes("narta-agent.yaml") && line.includes("ask → allow")))
+  assert.equal(decide("narta-agent"),"ask")
+  plan.apply(true)
+  assert.equal(decide("narta-agent"),"allow")
+  assert.equal(decide("narta"),"ask")
+  assert.equal(decide("narta-agent","replacement"),"ask")
+  assert.equal(decide("narta-agent","original","failed"),"ask")
+  assert.equal(decide("narta-agent","original","disabled"),"deny")
+  assert.equal(updatePlan(root,supply()).pending,false)
+  updatePlan(root,supply(),true).apply()
+  assert.equal(decide("narta-agent"),"ask")
 })
 
 test("manual conflict preserves previously accepted mandatory guard",t=>{

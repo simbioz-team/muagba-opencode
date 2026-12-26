@@ -129,6 +129,13 @@ def check_permissions(project, request, policy_version):
                 ])
                 raise
     call(a, "narta-agent_read", "agent default")
+    installed = project / ".muagba/defaults/permissions/mcp"
+    installed.mkdir(parents=True, exist_ok=True)
+    canonical = ["mcp", "local", "./", ["python3", "./mcp-fixture.py", "narta-agent"], None, None]
+    identity = hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
+    (installed / "narta-agent.yaml").write_text(f"version: 1\nidentity: sha256:{identity}\n")
+    call(a, "narta-agent_read", "agent after update")
+    call(a, "narta-agent_read", "agent repeated")
     call(a, "shell", "mandatory deny", "git tag probe")
     call(a, "shell", "branch checker veto", "git push origin HEAD:stable", admission=policy_version == 2)
     call(a, "fixture_day_blocked", "day profile deny")
@@ -167,6 +174,7 @@ def check_permissions(project, request, policy_version):
     if policy_version == 2:
         expected.update({"project denies without source": "deny", "all shell stages allowed": "allow",
                          "deny wins over ask": "deny"})
+    expected.update({"agent after update": "allow", "agent repeated": "allow"})
     assert_results(project, expected)
     records = map(json.loads, (project / "probe.log").read_text().splitlines())
     veto = next(record for record in records if record["label"] == "branch checker veto")
