@@ -5,7 +5,7 @@ import { randomInt } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { planDispatch } from "./branches.ts"
 import { preflightLocation, prepareLocation } from "./location-policy.ts"
-import { orchestration } from "./orchestration.ts"
+import { orchestration, type GateOutcome } from "./orchestration.ts"
 import {
   defaultReporting, effectiveRouting, hasOrchestrationOverrides, legacyRoutingFile, readOrchestrationSettings,
   type RoutingSelection, type Settings,
@@ -188,6 +188,10 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     }
     const claim = await gateTransaction(() => engine.reserveGate(sessionID))
     if (!claim) return true
+    const publish = async (outcome: GateOutcome) => {
+      if (engine.rememberGateResult(sessionID, claim.id, outcome))
+        await gateTransaction(() => engine.publishGateResult(sessionID, claim.id))
+    }
     let result: Awaited<ReturnType<typeof runGate>>
     let before: ReturnType<typeof treeState>
     let after: ReturnType<typeof treeState>
@@ -200,7 +204,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       after = treeState(location)
       branch = git(location, "branch", "--show-current")
     } catch (error) {
-      await gateTransaction(() => engine.finishGate(sessionID, claim.id, "failed", "interrupted"))
+      await publish({status: "failed", gate: "interrupted"})
       throw error
     }
     const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
@@ -208,8 +212,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       branch === claim.attempt.branch && after.head !== claim.attempt.base
     const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
       existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
-    await gateTransaction(() => engine.finishGate(sessionID, claim.id,
-      passed ? "checking" : "blocked", gate, after.head, failure))
+    await publish({status: passed ? "checking" : "blocked", gate, head: after.head, gateFailure: failure})
     return true
   }
   return {

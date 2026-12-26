@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto"
 import {
-  lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync,
+  linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync,
   writeFileSync, appendFileSync,
 } from "node:fs"
 import { dirname, join, resolve as absolute } from "node:path"
 import type { ExecutionPaths, RuntimePaths } from "./runtime-paths.ts"
+import { reapOrchestrationLock, withOrchestrationLock } from "./runtime-lock.ts"
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT"
 
@@ -35,11 +36,6 @@ function writable(path: string) {
     throw new Error(`Symlink in runtime storage: ${path}`)
 }
 
-function withLock<T>(path: string, fn: () => T): T {
-  writeFileSync(path, String(process.pid), {flag: "wx", mode: 0o600})
-  try { return fn() } finally { unlinkSync(path) }
-}
-
 export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePaths | undefined,
   validRun: (row: unknown) => row is Run) {
   const logs = absolute(dir, "logs")
@@ -50,6 +46,11 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
     usageHistory: [join(logs, "usage.jsonl")],
   }))
   const warned = new Set<string>()
+  const gateResults = runtime?.commonLock ? join(dirname(runtime.commonLock), "muagba-gate-results") : join(logs, "gate-results")
+  function receiptPath(id: string) {
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)) throw new Error("Invalid gate receipt ID")
+    return join(gateResults, `${id}.json`)
+  }
   function warn(path: string) {
     if (warned.has(path)) return
     warned.add(path)
@@ -92,12 +93,26 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
     const transaction = () => {
       // Resolve while holding the repository lock: a worktree or an old
       // store may have appeared since this process started.
-      const {execution, otherExecutions} = resolve()
+      let paths = resolve()
+      // A stale primary legacy marker must not hide a different, real state file.
+      if (!present(paths.execution) && present(paths.execution + ".lock") &&
+          paths.otherExecutions.some(present)) {
+        reapOrchestrationLock(paths.execution + ".lock")
+        paths = resolve()
+      }
+      const {execution, otherExecutions} = paths
+      for (const other of otherExecutions) {
+        if (!present(other) && present(other + ".lock")) {
+          try { reapOrchestrationLock(other + ".lock") } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+          }
+        }
+      }
       const divergent = otherExecutions.find(path => present(path) || present(path + ".lock"))
       if (divergent)
         throw new Error(`Multiple orchestration stores: ${divergent}. Preserve and reconcile legacy state before updating.`)
       writable(execution)
-      return withLock(execution + ".lock", () => {
+      return withOrchestrationLock(execution + ".lock", () => {
         const value = state(execution)
         const result = fn(value)
         const tmp = `${execution}.${randomUUID()}`
@@ -106,7 +121,7 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
         return result
       })
     }
-    return runtime?.commonLock ? withLock(runtime.commonLock, transaction) : transaction()
+    return runtime?.commonLock ? withOrchestrationLock(runtime.commonLock, transaction) : transaction()
   }
   return {
     hasState() {
@@ -119,6 +134,25 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
       return {...readRuns(paths), usage: usage(paths)}
     },
     update,
+    saveGateReceipt(id: string, receipt: object) {
+      const path = receiptPath(id)
+      writable(path)
+      const tmp = `${path}.${randomUUID()}.tmp`
+      const text = JSON.stringify(receipt)
+      writeFileSync(tmp, text, {flag: "wx", mode: 0o600})
+      try { linkSync(tmp, path) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST" || read(path) !== text) throw error
+      } finally { unlinkSync(tmp) }
+    },
+    readGateReceipt(id: string): unknown {
+      const text = read(receiptPath(id))
+      return text === undefined ? undefined : JSON.parse(text)
+    },
+    removeGateReceipt(id: string) {
+      try { unlinkSync(receiptPath(id)) } catch (error) {
+        if (!missing(error)) warn(receiptPath(id))
+      }
+    },
     appendUsage(row: Usage) {
       const {usage} = resolve()
       writable(usage)

@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto"
-import { hostname } from "node:os"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
 import type { RuntimePaths } from "./shared/runtime-paths.ts"
 import { orchestrationStore } from "./shared/orchestration-store.ts"
+import { ownerExited, processOwner, type ProcessOwner } from "./shared/runtime-lock.ts"
 import { maxPlanSteps, type Settings } from "./orchestration/configuration.ts"
 
 export type Step = Work & {
@@ -16,7 +16,7 @@ type Attempt = {
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
-  gateClaim?: {id: string; host: string; pid: number}
+  gateClaim?: {id: string; owner?: ProcessOwner}
 }
 export type Run = Scope & {
   coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean
@@ -24,6 +24,16 @@ export type Run = Scope & {
   coordinatorTransfers?: { from: string; to: string; at: number }[]
 }
 type State = { runs: Run[] }
+export type GateOutcome = {
+  status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure
+}
+type GateReceipt = Scope & GateOutcome & {
+  id: string; owner: ProcessOwner; sessionID: string; step: string; attempt: number
+  ended: number
+}
+// A transient filesystem error creating the receipt need not discard the
+// measured result. A different process only ever trusts a durable receipt.
+const unsavedGateReceipts = new Map<string, GateReceipt>()
 const scopeKeys = ["task", "assignment", "run"] as const
 const same = (a: Scope, b: Scope) => scopeKeys.every(k => a[k] === b[k])
 const scopeOf = ({task, assignment, run}: Scope) => ({task, assignment, run})
@@ -61,12 +71,9 @@ function validateEdges(ids: Map<string, Step>, edges: (step: Step) => string[]) 
   for (const id of ids.keys()) visit(id)
 }
 
-function ownerExited({host, pid}: NonNullable<Attempt["gateClaim"]>) {
-  if (host !== hostname() || !Number.isSafeInteger(pid) || pid <= 0) return false
-  try { process.kill(pid, 0); return false } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH"
-  }
-}
+const sameOwner = (a: ProcessOwner | undefined, b: ProcessOwner | undefined) =>
+  !!a && !!b && a.pid === b.pid && a.uid === b.uid && a.boot === b.boot &&
+  a.namespace === b.namespace && a.start === b.start
 
 export function orchestration(dir: string, paths?: RuntimePaths) {
   const store = orchestrationStore<Run, Usage>(dir, paths, (row): row is Run => {
@@ -94,6 +101,32 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
       const attempt = step.attempts.find(a => a.sessionID === sessionID)
       if (attempt) return { run, step, attempt }
     }
+  }
+  function applyReceipt(w: NonNullable<ReturnType<typeof worker>>): boolean {
+    const claim = w.attempt.gateClaim
+    if (!claim || w.attempt !== current(w.step) || w.attempt.status !== "running") return false
+    let receipt: GateReceipt | null | undefined
+    try {
+      receipt = (store.readGateReceipt(claim.id) ?? unsavedGateReceipts.get(claim.id)) as typeof receipt
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
+      return false // Never treat a damaged receipt as successful evidence.
+    }
+    if (!receipt || receipt.id !== claim.id || !sameOwner(receipt.owner, claim.owner) ||
+        receipt.sessionID !== w.attempt.sessionID || receipt.step !== w.step.id ||
+        receipt.attempt !== w.attempt.number || !same(receipt, w.run) ||
+        !["checking", "blocked", "failed"].includes(receipt.status) || typeof receipt.gate !== "string" ||
+        typeof receipt.ended !== "number" || !Number.isSafeInteger(receipt.ended) ||
+        (receipt.status === "checking" && (!receipt.head || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(receipt.head) ||
+          !["pass", "no-check"].includes(receipt.gate)))) return false
+    delete w.attempt.gateClaim
+    const {status, gate, head, gateFailure, ended} = receipt
+    Object.assign(w.attempt, {status, gate, head, gateFailure, ended})
+    return true
+  }
+  function clearReceipt(id: string) {
+    unsavedGateReceipts.delete(id)
+    store.removeGateReceipt(id)
   }
   function binding(sessionID: string): Binding | undefined {
     const state = loadHistory()
@@ -222,31 +255,58 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
             !w.attempt.route.writer || w.attempt.gateClaim) return undefined
         const id = randomUUID()
-        w.attempt.gateClaim = {id, host: hostname(), pid: process.pid}
+        w.attempt.gateClaim = {id, owner: processOwner()}
         return {id, attempt: w.attempt}
       })
     },
-    finishGate(sessionID: string, claim: string, status: "checking" | "blocked" | "failed",
-      gate: string, head?: string, gateFailure?: GateFailure) {
-      return update(state => {
+    rememberGateResult(sessionID: string, claim: string, outcome: GateOutcome) {
+      const active = worker(loadHistory(), sessionID)
+      const owner = processOwner()
+      if (!active || active.attempt !== current(active.step) || active.attempt.status !== "running" ||
+          active.attempt.gateClaim?.id !== claim || !sameOwner(active.attempt.gateClaim.owner, owner)) return false
+      const receipt: GateReceipt = {
+        ...outcome,
+        ...scopeOf(active.run), id: claim, owner, sessionID, step: active.step.id, attempt: active.attempt.number,
+        ended: Date.now(),
+      }
+      // Persist before trying the common lock. A later resume can publish
+      // these exact facts even if the completing instance is still alive.
+      try { store.saveGateReceipt(claim, receipt) } catch (error) {
+        unsavedGateReceipts.set(claim, receipt)
+        process.emitWarning(`Could not stage gate receipt ${claim}; keeping the owner's result in memory: ${(error as NodeJS.ErrnoException).code ?? "write error"}`)
+      }
+      return true
+    },
+    publishGateResult(sessionID: string, claim: string) {
+      const pending = unsavedGateReceipts.get(claim)
+      if (pending) {
+        try {
+          store.saveGateReceipt(claim, pending)
+          unsavedGateReceipts.delete(claim)
+        } catch { /* Still keep the owner's facts until the state commit succeeds. */ }
+      }
+      const published = update(state => {
         const w = worker(state, sessionID)
-        if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
-            w.attempt.gateClaim?.id !== claim) return false
-        delete w.attempt.gateClaim
-        Object.assign(w.attempt, {status, gate, head, gateFailure, ended: Date.now()})
-        return true
+        return !!w && w.attempt.gateClaim?.id === claim && applyReceipt(w)
       })
+      if (published) clearReceipt(claim)
+      return published
     },
     recoverGate(scope: Scope, coordinator: string, sessionID: string) {
-      return update(state => {
+      const recovered = update(state => {
         const run = find(state, scope, coordinator)
         const w = worker(state, sessionID)
         if (!w || w.run !== run || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
-            !w.attempt.gateClaim || !ownerExited(w.attempt.gateClaim)) return false
+            !w.attempt.gateClaim) return undefined
+        const {id, owner} = w.attempt.gateClaim
+        if (applyReceipt(w)) return {id, applied: true}
+        if (!ownerExited(owner)) return undefined
         delete w.attempt.gateClaim
         Object.assign(w.attempt, {status: "failed", gate: "interrupted", reason: "gate-interrupted", ended: Date.now()})
-        return true
+        return {id, applied: false}
       })
+      if (recovered?.applied) clearReceipt(recovered.id)
+      return recovered !== undefined
     },
     finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string, gateFailure?: GateFailure) {
       if (!active(worker(loadHistory(), sessionID)?.attempt)) return

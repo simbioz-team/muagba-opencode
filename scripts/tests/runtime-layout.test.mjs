@@ -357,7 +357,7 @@ test("two plugin instances reserve one actual gate for the same finished writer"
     // No tool body is involved: both instances receive the same successful-session event.
     await Promise.race([started, first.then(() => assert.fail("verification never started"))])
     assert.equal(engine.control(scope, "coordinator", "pause", {}).paused, true, "gate does not hold the state lock")
-    assert.equal(engine.finishGate(sessionID, "not-the-owner", "blocked", "unexpected"), false)
+    assert.equal(engine.rememberGateResult(sessionID, "not-the-owner", {status: "blocked", gate: "unexpected"}), false)
     assert.equal(engine.recoverGate(scope, "coordinator", sessionID), false, "live reservation is not stolen")
     engine.finish(sessionID, "failed", "late event")
     assert.equal(engine.worker(sessionID).attempt.status, "running")
