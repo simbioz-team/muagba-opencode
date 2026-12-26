@@ -58,7 +58,12 @@ type Engine = ReturnType<typeof orchestration>
 // follow a successful enqueue, even if the session is not busy yet.
 function rejectedPrompt(error: unknown) {
   const e = error as {_tag?: string; status?: number}
-  return e?._tag === "NotFoundError" || [400,403,404,422].includes(e?.status ?? 0)
+  // session.prompt protocol errors may carry only a tag, not an HTTP
+  // status. Client/transport and response decoding errors stay uncertain.
+  return [400,401,403,404,409,422].includes(e?.status ?? 0) || [
+    "InvalidRequestError", "UnauthorizedError", "ForbiddenError", "NotFoundError",
+    "LocationNotFoundError", "SessionNotFoundError", "SkillLoadError", "ConflictError",
+  ].includes(e?._tag ?? "")
 }
 
 // A terminal event may have been missed while the plugin was offline.

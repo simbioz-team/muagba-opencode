@@ -174,7 +174,7 @@ try {
       prompt:async({text})=>{
         lastPrompt = text
         prompts++
-        if (loseAcknowledgement) throw new Error("Transport closed")
+        if (loseAcknowledgement) throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})
       },
     },
   }
@@ -349,14 +349,19 @@ try {
   assert.equal((await uncertain("resume")).steps[0].attempts[0].status,"failed")
   await uncertain("close",{evidence:"Worker subsequently stopped"})
 
-  const denied = (action,body={}) => run(action,{...scope,run:"denied",...body})
-  await denied("plan",{steps:[steps[0]]})
-  const savedPrompt = ctx.session.prompt
-  ctx.session.prompt = async () => { throw Object.assign(Error("Forbidden"),{status:403}) }
-  await assert.rejects(denied("dispatch",{...job,branch:"fix/denied"}),/Forbidden/)
-  ctx.session.prompt = savedPrompt
-  assert.equal((await denied("status")).steps[0].attempts[0].status,"failed")
-  await denied("close",{evidence:"Delivery explicitly rejected"})
+  const rejections = [{status:401},{_tag:"UnauthorizedError"},{status:403},{_tag:"ForbiddenError"},
+    {_tag:"InvalidRequestError"},{_tag:"LocationNotFoundError"},{_tag:"SessionNotFoundError"},
+    {_tag:"SkillLoadError"},{_tag:"ConflictError"}]
+  for (const [index, rejection] of rejections.entries()) {
+    const denied = (action,body={}) => run(action,{...scope,run:`denied-${index}`,...body})
+    await denied("plan",{steps:[steps[0]]})
+    const savedPrompt = ctx.session.prompt
+    ctx.session.prompt = async () => { throw Object.assign(Error("Rejected"),rejection) }
+    await assert.rejects(denied("dispatch",{...job,branch:`fix/denied-${index}`}),/Rejected/)
+    ctx.session.prompt = savedPrompt
+    assert.equal((await denied("status")).steps[0].attempts[0].status,"failed",JSON.stringify(rejection))
+    await denied("close",{evidence:"Delivery explicitly rejected"})
+  }
 
   // The actual managed tools read project YAML on an isolated Git project.
   const yamlRoot = join(root,".muagba/orchestration")
@@ -416,9 +421,10 @@ presets:
   const directCtx = {...ctx, session:{
     get:async ({sessionID}) => directSessions.get(sessionID),
     prompt:async ({sessionID}) => {
-      if (sessionID === "rejected") throw Object.assign(Error("Forbidden"),{status:403})
+      if (sessionID.startsWith("rejected-"))
+        throw Object.assign(Error("Rejected"),rejections[Number(sessionID.slice("rejected-".length))])
       directSessions.set(sessionID,{id:sessionID,projectID:"project",time:{busy:1}})
-      if (sessionID === "lost") throw Error("Transport closed")
+      if (sessionID === "lost") throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})
     },
   }}
   const direct = directDispatch(directCtx,root,plugin.engine)
@@ -445,7 +451,10 @@ presets:
   await assert.rejects(launch("extra"),/limit/)
   Object.assign(directSessions.get("background"),{outcome:"succeeded",time:{busy:1,idle:2}})
   await assert.rejects(direct.run(async () => { throw Error("setup failed") }),/setup failed/)
-  await assert.rejects(launch("rejected"),/Forbidden/)
+  for (const [index, rejection] of rejections.entries()) {
+    await assert.rejects(launch(`rejected-${index}`),/Rejected/)
+    assert.deepEqual(plugin.engine.directWorkers(),[],JSON.stringify(rejection))
+  }
   await launch("done")
   Object.assign(directSessions.get("done"),{outcome:"interrupted",time:{busy:1,idle:2}})
   const yamlWrite = await yamlRun("dispatch",{...job,branch:"fix/yaml-writer"})
