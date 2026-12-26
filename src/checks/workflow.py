@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
+import stat
 import subprocess
 import sys
-from tempfile import TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 import time
 
 from src.configuration.manifest import read_project_configuration, read_project_manifest
@@ -22,6 +24,12 @@ ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = Path(__file__).with_name("schema.json")
 FILES = ("config", "checks", "groups", "workflow", "readiness")
 DEPENDENCY_PATHS = {"node": "node_modules", "python": ".venv"}
+ENVIRONMENT_NAMES = {
+    "BASH_ENV", "CI", "ENV", "HOME", "LANG", "LANGUAGE", "PATH", "SHELL", "TZ", "VIRTUAL_ENV",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+}
+ENVIRONMENT_PREFIXES = ("GIT_", "LC_", "NODE_", "NPM_", "PIP_", "PYTEST_", "PYTHON", "UV_", "XDG_")
+NON_UTF8 = re.compile(r"[\udc80-\udcff]")
 
 
 def load_configuration(root):
@@ -49,7 +57,7 @@ def load_configuration(root):
     return result
 
 
-def changed_files(root, base):
+def changed_files(root, base, artifacts=()):
     if not base:
         return None
     result = subprocess.run(
@@ -58,13 +66,16 @@ def changed_files(root, base):
         check=True,
         stdout=subprocess.PIPE,
     )
-    return sorted(set(filter(None, (result.stdout + untracked_paths(root)).decode().split("\0"))))
+    paths = set(filter(None, result.stdout.split(b"\0"))) | set(untracked_paths(root, artifacts))
+    return sorted(name.decode("utf-8", errors="surrogateescape") for name in paths)
 
 
-def untracked_paths(root):
-    return subprocess.check_output(
+def untracked_paths(root, artifacts=()):
+    paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=root,
     )
+    excluded = {path.parent.resolve() / path.name for path in artifacts if path is not None}
+    return [name for name in filter(None, paths.split(b"\0")) if root / os.fsdecode(name) not in excluded]
 
 
 def select_checks(configuration, event, changed=None):
@@ -77,21 +88,25 @@ def select_checks(configuration, event, changed=None):
     def covers(check, path):
         return any(fnmatchcase(path, pattern) for pattern in checks[check].get("paths", []))
 
-    if any(not any(covers(check, path) for check in group) for path in changed):
+    if any(NON_UTF8.search(path) or not any(covers(check, path) for check in group) for path in changed):
         # Новый или неизвестный путь не даёт оснований пропустить проверку.
         return group
     return [check for check in group if not checks[check].get("paths") or any(covers(check, path) for path in changed)]
 
 
-def run_checks(root, configuration, selected, reused=None, dependency_keys=None):
+def run_checks(root, configuration, selected, reused=None, dependency_keys=None, inputs=None, redact=str):
     reused = reused or {}
     dependency_keys = dependency_keys or {}
+    inputs = inputs or {}
     records = []
     for name in selected:
         check = configuration["checks"][name]
         dependencies = {key: dependency_keys.get(key) for key in check.get("requires", [])}
+        input_key = inputs.get(name)
         if (name in reused and all(dependencies.values()) and reused[name]["dependencies"] == dependencies
+                and (name not in inputs or input_key is not None) and reused[name].get("inputs_key") == input_key
                 and reused[name]["blocking"] == (check["severity"] == "blocking")):
+            print(f"==> {name} (из предыдущего отчёта)", flush=True)
             records.append({**reused[name], "reused": True})
             continue
         started_at = datetime.now(timezone.utc).isoformat()
@@ -128,8 +143,9 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None)
             "severity": check["severity"],
             "dependencies": dependencies,
             "started_at": started_at,
-            "reason": reason,
+            "reason": redact(reason) if reason else None,
             "duration_ms": round((time.monotonic() - start) * 1000),
+            **({"inputs_key": input_key} if name in inputs else {}),
         })
     return records
 
@@ -167,25 +183,60 @@ def dependency_key(directory):
     return digest.hexdigest()
 
 
-def evidence_key(root, configuration, args, changed):
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
+def shared_environment():
+    return {
+        name: value for name, value in os.environ.items()
+        if name.upper() in ENVIRONMENT_NAMES or name.upper().startswith(ENVIRONMENT_PREFIXES)
+    }
+
+
+def redact_environment(text, values):
+    # Не записываем в артефакт даже те значения, которые напечатала сама команда.
+    literals = sorted(set(filter(None, values)), key=len, reverse=True)
+    if not literals:
+        return text
+    pattern = "|".join(re.escape(value) for value in literals)
+    return re.sub(pattern, "[redacted]", text)
+
+
+def check_inputs_key(root, inputs):
+    files = {}
+    for name in inputs.get("files", []):
+        path = root / name
+        try:
+            mode = path.stat().st_mode
+            if not stat.S_ISREG(mode):
+                return None
+            target = str(path.resolve(strict=True))
+            with path.open("rb") as stream:
+                files[name] = [target, mode, file_digest(stream, "sha256").hexdigest()]
+        except FileNotFoundError:
+            files[name] = None
+        except (OSError, RuntimeError, ValueError):
+            return None
+    env = {name: os.environ.get(name) for name in inputs.get("env", [])}
+    return sha256(json.dumps({"env": env, "files": files}, sort_keys=True).encode()).hexdigest()
+
+
+def evidence_key(root, configuration, args, changed, *, head=None, artifacts=()):
+    if head is None:
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
     base = subprocess.check_output(["git", "rev-parse", args.base], cwd=root) if args.base else None
     diff = subprocess.check_output(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
-    untracked = untracked_paths(root)
     digest = sha256(head)
     if base:
         digest.update(base)
     digest.update(sha256(diff).digest())
-    for name in filter(None, untracked.decode().split("\0")):
-        file = root / name
-        content = os.readlink(file).encode() if file.is_symlink() else file.read_bytes()
-        digest.update(sha256(name.encode() + b"\0" + str(file.lstat().st_mode).encode() + b"\0" + content).digest())
+    for name in untracked_paths(root, artifacts):
+        file = root / os.fsdecode(name)
+        content = os.fsencode(file.readlink()) if file.is_symlink() else file.read_bytes()
+        digest.update(sha256(name + b"\0" + str(file.lstat().st_mode).encode() + b"\0" + content).digest())
     tools = {}
     for name in ("git", "bash", "node", "npm", "uv"):
         path = shutil.which(name)
         if path:
-            version = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5, check=False)
-            tools[name] = [path, version.stdout.splitlines()[:1], version.returncode]
+            version = subprocess.run([path, "--version"], capture_output=True, timeout=5, check=False)
+            tools[name] = [path, version.stdout.partition(b"\n")[0].hex(), version.returncode]
     digest.update(json.dumps({
         "configuration": configuration,
         "event": args.event,
@@ -195,7 +246,7 @@ def evidence_key(root, configuration, args, changed):
         "platform": platform.platform(),
         "python": sys.version,
         "root": str(root),
-        "environment": {name: os.environ.get(name) for name in ("PATH", "CI", "LANG", "LC_ALL", "NODE_ENV", "PYTHONPATH")},
+        "environment": shared_environment(),
         "tools": tools,
     }, sort_keys=True).encode())
     return digest.hexdigest()
@@ -217,14 +268,18 @@ def valid_success(item):
     )
 
 
-def load_previous(path, key):
+def load_previous(path):
     if not path or not path.is_file():
         return {}
     try:
-        report = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(report, dict) or report.get("key") != key or not isinstance(report.get("checks"), list):
+
+
+def matching_successes(report, key):
+    if (key is None or not isinstance(report, dict) or report.get("key") != key
+            or report.get("status") in ("error", "running") or not isinstance(report.get("checks"), list)):
         return {}
     records = {}
     seen = set()
@@ -238,6 +293,20 @@ def load_previous(path, key):
         if valid_success(item):
             records[name] = item
     return records
+
+
+def write_report(path, report):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Один том и rename: читатель видит целый старый или целый новый отчёт.
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(report, stream, indent=2)
+            stream.write("\n")
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -254,10 +323,31 @@ def main(argv=None):
     parser.add_argument("--report", type=Path)
     parser.add_argument("--reuse", type=Path, help="Переиспользовать успешные результаты подходящего отчёта")
     args = parser.parse_args(argv)
+    plan_only = args.list or args.plan_json
+    report_path = None if plan_only else args.report
+    reuse_path = None if plan_only else args.reuse
+    report = {
+        "event": args.event, "level": args.level, "base": args.base, "head": None, "changed": None,
+        "key": None, "checks": [], "status": "running", "reason": None,
+    }
+    protected_values = set(shared_environment().values()) if report_path else set()
+
+    def redact(text):
+        return redact_environment(text, protected_values)
+
     try:
+        # Если источник и назначение совпадают, сначала сохраняем предыдущий снимок в памяти.
+        previous = load_previous(reuse_path)
+        if report_path:
+            write_report(report_path, report)
+        artifacts = (report_path, reuse_path)
         root = args.project.resolve()
         configuration = load_configuration(root)
-        changed = args.changed.read_text().splitlines() if args.changed else changed_files(root, args.base)
+        changed = (
+            args.changed.read_bytes().decode("utf-8", errors="surrogateescape").splitlines()
+            if args.changed else changed_files(root, args.base, artifacts)
+        )
+        report["changed"] = changed
         selected = (
             configuration["groups"][configuration["readiness"][args.level]["group"]]
             if args.level
@@ -272,22 +362,41 @@ def main(argv=None):
                 for name in selected
             ], indent=2))
             return 0
-        key = evidence_key(root, configuration, args, changed) if args.report or args.reuse else None
+        if changed and any(NON_UTF8.search(path) for path in changed):
+            print("В списке есть путь не в UTF-8; используется вся группа проверок.", flush=True)
+        key = None
+        if report_path or reuse_path:
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
+            report["head"] = head.decode("ascii").strip()
+            key = evidence_key(root, configuration, args, changed, head=head, artifacts=artifacts)
         required = {item for name in selected for item in configuration["checks"][name].get("requires", [])}
         dependencies = {item: dependency_key(root / DEPENDENCY_PATHS[item]) for item in required} if key else {}
-        records = run_checks(root, configuration, selected, load_previous(args.reuse, key), dependencies)
-        if args.report:
-            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text(json.dumps({
-                "event": args.event, "level": args.level, "head": head, "base": args.base,
-                "changed": changed, "key": key, "checks": records,
-            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return int(any(record["blocking"] and record["outcome"] != "passed" for record in records))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        declarations = {
+            name: configuration["checks"][name]["inputs"] for name in selected
+            if configuration["checks"][name].get("inputs")
+        }
+        inputs = {name: check_inputs_key(root, declaration) for name, declaration in declarations.items()} if key else {}
+        protected_values.update(
+            os.environ.get(variable) for declaration in declarations.values() for variable in declaration.get("env", [])
+        )
+        records = run_checks(root, configuration, selected, matching_successes(previous, key), dependencies, inputs, redact)
+        blocking = {record["outcome"] for record in records if record["blocking"]}
+        status = "failed" if "failed" in blocking else "unavailable" if "unavailable" in blocking else "passed"
+        if report_path:
+            write_report(report_path, {**report, "status": status, "key": key, "checks": records})
+        return int(status != "passed")
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        if report_path:
+            try:
+                write_report(report_path, {**report, "status": "error", "reason": redact(str(exc))})
+            except OSError as report_error:
+                print(f"Не удалось сохранить отчёт {report_path}: {report_error}", file=sys.stderr)
         print(f"Проверки MUAGBA: {exc}", file=sys.stderr)
         return 2
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

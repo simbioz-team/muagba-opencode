@@ -23,6 +23,22 @@
             "type": "array",
             "uniqueItems": true,
             "items": { "enum": ["node", "python"] }
+          },
+          "inputs": {
+            "type": "object",
+            "properties": {
+              "env": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+              },
+              "files": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false

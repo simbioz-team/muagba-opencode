@@ -26,9 +26,10 @@ FAILED=0
 SANDBOX=$(mktemp -d)
 export CLAUDE_PROJECT_DIR="$SANDBOX"
 
-bash "$HERE/paths.sh" || FAILED=1
 cmp "$SCRIPTS/../.opencode/doc-config.json" "$SCRIPTS/../.claude/doc-config.json" || FAILED=1
 if [ "${1:-}" != --hooks-only ]; then
+  # В адресных группах этот сторож уже выполняет проверка repository.
+  bash "$HERE/paths.sh" || FAILED=1
   python3 "$HERE/test_delivery.py" || FAILED=1
 fi
 
