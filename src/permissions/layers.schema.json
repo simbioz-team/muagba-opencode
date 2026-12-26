@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Слой разрешений. Группы применяются в порядке allow, ask, deny независимо от порядка ключей.",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "allow": { "$ref": "#/$defs/group" },
+    "ask": { "$ref": "#/$defs/group" },
+    "deny": { "$ref": "#/$defs/group" }
+  },
+  "$defs": {
+    "group": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "description": "Один ключ действия и шаблон ресурса. Для tool шаблон относится к имени инструмента. Явный effect определяет группу.",
+        "type": "object",
+        "propertyNames": { "pattern": "^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*|\\*)$" },
+        "properties": { "effect": { "enum": ["allow", "ask", "deny"] } },
+        "additionalProperties": {
+          "type": "string",
+          "pattern": "^(?!.*[\\u0000-\\u001f\\u007f])\\S(?:.*\\S)?$"
+        },
+        "if": { "required": ["effect"] },
+        "then": { "minProperties": 2, "maxProperties": 2 },
+        "else": { "minProperties": 1, "maxProperties": 1 }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "common", "writes"],
+  "properties": {
+    "version": { "const": 1 },
+    "common": { "$ref": "#/$defs/commands", "description": "Общие команды V1/V2" },
+    "writes": { "$ref": "#/$defs/commands", "description": "Дополнительные команды при writable" }
+  },
+  "$defs": {
+    "commands": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[^\\r\\n\\u0000]+$" }
+    }
+  }
+}

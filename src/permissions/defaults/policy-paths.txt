@@ -1,0 +1,3 @@
+.muagba/permissions
+.muagba/defaults/permissions
+.muagba/local/permissions.yaml

@@ -8,7 +8,7 @@ import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
-  nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
+  legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
   verifyInvocation, type Policy, type Rule,
 } from "./permissions.ts"
 import {
@@ -20,10 +20,6 @@ import { isInside } from "./project-permissions.ts"
 import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
-
-const READ_ONLY_ROLES = new Set([
-  "architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance",
-])
 
 type Options = {
   root: string
@@ -426,13 +422,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
   const applyRole = (id: string, agent: { permissions?: Rule[] }) => {
     if (permissions) {
       agent.permissions = mergeRules(permissions,id,root,agent.permissions)
-    } else if (!projectMode && READ_ONLY_ROLES.has(id)) {
-      agent.permissions = [
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "glob", resource: "*", effect: "allow" },
-        { action: "grep", resource: "*", effect: "allow" },
-        { action: "edit", resource: "*", effect: "deny" },
-      ]
+    } else if (!projectMode && readers.has(id)) {
+      agent.permissions = legacyReadOnlyRules()
     }
   }
 

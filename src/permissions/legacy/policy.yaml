@@ -1,0 +1,135 @@
+version: 1
+readers: [architect, researcher, researcher-light, reviewer, reviewer-deep, acceptance]
+writers: [build, implementer, implementer-light, implementer-deep]
+owner: build
+reviewers: [reviewer, reviewer-deep]
+
+# Порядок выдачи прав важен для распознавания правил MUAGBA в OpenCode.
+fallback: { action: "*", resource: "*", effect: ask }
+baseShell: ["docker *", "ruff *", "python3 *", "uv *", "sed *", "head *", "tail *"]
+commonActions: [read, glob, grep]
+writerRules:
+  - { action: edit, resource: "*", effect: allow }
+ownerShell: ["git worktree add *", "git add *"]
+ownerActions:
+  - question
+  - subagent
+  - muagba_dispatch
+  - muagba_run
+  - muagba_cost
+  - muagba_route
+  - muagba_routing
+  - muagba_roles
+  - muagba_check_role
+  - muagba_models
+readerRules:
+  - { action: edit, resource: "*", effect: deny }
+
+# Допуски профилей V1.
+checks: [node --version, python3 --version, git --version, npm --version]
+dockerRead: [logs]
+dockerWrite: [exec]
+chmod: "chmod *"
+launcher: ./.opencode/check.sh
+dates: [date, date -Is, date +%F]
+pipefail: [set -o pipefail, setopt pipefail]
+
+inspection:
+  - date *
+  - timeout *
+  - git -c *
+  - git -C *
+  - git ls-remote *
+  - set -o pipefail
+  - setopt pipefail
+  - docker image inspect *
+  - uv *
+  - PYTHONDONTWRITEBYTECODE=1 uv run *
+  - printenv *
+  - gh run watch *
+  - free *
+  - vmstat *
+  - swapon --show
+  - zramctl
+  - ps -eo *
+  - pstree -p *
+  - systemd-cgtop -b *
+  - env PYTHONDONTWRITEBYTECODE=1 *
+  - env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 *
+  - git merge-tree --write-tree --name-only *
+  - git branch -a
+  - git branch -r
+  - git tag -l *
+  - uniq *
+  - set -o noclobber
+  - umask 077
+  - pwd
+  - id *
+  - whoami
+  - ls *
+  - stat *
+  - head *
+  - tail *
+  - wc *
+  - cat *
+  - nl *
+  - rg *
+  - grep *
+  - cut *
+  - sort *
+  - comm *
+  - diff *
+  - find *
+  - echo *
+  - sed -n *
+  - test -d *
+  - test -f *
+  - "[ -d * ]"
+  - "[ -f * ]"
+  - command -v *
+  - readlink *
+  - realpath *
+  - node --version
+  - npm --version
+  - python3 --version
+  - git --version
+  - opencode *
+  - which *
+  - git status *
+  - git diff *
+  - git show *
+  - git log *
+  - git rev-parse *
+  - git rev-list *
+  - git ls-files *
+  - git ls-tree *
+  - git grep *
+  - git merge-base *
+  - git cat-file -t *
+  - git blame *
+  - git worktree list *
+  - git branch --list *
+  - git branch --contains *
+  - git branch -a --contains *
+  - git tag --list *
+  - git branch --show-current
+  - gh release view *
+  - gh release list *
+  - gh run view *
+  - gh pr view *
+  - gh pr list *
+  - gh pr diff *
+  - gh pr checks *
+  - gh run list *
+  - docker ps *
+  - docker images *
+  - docker image ls *
+  - docker network ls *
+  - docker volume ls *
+  - docker version *
+  - docker compose images *
+  - docker compose ps *
+  - docker compose version *
+  - docker compose config --services
+  - docker compose config --images
+  - docker compose run --help

@@ -3,7 +3,7 @@
 > **Главный инструмент навигации.** Читайте этот файл первым перед любой
 > работой с документами.
 >
-> Порядок: `AGENTS.md` (всегда) → `INDEX.md` (по задаче) → конкретные файлы
+> Порядок: `AGENTS.md` в OpenCode или `CLAUDE.md` в Claude Code (всегда) → `INDEX.md` (по задаче) → конкретные файлы
 > (только нужные).
 >
 > Собирается скриптом `rebuild_registries.py`. Руками не править.
@@ -12,9 +12,9 @@
 
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
-| (корень) | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
+| (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
 | docs | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
-| **Итого** | **12** | **0** | **0** | **0** | **0** | **0** | **12** |
+| **Итого** | **13** | **0** | **0** | **0** | **0** | **0** | **13** |
 
 ## Документы
 
@@ -27,6 +27,7 @@
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
 | [Действующие технические ограничения MUAGBA](reference/current-implementation.md) | reference | foundation | active | Правила работы с текущими хуками, каркасом и выпуском. | #foundation #opencode |
 | [Переход с MUAGBA v0.6.1 на v0.7.0](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
+| [Разрешения и разбор отказов](reference/permission-audit.md) | reference | feature-derived | active | Правила YAML, журнал разрешений, отчёты, перенос настроек и откат. | #permissions #night #opencode |
 | [Размещение служебных данных MUAGBA](reference/runtime-layout.md) | reference | feature-derived | active | Области хранения, чтение исторических данных и границы перехода. | #runtime #worktree |
 | [Архитектура и структура MUAGBA](structure.md) | spec | foundation | active | Границы подсистем, конфигурация и размещение кода и данных. | #foundation #architecture |
 | [Технологический стек MUAGBA](tech-stack.md) | spec | foundation | active | Поддерживаемые технологии, версии и требования к зависимостям. | #foundation #tech-stack |
