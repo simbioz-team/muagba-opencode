@@ -21,6 +21,14 @@ const approval = "muagba_project_operation"
 const key = (session: string, call: { id?: string; messageID?: string }) =>
   JSON.stringify([session, call.messageID, call.id])
 
+function shellRequest(resources: string[]) {
+  const raw = [...new Set(resources.map(resource => resource.trim()))]
+  const parsed = raw.map(shellParts)
+  const stages = [...new Set(parsed.flatMap(parts => parts ?? []))]
+  return {subjects: [...new Set([...raw, ...stages])], stages,
+    complete: parsed.length > 0 && parsed.every(parts => parts !== null)}
+}
+
 export async function registerProjectPermissions(ctx: any, options: {
   root: string
   main: string
@@ -32,7 +40,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
-  const admitted = new Map<string, boolean>()
+  const admitted = new Map<string, true | ReadonlySet<string>>()
   const nativePrompts = new Map<string, number>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
@@ -45,23 +53,30 @@ export async function registerProjectPermissions(ctx: any, options: {
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
   const deny = (reason: string): never => { throw new Error(`MUAGBA: ${reason}`) }
   const nightFiles = nightPolicyFiles(pluginRoot, main, root)
-  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask",
-      isNight: boolean, command?: string) {
-    const subjects = tool === "shell" ? [...new Set([...(command === undefined ? [] : [command]), ...resources])]
-      .flatMap(value => [value, ...(shellParts(value) ?? [])]) : resources
-    if (isNight && nightDenied(subjects, tool, nightFiles)) return "deny"
+  async function resolveSubject(tool: string, resources: string[], explicit: ReturnType<typeof projectRuleEffect>) {
+    if (explicit === "deny") return "deny"
     const integration = await connection?.(tool, resources)
-    const explicit = [projectRuleEffect(policy, tool), ...(tool === "shell"
-      ? subjects.map(subject => projectRuleEffect(policy, tool, subject)) : [])]
-    if (explicit.includes("deny")) return "deny"
     const restricted = profile?.(tool, resources)?.effect
     if (restricted === "deny") return restricted
     if (integration?.effect === "deny") return "deny"
-    if (tool === "shell" && !subjects.some(subject => subject.trim() && subject.trim() !== "*")) return "ask"
-    if (explicit.includes("ask") || restricted === "ask" ||
+    if (explicit === "ask" || restricted === "ask" ||
         (integration?.effect === "ask" && integration.authoritative)) return "ask"
-    if (explicit.includes("allow")) return "allow"
-    return integration?.effect ?? fallback
+    return explicit ?? integration?.effect
+  }
+  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
+    const projectRule = projectRuleEffect(policy, tool)
+    if (tool !== "shell") return (await resolveSubject(tool, resources, projectRule)) ?? fallback
+
+    const {subjects, stages, complete} = shellRequest(resources)
+    if (projectRule === "deny" || (isNight && nightDenied(subjects, tool, nightFiles))) return "deny"
+    const decisions = await Promise.all((subjects.length ? subjects : ["*"]).map(async subject =>
+      [subject, await resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject))] as const))
+    if (decisions.some(([, effect]) => effect === "deny")) return "deny"
+    if (projectRule === "ask" || decisions.some(([, effect]) => effect === "ask")) return "ask"
+    // Rules for the unsplit command can restrict it, but only decisions for
+    // individual, reliably identified stages can authorize the entire call.
+    const bySubject = new Map(decisions)
+    return complete && stages.every(stage => (bySubject.get(stage) ?? fallback) === "allow") ? "allow" : "ask"
   }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
@@ -124,8 +139,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     const routine = command !== undefined && !isNight &&
       shellParts(command)?.length === 1 && isRoutineShell(command, true)
     const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
-    const resources = command === undefined ? [resource] : shellParts(command) ?? [resource]
-    const effect = await resolveEffect(tool, resources, fallback, isNight, command)
+    const effect = await resolveEffect(tool, [resource], fallback, isNight)
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     const prompt = nativeKey(sessionID, event, tool, input)
     const alreadyPrompted = nativePrompts.get(prompt) ?? 0
@@ -145,7 +159,11 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (instructions.get(sessionID) !== consumed) deny("указание пользователя уже использовано")
       instructions.delete(sessionID)
     }
-    if (event.id && event.messageID) admitted.set(toolKey(sessionID, event, tool), effect === "ask")
+    if (event.id && event.messageID) {
+      const call = toolKey(sessionID, event, tool)
+      if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
+      else admitted.delete(call)
+    }
   })
 
   await ctx.tool.hook("execute.after", (event: any) => { admitted.delete(toolKey(event.sessionID, event, event.tool)) })
@@ -158,7 +176,12 @@ export async function registerProjectPermissions(ctx: any, options: {
       return
     }
     const source = event.source?.id && event.source.messageID ? event.source : undefined
-    const approvedHere = (tool: string) => source && admitted.get(toolKey(event.sessionID, source, tool)) === true
+    const approvedHere = (tool: string) => {
+      const receipt = source && admitted.get(toolKey(event.sessionID, source, tool))
+      return tool === "shell"
+        ? receipt && receipt !== true && resources.length > 0 && resources.every(resource => receipt.has(resource.trim()))
+        : receipt === true
+    }
     const approved = approvedHere(event.action) || (event.action === "edit" && [...fileWrites].some(approvedHere))
     const routine = !isNight && event.action === "shell" && resources.length === 1 &&
       shellParts(resources[0])?.length === 1 && isRoutineShell(resources[0], true)

@@ -315,6 +315,72 @@ test("v2 evaluation preserves native decisions and checks project and night deni
   assert.deepEqual(deferred.map(([action]) => action), ["fixture_read"])
 })
 
+test("v2 shell requires a decision for every stage in day, night and child sessions", async t => {
+  const { root } = fixture(t)
+  const hooks = {}, deferred = [], prompts = []
+  const night = launch.createLaunchProfiles(root, "night", join(root, "closed"), async id =>
+    id === "night-child" ? {parentID:"night-root", metadata:{muagbaMode:"day"}} : {})
+  const policy = parseProjectPermissions({
+    version:2,
+    allow:["fixture alpha", "fixture beta", "fixture alpha && fixture unknown", "fixture $(ambiguous)"],
+    ask:["fixture confirm"],
+    deny:["fixture blocked", "fixture alpha || fixture beta"],
+  })
+  await registerProjectPermissions({
+    session:{hook:() => {}}, shell:{hook:() => {}},
+    tool:{hook:(name, fn) => {hooks[name] = fn}},
+    permission:{hook:(_name, fn) => {hooks.evaluate = fn}, assert:async event => prompts.push(event)},
+  }, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, policy,
+    night:id => id === "day-root" ? false : night.isNight(id),
+    defer:(action, resources, sessionID) => deferred.push({action, resources, sessionID}),
+  })
+  const source = {id:"call", messageID:"message"}
+  const evaluate = async (sessionID, resources, origin, effect = "allow") => {
+    const request = {sessionID, resources, action:"shell", effect, ...origin}
+    await hooks.evaluate(request)
+    return request.effect
+  }
+  const cases = [
+    {resources:["fixture unknown"], effect:"ask"},
+    {resources:["fixture alpha", "fixture unknown"], effect:"ask"},
+    {resources:["fixture alpha && fixture unknown"], effect:"ask"},
+    {resources:["fixture unknown | fixture alpha"], effect:"ask"},
+    {resources:["fixture alpha && fixture $(ambiguous)"], effect:"ask"},
+    {resources:["fixture alpha", "fixture confirm"], effect:"ask"},
+    {resources:["fixture alpha ; fixture blocked"], effect:"deny"},
+    {resources:["fixture blocked", "fixture confirm"], effect:"deny"},
+    {resources:["fixture alpha || fixture beta"], effect:"deny"},
+    {resources:["fixture alpha && fixture beta"], effect:"allow"},
+    {resources:["fixture alpha", "fixture beta"], effect:"allow"},
+    {resources:["fixture alpha", "fixture beta"], native:"ask", effect:"ask"},
+    {resources:["fixture alpha", "fixture beta"], native:"deny", effect:"deny"},
+  ]
+  for (const sessionID of ["day-root", "night-root", "night-child"]) {
+    for (const origin of [{}, {source,metadata:{input:{}}}]) {
+      for (const {resources, effect, native} of cases) {
+        const postpone = sessionID !== "day-root" && effect === "ask"
+        const count = deferred.length
+        assert.equal(await evaluate(sessionID, resources, origin, native), postpone ? "deny" : effect,
+          `${sessionID} ${origin.source ? "with source" : "without source"}: ${resources.join(" + ")}`)
+        assert.equal(deferred.length, count + Number(postpone))
+        if (postpone) assert.deepEqual(deferred.at(-1), {action:"shell", resources, sessionID})
+      }
+    }
+  }
+  const before = (sessionID, command) =>
+    hooks["execute.before"]({sessionID, tool:"shell", input:{command}, ...source})
+  await before("day-root", "fixture alpha && fixture beta")
+  assert.equal(prompts.length, 0)
+  await before("day-root", "fixture alpha && fixture unknown")
+  assert.deepEqual(prompts.map(event => event.resources), [["fixture alpha && fixture unknown"]])
+  assert.equal(await evaluate("day-root", ["fixture unknown"], {source}), "allow")
+  assert.equal(await evaluate("day-root", ["fixture other"], {source}), "ask")
+  await assert.rejects(before("night-child", "fixture alpha && fixture unknown"), /до утра/)
+  await assert.rejects(before("day-root", "fixture alpha && fixture blocked"), /запрещено/)
+  assert.equal(prompts.length, 1)
+})
+
 test("routine shell defaults are daytime fallbacks for single commands", async t => {
   const { root } = fixture(t)
   const hooks = {}
