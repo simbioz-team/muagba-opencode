@@ -66,6 +66,11 @@ export function createMonitor(options: Options) {
             stage = "policy"
             throw new Error(`MUAGBA: ${action} запрещено (${result.source})`)
           }
+          if (options.projectMode && result.effect === "ask" && result.trace.length &&
+              result.trace.every(rule => rule.file) && !await options.night(event.sessionID) &&
+              await options.saved?.(action, resources)) {
+            result = {...result, effect:"allow"}
+          }
         }
         stage = "guard"
         await next(event, result?.trace.length ? result : undefined)

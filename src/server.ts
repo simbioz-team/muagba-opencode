@@ -189,7 +189,7 @@ export default Plugin.define({
     const nightMode = launch.isNight
     const policy = await permissionService(ctx, {
       root, main, connection, night:nightMode, projectMode:!!projectPermissions, session:id => sessions.get(id),
-      binding:id => managedRun?.engine.binding(id), defer: noteMorning,
+      binding:id => managedRun?.engine.binding(id), usage:() => usage, defer: noteMorning,
     })
     const profile = policy.layers ? undefined : launch.restriction
     if (policy.invalid) invalidPolicy = true

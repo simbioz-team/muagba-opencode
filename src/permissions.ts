@@ -18,6 +18,12 @@ const legacy = readConfiguration(join(import.meta.dirname, "permissions/legacy/p
 }
 export const readers = new Set(legacy.readers)
 export const writers = new Set(legacy.writers)
+export function legacyReadOnlyRules() {
+  return [
+    ...legacy.commonActions.map(action => ({action, resource:"*", effect:"allow" as const})),
+    ...legacy.readerRules.map(rule => ({...rule})),
+  ]
+}
 export const { baseShell, inspection } = legacy
 const dockerOps = [...legacy.dockerRead, ...legacy.dockerWrite]
 type Profile = {

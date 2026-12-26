@@ -1,4 +1,5 @@
 import { relative, resolve } from "node:path"
+import { readFileSync } from "node:fs"
 import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
@@ -8,6 +9,7 @@ export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
 export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
+const policyPaths = readFileSync(new URL("./defaults/policy-paths.txt",import.meta.url),"utf8").trim().split(/\r?\n/)
 
 // Each subject has its own ordered policy. A later subject cannot grant
 // access to a different file or command in the same tool invocation.
@@ -25,7 +27,9 @@ export async function resolveOperation(layers: Layers, action: string, resources
         decision = { ...decision, effect: binding.effect, source: binding.source }
       if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
-      if (!result || rank[decision.effect] > rank[result.effect]) result = decision
+      if (!result || rank[decision.effect] > rank[result.effect] ||
+          (decision.effect === result.effect && !result.trace.length && decision.trace.length))
+        result = decision
     }
   }
   return result!
@@ -40,7 +44,7 @@ export function toolSubjects(root: string, main: string, event: any) {
         const absolute = resolve(root, path)
         const target = canonicalPath(absolute)
         for (const checkout of new Set([root, main])) {
-          for (const name of [".muagba/permissions", ".muagba/defaults/permissions", ".muagba/local"]) {
+          for (const name of policyPaths) {
             const dir = resolve(checkout, name)
             if ([absolute, target].some(file => isInside(dir, file) || isInside(file, dir)))
               throw new Error("MUAGBA: настройки разрешений меняет владелец")

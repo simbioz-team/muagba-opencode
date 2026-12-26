@@ -53,7 +53,7 @@ function ruleFile(root: string, value?: string) {
   if (typeof value !== "string") return;
   const file = value.startsWith("/") ? relative(root, value) : value;
   if (
-    /^(?:\.muagba\/(?:permissions|local)\/|\.opencode\/)?(?:[\w-]+\/)?[\w.-]+\.(?:yaml|jsonc?|txt)$/.test(
+    /^(?:\.muagba\/(?:(?:defaults\/)?permissions|local)\/|\.opencode\/)?(?:[\w-]+\/)?[\w.-]+\.(?:yaml|jsonc?|txt)$/.test(
       file,
     )
   )
@@ -480,7 +480,7 @@ export function createAudit(main: string) {
         return false;
       }
     },
-    report(filters: AuditFilters = {}) {
+    report(filters: AuditFilters = {}, ledger?: Usage[]) {
       const warnings = new Set<string>();
       let all: Event[] = [];
       let threshold = schema.properties.repeatThreshold.default;
@@ -512,7 +512,7 @@ export function createAudit(main: string) {
       let usage: Usage[] = [];
       if (events.length) {
         try {
-          usage = orchestration(agentDir(main), runtime).snapshot().usage;
+          usage = ledger ?? orchestration(agentDir(main), runtime).snapshot().usage;
         } catch {
           warnings.add("История расходов недоступна.");
         }

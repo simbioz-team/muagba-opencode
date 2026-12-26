@@ -22,8 +22,8 @@ function fixture(t, policy, extra = {}) {
   return {root,monitor,audit}
 }
 
-async function project(t, yaml) {
-  const {root,monitor,audit} = fixture(t,yaml)
+async function project(t, yaml, extra) {
+  const {root,monitor,audit} = fixture(t,yaml,extra)
   const hooks = {}
   let requests = 0
   const hook = (name,run)=>{ hooks[name] = run }
@@ -36,8 +36,20 @@ async function project(t, yaml) {
     await hooks.evaluate(event)
     return [requests,event.effect]
   }
-  return {check,audit}
+  return {check,audit,hooks,requests:()=>requests}
 }
+
+test("V2 asks for every patch order and uses live saved consent before an extra question",async t=>{
+  for (const files of [["a","b"],["b","a"]]) {
+    const {hooks,requests} = await project(t,"version: 1\nask: [{edit: b}]")
+    await hooks["execute.before"]({sessionID:"s",agent:"build",tool:"patch",id:"p",messageID:"m",
+      input:{patchText:files.map(name=>`*** Update File: ${name}`).join("\n")}})
+    assert.equal(requests(),1)
+  }
+  const {check} = await project(t,"version: 1\nask: [{shell: 'git status *'}]",
+    {saved:async (action,values)=>action==="shell" && values[0]==="git status"})
+  assert.deepEqual(await check("shell","git status"),[0,"allow"])
+})
 
 test("V2 retains native/local fallback after empty migration and prompts once for YAML ask", async t=>{
   for (const yaml of [undefined,"version: 1"]) {

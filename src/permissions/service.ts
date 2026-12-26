@@ -4,7 +4,8 @@ import { policyForLaunch, resolveOperation } from "./decision.ts"
 import { createMonitor } from "./monitor.ts"
 import { savedByService } from "./live-saved.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
-import type { Binding } from "../usage.ts"
+import type { Binding, Usage } from "../usage.ts"
+import type { usageService } from "../usage/service.ts"
 
 export async function permissionService(ctx: Pick<Plugin.Context, "command" | "session" | "location">, options: {
   root: string
@@ -14,6 +15,7 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
   connection?: ResolveConnection
   session: (id: string) => {agent?: string; parentID?: string} | undefined
   binding: (id: string) => Binding | undefined
+  usage: () => ReturnType<typeof usageService> | undefined
   defer: (action: string, resources: string[], session: string, role?: string) => void
 }) {
   const mode = process.env.MUAGBA_MODE === "night" ? "night" : "day"
@@ -26,7 +28,7 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
       const meta = options.session(id)
       const binding = options.binding(id)
       return {parent:meta?.parentID, role:meta?.agent ?? binding?.role,
-        task:binding?.task, model:binding?.requested}
+        task:binding?.task ?? options.usage()?.tracker.lookup(id,meta?.parentID), model:binding?.requested}
     },
   })
   await ctx.command.transform(editor => {
@@ -45,7 +47,18 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
             filters[name] = time
           } else Object.assign(filters, {[name]:value})
         }
-        const text = JSON.stringify(audit.report(filters), null, 2)
+        const usage = options.usage()
+        let ledger: Usage[] | undefined
+        if (usage) {
+          try {
+            const result = await usage.tool.execute({format:"detail", sessionID:filters.session})
+            const {calls} = JSON.parse(result.content)
+            ledger = calls.map((row: Usage & {nartaTask?:string}) => ({...row, task:row.task ?? row.nartaTask}))
+          } catch { /* The legacy journal may still be available. */ }
+        }
+        const report = audit.report(filters, ledger)
+        if (!ledger) report.warnings.push("Доступна только история расходов управляемых запусков.")
+        const text = JSON.stringify(report, null, 2)
         await ctx.session.synthetic({sessionID, text, description:"Аудит разрешений MUAGBA", resume:false})
       },
     })

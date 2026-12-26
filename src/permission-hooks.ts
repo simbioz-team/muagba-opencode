@@ -8,7 +8,7 @@ import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
-  nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
+  legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
   verifyInvocation, type Policy, type Rule,
 } from "./permissions.ts"
 import {
@@ -423,12 +423,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     if (permissions) {
       agent.permissions = mergeRules(permissions,id,root,agent.permissions)
     } else if (!projectMode && readers.has(id)) {
-      agent.permissions = [
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "glob", resource: "*", effect: "allow" },
-        { action: "grep", resource: "*", effect: "allow" },
-        { action: "edit", resource: "*", effect: "deny" },
-      ]
+      agent.permissions = legacyReadOnlyRules()
     }
   }
 

@@ -20,7 +20,7 @@ export async function savedByService(projectID: string | undefined, action: stri
     const response = await fetch(url, {redirect:"error", signal:AbortSignal.timeout(1500),
       headers:{authorization:`Basic ${Buffer.from("opencode:"+registration.password).toString("base64")}`}})
     if (!response.ok) return false
-    const rules = await response.json() as {projectID:string; action:string; resource:string}[]
+    const {data:rules} = await response.json() as {data:{projectID:string; action:string; resource:string}[]}
     return resources.every(resource => {
       if (action === "shell" && shellParts(resource)?.length !== 1) return false
       return rules.some(rule => rule.projectID === projectID && rule.action === action &&
