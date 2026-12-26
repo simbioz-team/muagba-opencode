@@ -36,7 +36,9 @@ function writable(path: string) {
     throw new Error(`Symlink in runtime storage: ${path}`)
 }
 
-export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePaths | undefined,
+type History<Run, Direct> = {runs: Run[]; direct?: Direct[]}
+
+export function orchestrationStore<Run, Usage, Direct>(dir: string, runtime: RuntimePaths | undefined,
   validRun: (row: unknown) => row is Run) {
   const logs = absolute(dir, "logs")
   const resolve = runtime?.refreshExecution ?? (() => ({
@@ -56,17 +58,24 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
     warned.add(path)
     process.emitWarning(`Cannot read part of the orchestration history: ${path}`)
   }
-  function state(path: string): {runs: Run[]} {
+  function state(path: string): History<Run, Direct> {
     const text = read(path)
     if (text === undefined) return {runs: []}
     const doc = JSON.parse(text)
-    if (!Array.isArray(doc?.runs) || !doc.runs.every(validRun)) throw new Error(`Invalid run history: ${path}`)
+    if (!Array.isArray(doc?.runs) || !doc.runs.every(validRun) ||
+        (doc.direct !== undefined && !Array.isArray(doc.direct))) throw new Error(`Invalid run history: ${path}`)
     return doc
   }
-  function readRuns({execution, otherExecutions}: ExecutionPaths): {runs: Run[]} {
-    return {runs: [execution, ...otherExecutions].flatMap(path => {
-      try { return state(path).runs } catch { warn(path); return [] }
-    })}
+  function readRuns({execution, otherExecutions}: ExecutionPaths): History<Run, Direct> {
+    const history: History<Run, Direct> = {runs: []}
+    for (const path of [execution, ...otherExecutions]) {
+      try {
+        const doc = state(path)
+        history.runs.push(...doc.runs)
+        if (doc.direct?.length) (history.direct ??= []).push(...doc.direct)
+      } catch { warn(path) }
+    }
+    return history
   }
   function usage({usageHistory}: ExecutionPaths): Usage[] {
     return usageHistory.flatMap(path => {
@@ -89,7 +98,7 @@ export function orchestrationStore<Run, Usage>(dir: string, runtime: RuntimePath
       }
     })
   }
-  function update<T>(fn: (value: {runs: Run[]}) => T): T {
+  function update<T>(fn: (value: History<Run, Direct>) => T): T {
     const transaction = () => {
       // Resolve while holding the repository lock: a worktree or an old
       // store may have appeared since this process started.

@@ -17,13 +17,15 @@ type Attempt = {
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
   gateClaim?: {id: string; owner?: ProcessOwner}
+  startOwner?: ProcessOwner
 }
 export type Run = Scope & {
   coordinator: string; steps: (Step & { attempts: Attempt[] })[]; paused: boolean
   closed?: boolean; conclusion?: string
   coordinatorTransfers?: { from: string; to: string; at: number }[]
 }
-type State = { runs: Run[] }
+type Direct = {id: string; owner: ProcessOwner; sessionID?: string}
+type State = { runs: Run[]; direct?: Direct[] }
 export type GateOutcome = {
   status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure
 }
@@ -39,6 +41,25 @@ const same = (a: Scope, b: Scope) => scopeKeys.every(k => a[k] === b[k])
 const scopeOf = ({task, assignment, run}: Scope) => ({task, assignment, run})
 const active = (attempt?: Attempt) => attempt && ["starting", "running"].includes(attempt.status)
 const current = (step: Run["steps"][number]) => step.attempts.at(-1)
+function recoverStart(a: Attempt) {
+  if (a.status !== "starting" || (a.startOwner && !ownerExited(a.startOwner))) return
+  Object.assign(a, {status:"failed", ended:Date.now(), reason:"interrupted-before-prompt"})
+  delete a.startOwner
+}
+
+function checkWorkerLimit(state: State, limit: number) {
+  const running = state.runs.flatMap(r => r.steps).filter(s => {
+    const a = current(s)
+    if (a?.startOwner) recoverStart(a)
+    return active(a)
+  })
+  // Only a pre-prompt reservation belongs to the launcher. A child can
+  // continue independently after that process has exited.
+  if (state.direct) state.direct = state.direct.filter(d => d.sessionID || !ownerExited(d.owner))
+  if (running.length + (state.direct?.length ?? 0) >= limit)
+    throw new Error(`Worker limit reached (${limit})`)
+  return running
+}
 const validID = (id: string) => typeof id === "string" && /^[\p{L}\d][\p{L}\d_.:-]{0,127}$/u.test(id)
 
 function validate(steps: Step[], limit: number) {
@@ -76,7 +97,7 @@ const sameOwner = (a: ProcessOwner | undefined, b: ProcessOwner | undefined) =>
   a.namespace === b.namespace && a.start === b.start
 
 export function orchestration(dir: string, paths?: RuntimePaths) {
-  const store = orchestrationStore<Run, Usage>(dir, paths, (row): row is Run => {
+  const store = orchestrationStore<Run, Usage, Direct>(dir, paths, (row): row is Run => {
     const run = row as Run | null
     return !!run && scopeKeys.every(key => typeof run[key] === "string")
       && typeof run.coordinator === "string"
@@ -144,6 +165,29 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     collect,
     hasState: store.hasState,
     snapshot: store.snapshot,
+    directWorkers: () => loadHistory().direct ?? [],
+    reserveDirect(limit: number) {
+      return update(state => {
+        checkWorkerLimit(state, limit)
+        const id = randomUUID()
+        const slots = state.direct ??= []
+        slots.push({id, owner:processOwner()})
+        return id
+      })
+    },
+    bindDirect(id: string, sessionID: string) {
+      update(state => {
+        const slot = state.direct?.find(d => d.id === id)
+        if (!slot || slot.sessionID || !sessionID) throw new Error("Invalid direct dispatch reservation")
+        slot.sessionID = sessionID
+      })
+    },
+    releaseDirect(id: string) {
+      update(state => {
+        state.direct = state.direct?.filter(d => d.id !== id)
+        if (!state.direct?.length) delete state.direct
+      })
+    },
     worker: (id: string) => worker(loadHistory(), id),
     assertManagedDispatch(tool: string, sessionID: string) {
       if (tool !== "subagent" && tool !== "muagba_dispatch") return
@@ -204,7 +248,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
       })
     },
     reserve(scope: Scope, coordinator: string, id: string, policy: Policy, catalog: CatalogModel[],
-            settings?: Settings, expectedAttempts?: number) {
+            settings?: Settings, expectedAttempts?: number, startOwner?: ProcessOwner) {
       return update(state => {
         const run = find(state, scope, coordinator)
         if (!status(run).ready.includes(id)) throw new Error("Step is not ready")
@@ -217,8 +261,8 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         Object.assign(limits, settings?.parallelism)
         if (settings?.maxAttempts !== undefined) limits.attempts = settings.maxAttempts
         if (Object.values(limits).some(n => !Number.isSafeInteger(n) || n < 1)) throw new Error("Invalid limits")
-        const running = state.runs.flatMap(r => r.steps).filter(s => active(current(s)))
-        if (step.attempts.length >= limits.attempts || running.length >= limits.workers ||
+        const running = checkWorkerLimit(state, limits.workers)
+        if (step.attempts.length >= limits.attempts ||
             (choice.writer && running.filter(s => current(s)!.route.writer).length >= limits.writers) ||
             (choice.profile === "expert" && running.filter(s => current(s)!.route.profile === "expert").length >= limits.experts) ||
             running.some(s => (choice.writer || current(s)!.route.writer) &&
@@ -228,7 +272,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           policy
         const policyHash = createHash("sha256").update(JSON.stringify(effective)).digest("hex")
         const attempt: Attempt = { number: step.attempts.length + 1, started: Date.now(),
-          route: choice, status: "starting", policyHash }
+          route: choice, status: "starting", policyHash, startOwner }
         step.attempts.push(attempt)
         return { step, attempt, policyHash }
       })
@@ -239,14 +283,14 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         const a = current(step)
         if (a?.number !== number || !active(a)) throw new Error("Attempt no longer active")
         Object.assign(a, changes)
+        if (a.status !== "starting") delete a.startOwner
       })
     },
     recoverStart(scope: Scope, coordinator: string, stepID: string, number: number) {
       update(state => {
         const step = find(state, scope, coordinator).steps.find(s => s.id === stepID)
         const a = step && current(step)
-        if (a?.number !== number || a.status !== "starting") return
-        Object.assign(a, {status:"failed", ended:Date.now(), reason:"interrupted-before-prompt"})
+        if (a?.number === number) recoverStart(a)
       })
     },
     reserveGate(sessionID: string) {

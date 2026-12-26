@@ -7,7 +7,7 @@ import test from "node:test"
 import {runInThisContext} from "node:vm"
 import {orchestration} from "../../src/orchestration.ts"
 import {route} from "../../src/routing.ts"
-import {managed} from "../../src/managed.ts"
+import {managed, directDispatch} from "../../src/managed.ts"
 import {orchestrationDefinitions} from "../../src/orchestration/configuration.ts"
 import {initializeProjectConfiguration} from "../../src/configuration/index.ts"
 import {configurationSetupTool} from "../../src/configuration/setup.ts"
@@ -174,7 +174,7 @@ try {
       prompt:async({text})=>{
         lastPrompt = text
         prompts++
-        if (loseAcknowledgement) throw new Error("Transport closed")
+        if (loseAcknowledgement) throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})
       },
     },
   }
@@ -279,6 +279,7 @@ try {
   const pendingDispatch = recover("dispatch",{...job,branch:"fix/recovered-start"})
   try {
     await worktreeWait.entered.promise
+    managed(ctx,root,async()=>catalog).engine.recoverStart(recoveryScope,"boss",job.step,2)
     const active = (await recover("resume")).steps[0].attempts[1]
     assert.equal(active.status,"starting")
     assert.equal(prompts,beforeRecovery)
@@ -348,6 +349,20 @@ try {
   assert.equal((await uncertain("resume")).steps[0].attempts[0].status,"failed")
   await uncertain("close",{evidence:"Worker subsequently stopped"})
 
+  const rejections = [{status:401},{_tag:"UnauthorizedError"},{status:403},{_tag:"ForbiddenError"},
+    {_tag:"InvalidRequestError"},{_tag:"LocationNotFoundError"},{_tag:"SessionNotFoundError"},
+    {_tag:"SkillLoadError"},{_tag:"ConflictError"}]
+  for (const [index, rejection] of rejections.entries()) {
+    const denied = (action,body={}) => run(action,{...scope,run:`denied-${index}`,...body})
+    await denied("plan",{steps:[steps[0]]})
+    const savedPrompt = ctx.session.prompt
+    ctx.session.prompt = async () => { throw Object.assign(Error("Rejected"),rejection) }
+    await assert.rejects(denied("dispatch",{...job,branch:`fix/denied-${index}`}),/Rejected/)
+    ctx.session.prompt = savedPrompt
+    assert.equal((await denied("status")).steps[0].attempts[0].status,"failed",JSON.stringify(rejection))
+    await denied("close",{evidence:"Delivery explicitly rejected"})
+  }
+
   // The actual managed tools read project YAML on an isolated Git project.
   const yamlRoot = join(root,".muagba/orchestration")
   mkdirSync(yamlRoot,{recursive:true})
@@ -400,7 +415,50 @@ presets:
   await assert.rejects(yamlRun("dispatch",{...job,branch:"fix/yaml-writer"}),/routing\.yaml.*presets/)
   assert.deepEqual((await yamlRun("status")).steps[0].attempts,[])
   yaml("routing",yamlRouting)
+  const directSessions = new Map()
+  const originalGet = ctx.session.get
+  ctx.session.get = args => directSessions.get(args.sessionID) ?? originalGet(args)
+  const directCtx = {...ctx, session:{
+    get:async ({sessionID}) => directSessions.get(sessionID),
+    prompt:async ({sessionID}) => {
+      if (sessionID.startsWith("rejected-"))
+        throw Object.assign(Error("Rejected"),rejections[Number(sessionID.slice("rejected-".length))])
+      directSessions.set(sessionID,{id:sessionID,projectID:"project",time:{busy:1}})
+      if (sessionID === "lost") throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})
+    },
+  }}
+  const direct = directDispatch(directCtx,root,plugin.engine)
+  const launch = id => direct.run(prompt => prompt(id,"read"))
+  const start = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const pendingDirect = direct.run(async prompt => {
+    entered.resolve()
+    await start.promise
+    await prompt("background","read")
+  })
+  await entered.promise
+  await assert.rejects(launch("extra"),/limit/)
+  await assert.rejects(yamlRun("dispatch",{...job,branch:"fix/yaml-writer"}),/limit/)
+  start.resolve()
+  await pendingDirect
+  const another = directDispatch(directCtx,root)
+  await assert.rejects(another.run(async () => assert.fail("started")),/limit/)
+  yaml("parallelism","workers: 2\n")
+  await assert.rejects(launch("lost"),/Transport closed/)
+  await assert.rejects(launch("extra"),/limit/)
+  await another.finish("lost")
+  yaml("parallelism","workers: 1\n")
+  await assert.rejects(launch("extra"),/limit/)
+  Object.assign(directSessions.get("background"),{outcome:"succeeded",time:{busy:1,idle:2}})
+  await assert.rejects(direct.run(async () => { throw Error("setup failed") }),/setup failed/)
+  for (const [index, rejection] of rejections.entries()) {
+    await assert.rejects(launch(`rejected-${index}`),/Rejected/)
+    assert.deepEqual(plugin.engine.directWorkers(),[],JSON.stringify(rejection))
+  }
+  await launch("done")
+  Object.assign(directSessions.get("done"),{outcome:"interrupted",time:{busy:1,idle:2}})
   const yamlWrite = await yamlRun("dispatch",{...job,branch:"fix/yaml-writer"})
+  await assert.rejects(launch("extra"),/limit/)
   const parallelJob = {...job,step:"S04"}
   await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel"}), /limit/)
   await assert.rejects(yamlRun("dispatch",{...job,step:"review",branch:undefined}),/not ready/)

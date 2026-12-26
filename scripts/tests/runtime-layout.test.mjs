@@ -71,6 +71,21 @@ test("worktrees share journals, costs and state, not reports or sessions", async
 
   const rootEngine = orchestration(join(main, ".opencode"), runtimePaths(main))
   const workerEngine = orchestration(join(linked, ".opencode"), runtimePaths(linked))
+  const launcher = `
+    import {orchestration} from ${JSON.stringify(new URL("../../src/orchestration.ts", import.meta.url))}
+    import {runtimePaths} from ${JSON.stringify(new URL("../../src/shared/runtime-paths.ts", import.meta.url))}
+    const engine = orchestration(".opencode", runtimePaths(process.cwd()))
+    const id = engine.reserveDirect(1)
+    if (process.argv[1]) engine.bindDirect(id, process.argv[1])
+  `
+  execFileSync(process.execPath, ["--input-type=module","-e",launcher], {cwd:linked})
+  const live = rootEngine.reserveDirect(1) // dead launcher, no prompt
+  assert.throws(() => workerEngine.reserveDirect(1), /limit/)
+  workerEngine.releaseDirect(live)
+  execFileSync(process.execPath, ["--input-type=module","-e",launcher,"background"], {cwd:linked})
+  assert.throws(() => rootEngine.reserveDirect(1), /limit/)
+  assert.equal(rootEngine.directWorkers()[0].sessionID, "background")
+  rootEngine.releaseDirect(rootEngine.directWorkers()[0].id)
   const scope = {task: "T", assignment: "A", run: "R"}
   workerEngine.control(scope, "linked-1", "plan", {
     steps: [{id: "review", title: "review", kind: "review", risk: []}],

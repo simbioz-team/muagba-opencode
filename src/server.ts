@@ -18,7 +18,7 @@ import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./proj
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { environmentNames } from "./policy"
 import { BranchRulesError, planDispatch } from "./branches"
-import { managed } from "./managed"
+import { directDispatch, managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
 import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
@@ -407,6 +407,7 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions))
+    const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
       await ctx.tool.hook("execute.before", (event: any) => {
         managedRun.engine.assertManagedDispatch(event.tool, event.sessionID)
@@ -446,7 +447,7 @@ export default Plugin.define({
           required: ["agent", "prompt"],
           additionalProperties: false,
         },
-        execute: async (input: any, context: any) => {
+        execute: (input: any, context: any) => direct.run(async prompt => {
           const useWorktree = input.worktree !== false
           let directory: string | undefined
           let worktreeName: string | undefined
@@ -499,7 +500,7 @@ export default Plugin.define({
             await ctx.session.move({ sessionID: child.id, directory })
           }
           await verify(child, context.sessionID)
-          await ctx.session.prompt({ sessionID: child.id, text: input.prompt })
+          await prompt(child.id, input.prompt)
           let waited = false
           if (input.wait) {
             try {
@@ -519,7 +520,7 @@ export default Plugin.define({
               waited,
             }),
           }
-        },
+        }),
       })
     })
 
@@ -680,6 +681,10 @@ export default Plugin.define({
       try {
         for await (const e of ctx.event.subscribe({ signal: controller.signal })) {
           const data: any = (e as any).data ?? {}
+          if (data.sessionID && ["session.execution.failed","session.execution.interrupted",
+              "session.execution.succeeded","session.deleted"].includes(e.type))
+            await direct.finish(data.sessionID).catch(error =>
+              logEvent("dispatch_error", { session_id:data.sessionID, error:String(error) }))
           if (managedRun && data.sessionID) {
             try {
               managedRun.engine.collect(e)
