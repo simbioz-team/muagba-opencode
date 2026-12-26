@@ -1,0 +1,40 @@
+import type { usePlugin } from "@opencode/plugin/tui"
+
+// OpenCode 2.6.7 may not refresh a running tab after a plugin creates a
+// session form. The inbox notice is queued only after the form exists.
+export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
+  function plan() {
+    const route = context.ui.router.current()
+    if (route.type !== "session") return
+    const value = context.data.session.form.list(route.sessionID)?.[0]?.metadata?.muagbaPermissionPlan
+    if (typeof value === "string") return value
+  }
+  context.keymap.layer(()=>({
+    mode:"global",
+    commands:[{
+      id:"muagba.permissions.plan",title:"MUAGBA: показать план разрешений",
+      bind:"f4",enabled:()=>!!plan(),
+      run:()=>{
+        const text = plan()
+        if (!text) return
+        context.ui.dialog.show(()=>(
+          <box padding={1} gap={1}>
+            <text>План разрешений · ↑↓ прокрутка · Esc к решению</text>
+            <scrollbox focused height={12}>
+              <text wrapMode="word">{text}</text>
+            </scrollbox>
+          </box>
+        ))
+        context.ui.dialog.set({size:"large",centered:true})
+      },
+    }],
+  }))
+  return context.data.on("session.inbox.enqueued", ({data:{item,sessionID}}) => {
+    if (item.type !== "synthetic" || !item.payload.metadata?.muagbaPermissionUpdate) return
+    const forms = context.data.session.form
+    forms.invalidate(sessionID)
+    void forms.sync(sessionID).catch(()=>context.ui.toast.show({
+      message:"Не удалось загрузить форму разрешений. Откройте сессию заново.",variant:"error",
+    }))
+  })
+}

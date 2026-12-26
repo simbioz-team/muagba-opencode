@@ -11,7 +11,7 @@ import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { commitChanges, readSafe, type Change } from "./update-store.ts"
 
-export type Inventory = {kind:string; name:string; identity?:string; fallback?:string}[]
+export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean}[]
 export type Supply = {version:string; template:string; layers:Map<string,string>; fallbacks:Map<string,string>}
 type Revision = {version:string; fingerprint:string; files:Record<string,string>; rules:Rule[]}
 type State = {
@@ -59,11 +59,11 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
     }
   }
   for (const key of ["base","day","night"]) layers.set(key,source(key,"layer"))
-  for (const {kind,name,identity,fallback} of inventory) {
+  for (const {kind,name,identity,fallback,canAllow} of inventory) {
     if (!identity || !/^[\w-][\w.-]*$/.test(name)) continue
     const key = `${kind === "mcp" ? "mcp" : "plugins"}/${name}`
     if (fallback) fallbacks.set(key,fallback)
-    layers.set(key,`${source(key,"connection").trimEnd()}\nidentity: ${identity}\n`)
+    layers.set(key,`${source(key,kind === "mcp" && canAllow ? "mcp" : "connection").trimEnd()}\nidentity: ${identity}\n`)
   }
   return {version,template,layers,fallbacks}
 }
@@ -160,8 +160,10 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         k === "version" || (Array.isArray(x) && !x.length))
       if (!(inert(old) && inert(value)) && JSON.stringify(old) !== JSON.stringify(value)) compatible = false
       const fallback = supply.fallbacks.get(key)
+      const pinOnly = value && Object.keys(value).every(k=>k === "version" || k === "identity")
+      const target = fallback === "deny" ? "deny" : pinOnly ? "allow" : "ask"
       const effect = key.startsWith("mcp/") ?
-        `Решение MCP по умолчанию: ${fallback ?? "неизвестно"} → ${fallback === "deny" ? "deny" : "ask"}; явные проектные правила сохраняются.` :
+        `Решение MCP по умолчанию: ${fallback ?? "неизвестно"} → ${target}; явные проектные правила сохраняются.` :
         key.startsWith("plugins/") ? "Плагин: без выдачи доверия; действуют только ограничения." :
         inert(old) && inert(value) ? "Решения без изменений." : "Слой до проектных переопределений (allow → ask → deny)."
       diff.push(`${path}: ${old ? JSON.stringify(old) : "∅"} → ${value ? JSON.stringify(value) : "∅"}. ${effect}`)

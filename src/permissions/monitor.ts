@@ -4,6 +4,11 @@ import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
 
 type Hook = (event: any, policy?: Decision) => Promise<void>
+// A permissive connection does not veto consent for a later YAML ask.
+// Connection restrictions (including identity checks) remain independent.
+function acceptsSaved(decision: Decision) {
+  return decision.trace.every(rule => rule.file || rule.effect === "allow")
+}
 type Options = ReturnType<typeof policyForLaunch> & {
   main: string
   root: string
@@ -67,7 +72,7 @@ export function createMonitor(options: Options) {
             throw new Error(`MUAGBA: ${action} запрещено (${result.source})`)
           }
           if (options.projectMode && result.effect === "ask" && result.trace.length &&
-              result.trace.every(rule => rule.file) && !await options.night(event.sessionID) &&
+              acceptsSaved(result) && !await options.night(event.sessionID) &&
               await options.saved?.(action, resources)) {
             result = {...result, effect:"allow"}
           }
@@ -102,7 +107,7 @@ export function createMonitor(options: Options) {
           // discharge that request from its own saved permissions.
           if (options.projectMode && !result.trace.length) result = undefined
           if (result?.effect === "ask" && original === "allow" && !unattended &&
-              !result.trace.some(rule => !rule.file) && await options.saved?.(event.action, resources)) {
+              acceptsSaved(result) && await options.saved?.(event.action, resources)) {
             saved = true
             result = {...result, effect:"allow"}
           }

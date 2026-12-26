@@ -90,6 +90,9 @@ function installedRules(root: string, kind: "mcp" | "plugins", name: string, ide
   const file = join(root, installedPolicyDir, kind, `${encodeURIComponent(name)}.yaml`)
   const saved = loadRules(file, identity)
   if (!saved) return
+  // An identity-only supply pins the server but leaves policy untouched.
+  // Explicit rules: [] (including 0.7.2) and mismatches still require ask.
+  if (kind === "mcp" && saved.pinOnly) return
   return {file, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
 }
 
@@ -105,7 +108,7 @@ function loadRules(file: string, identity?: string) {
     const group = (values[effect] ?? []) as {tool: string}[]
     return group.map(({tool}) => ({action: tool, resource: "*", effect}))
   })
-  return {rules}
+  return {rules, pinOnly: groupOrder.every(group => values[group] === undefined)}
 }
 
 function scopedRules(rules: Rule[], prefix: string, name: string) {
@@ -223,7 +226,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
   })
   return {
     connections: [
-      ...mcp.map(({name, identity, file, status, fallback}) => ({kind:"mcp", name, identity, file, status, fallback})),
+      ...mcp.map(({name, identity, file, status, fallback, canAllow}) =>
+        ({kind:"mcp", name, identity, file, status, fallback, canAllow})),
       ...pluginRules.map(({name, identity, file}) => ({kind:"plugin", name, identity, file})),
     ],
     decision(action: string, resources: readonly string[]): Decision | undefined {

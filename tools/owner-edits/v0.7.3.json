@@ -1,0 +1,8 @@
+{
+  "path": "package-lock.json",
+  "sha256": "a887a558c20ed4d020934ae678abab466093108faf05e3815476ed101fd84d30",
+  "edits": [
+    {"line": 3, "old": "  \"version\": \"0.7.2\",", "new": "  \"version\": \"0.7.3\","},
+    {"line": 9, "old": "      \"version\": \"0.7.2\",", "new": "      \"version\": \"0.7.3\","}
+  ]
+}
