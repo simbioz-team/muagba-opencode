@@ -1,0 +1,2 @@
+version: 1
+# Pin the identity without replacing the existing MCP policy.

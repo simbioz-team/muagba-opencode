@@ -198,22 +198,26 @@ export function deleteRouting(root: string, name: string, confirm: boolean) {
 type FormField = Record<string, any>
 
 export async function askForm(ctx: any, sessionID: string, title: string, fields: FormField[],
-                              signal?: AbortSignal): Promise<Answer> {
+                              signal?: AbortSignal, onCreated?: () => Promise<void>,
+                              metadata?: Record<string,string>): Promise<Answer> {
   if (!ctx?.session?.form?.create || !ctx?.session?.form?.get)
     throw new Error("Interactive routing requires OpenCode forms")
-  const created = await ctx.session.form.create({sessionID, title, fields})
+  const created = await ctx.session.form.create({sessionID, title, fields, metadata})
   const formID = created?.id ?? created?.data?.id
   if (!formID) throw new Error("Cannot create routing form")
-  for (;;) {
-    if (signal?.aborted) {
-      try { await ctx.session.form.cancel?.({sessionID, formID, message:"Отменено"}) } catch {}
-      throw new Error("Отменено")
+  try {
+    await onCreated?.()
+    while (!signal?.aborted) {
+      const detail = await ctx.session.form.get({sessionID, formID})
+      const state = detail?.state ?? detail?.data?.state
+      if (state?.status === "answered") return state.answer ?? {}
+      if (state?.status === "cancelled") throw new Error(state.message || "Форма отменена")
+      await new Promise(resolve => setTimeout(resolve, 50))
     }
-    const detail = await ctx.session.form.get({sessionID, formID})
-    const state = detail?.state ?? detail?.data?.state
-    if (state?.status === "answered") return state.answer ?? {}
-    if (state?.status === "cancelled") throw new Error(state.message || "Форма отменена")
-    await new Promise(resolve => setTimeout(resolve, 50))
+    throw new Error("Отменено")
+  } catch (error) {
+    try { await ctx.session.form.cancel?.({sessionID, formID, message:"Отменено"}) } catch {}
+    throw error
   }
 }
 
