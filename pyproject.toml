@@ -18,7 +18,7 @@ dev = [
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["scripts/tests", "template/.opencode/hooks"]
+testpaths = ["scripts/tests", "scripts/test_branch_policy.py", "template/.opencode/hooks"]
 
 [tool.ruff]
 target-version = "py312"

@@ -80,8 +80,8 @@ class RuntimePaths:
         base = self.project / ".muagba/runtime" / category if self.shared else legacy_dir(self.project)
         return base / name
 
-    def journal(self, name: str = "agents.jsonl") -> Path | None:
-        if self.shared or any(p.is_dir() for root in (self.project, self.tree) for p in legacy_logs(root)):
+    def journal(self, name: str = "agents.jsonl", *, enabled: bool = False) -> Path | None:
+        if enabled or self.shared or any(p.is_dir() for root in (self.project, self.tree) for p in legacy_logs(root)):
             path = self.shared_file("logs", name)
             if path.resolve() == path:
                 return path
@@ -144,7 +144,9 @@ class RuntimePaths:
         return {
             **self.execution_paths(),
             "journal": self.journal(),
-            "morning": self.journal("morning.md"),
+            # An explicitly deferred night action enables its legacy report,
+            # without activating ordinary logging for an unconfigured project.
+            "morning": self.journal("morning.md", enabled=True),
             "project": self.project,
             "localSettings": self.local_settings,
             "commonLock": self.common / "muagba-orchestration.lock" if self.common else None,

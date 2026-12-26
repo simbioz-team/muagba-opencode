@@ -2,6 +2,7 @@
 """Базовый список разрешений из реально копируемого каркаса."""
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,9 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 from preflight import bash_rules, by_rules  # noqa: E402
+from frame_lock import guard  # noqa: E402
+from setup_state import Ctx, pr_cycle_night  # noqa: E402
+from template_sync import sync  # noqa: E402
 
 
 class TemplatePermissionsTests(unittest.TestCase):
@@ -92,10 +96,41 @@ class TemplatePermissionsTests(unittest.TestCase):
             "unlisted-tool; git reset --hard HEAD",
             "unlisted-tool; find . -delete; git reset --hard HEAD",
             "docker volume ls; docker volume rm project-data",
-            "docker version; git push origin main",
+            "docker version; git push --force origin feature/example",
         ):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "deny")
+
+    def test_night_probe_from_clean_scaffold(self):
+        source = SCRIPTS.parent / "template" / ".opencode"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            shutil.copytree(source, root / ".opencode")
+            verdict = pr_cycle_night(Ctx(root))
+            self.assertEqual(verdict.verdict, "ok", verdict.detail)
+            protected = root / ".opencode/protected-paths.txt"
+            self.assertIn(".opencode/claude-night", protected.read_text().splitlines())
+            protected.write_text(protected.read_text().replace(".opencode/opencode-night\n", ""))
+            self.assertIn(".opencode/opencode-night", pr_cycle_night(Ctx(root)).detail)
+
+    def test_night_protection_sync_respects_project_ownership(self):
+        source = SCRIPTS.parent / "template" / ".opencode"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            shutil.copytree(source, root / ".opencode")
+            protected = root / ".opencode/protected-paths.txt"
+            previous = protected.read_text().replace(".opencode/opencode-night\n", "")
+            protected.write_text(previous)
+            updated, conflicts = sync(root, "fixture-v1")
+            self.assertIn(".opencode/protected-paths.txt", updated)
+            self.assertFalse(conflicts)
+            self.assertEqual(pr_cycle_night(Ctx(root)).verdict, "ok")
+            custom = protected.read_text() + "\n# Правило проекта\nlocal.cfg\n"
+            protected.write_text(custom)
+            self.assertFalse(guard(root))
+            _updated, conflicts = sync(root, "fixture-v2")
+            self.assertTrue(any(".opencode/protected-paths.txt" in msg for msg in conflicts))
+            self.assertEqual(protected.read_text(), custom)
 
 
 if __name__ == "__main__":

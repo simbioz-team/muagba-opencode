@@ -20,6 +20,8 @@ type Manifest = {
 }
 
 const manifestName = "manifest.json"
+const ignoreRules = ["/local/", "/runtime/"]
+const projectIgnore = ignoreRules.join("\n") + "\n"
 
 function checksum(text: string) {
   return createHash("sha256").update(text).digest("hex")
@@ -47,6 +49,15 @@ function directoryPath(root: string, name: string) {
 function writeNewFile(file: string, content: string) {
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, content, { flag: "wx" })
+}
+
+function hasRequiredIgnoreRules(text: string) {
+  if (text.includes("\0")) return false
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/)
+  // Require our anchored rules after any negation: a later wildcard can reopen either directory.
+  const lastNegation = lines.findLastIndex(line => line.startsWith("!"))
+  const rules = new Set(lines.slice(lastNegation + 1).map(line => line.replace(/ +$/, "")))
+  return ignoreRules.every(rule => rules.has(rule))
 }
 
 function userFile(definition: ConfigurationDefinition) {
@@ -101,12 +112,15 @@ export function initializeProjectConfiguration(
   const root = resolve(project)
   const manifestPath = directoryPath(root, `.muagba/${manifestName}`)
   const ignorePath = directoryPath(root, ".muagba/.gitignore")
-  const projectIgnore = "/local/\n/runtime/\n"
-  if (existsSync(ignorePath) && !readFileSync(ignorePath, "utf8").endsWith(projectIgnore)) {
+  const ignoreExists = existsSync(ignorePath)
+  if (ignoreExists && !hasRequiredIgnoreRules(readFileSync(ignorePath, "utf8"))) {
     throw new Error(`${ignorePath}: добавьте /local/ и /runtime/ в конец файла, чтобы настройки остались локальными`)
   }
   const previous = readProjectManifest(root)
-  if (previous) return previous
+  if (previous) {
+    if (!ignoreExists) writeNewFile(ignorePath, projectIgnore)
+    return previous
+  }
 
   const inputPaths = definitions.map(definition => definition.path)
   if (new Set(inputPaths).size !== inputPaths.length || inputPaths.some(path =>
@@ -136,10 +150,11 @@ export function initializeProjectConfiguration(
     schemaVersions: Object.fromEntries(definitions.map(entry => [entry.path, entry.schemaVersion])),
     managedFiles: Object.fromEntries(defaults.map(entry => [entry.defaultName, checksum(entry.definition.defaults)])),
   }
-  const pending = [{ file: ignorePath, text: projectIgnore }, ...defaults.flatMap(entry => [
+  const pending = defaults.flatMap(entry => [
     { file: entry.file, text: entry.definition.defaults },
     { file: entry.user, text: userFile(entry.definition) },
-  ])].filter(entry => !existsSync(entry.file))
+  ]).filter(entry => !existsSync(entry.file))
+  if (!ignoreExists) pending.unshift({ file: ignorePath, text: projectIgnore })
   const created: typeof pending = []
   try {
     for (const entry of pending) {
