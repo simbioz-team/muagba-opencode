@@ -206,6 +206,74 @@ test("a successful exit cannot hide tracked-byte or index mutations in the copy"
   assert.match(git(root, "ls-files", "-v", "source.txt"), /^H /);
 });
 
+test("unittest summaries only attest a run with at least one passing test", async (t) => {
+  const root = temporary(t);
+  init(root);
+  const checkBase = git(root, "rev-parse", "HEAD");
+  write(root, ".opencode/check.sh", "exec python3 fixture.py\n");
+  const fixture = [
+    "import unittest",
+    "class Tests(unittest.TestCase):",
+    '    @unittest.skip("fixture")',
+    "    def test_skipped(self):",
+    "        pass",
+  ];
+  const writeTests = (extra = []) =>
+    write(
+      root,
+      "fixture.py",
+      [...fixture, ...extra, "unittest.main()", ""].join("\n"),
+    );
+  const run = async () =>
+    (
+      await diagnose(root, {
+        subsystem: "checks",
+        runChecksInCopy: true,
+        checkBase,
+      })
+    ).results.find((entry) => entry.check === "execution");
+
+  writeTests();
+  commit(root);
+  const skipped = await run();
+  assert.equal(skipped.status, "unavailable");
+  assert.equal(skipped.details.code, 0);
+  assert.equal(skipped.details.statePreserved, true);
+
+  writeTests(["    def test_passes(self):", "        self.assertEqual(1, 1)"]);
+  commit(root);
+  assert.equal((await run()).status, "ok");
+
+  write(
+    root,
+    ".opencode/check.sh",
+    "printf 'Ran 2 tests in 0.000s\\n\\nOK (unknown=2)\\n'\n",
+  );
+  commit(root);
+  assert.equal((await run()).status, "unavailable");
+});
+
+test("a failing exit after mutating the clone cannot be attributed to its original revision", async (t) => {
+  const root = temporary(t);
+  init(root);
+  write(root, "source.txt", "original");
+  commit(root);
+  const checkBase = git(root, "rev-parse", "HEAD");
+  write(root, ".opencode/check.sh", "printf changed > source.txt\nexit 4\n");
+  commit(root);
+  const report = await diagnose(root, {
+    subsystem: "checks",
+    runChecksInCopy: true,
+    checkBase,
+  });
+  const execution = report.results.find((entry) => entry.check === "execution");
+  assert.equal(execution.details.statePreserved, false);
+  assert.equal(execution.details.code, 4);
+  assert.equal(execution.status, "unavailable");
+  assert.match(execution.reason, /не сохранено исходное состояние/);
+  assert.equal(readFileSync(join(root, "source.txt"), "utf8"), "original");
+});
+
 test("runtime evidence cannot cross checkouts, package bytes or changed local settings", async (t) => {
   const temp = temporary(t);
   const root = join(temp, "project");

@@ -37,13 +37,35 @@ const execute = promisify(execFile);
 const noChecks =
   /^\s*(?:check\.sh:\s*)?(?:изменений нет|нет изменений|no changes(?: to check)?|no (?:applicable checks|checks applicable))\s*[.!]?\s*$/im;
 
+function sawPassingUnittest(output: string) {
+  const summaries =
+    /^Ran ([1-9]\d*) tests? in \d+\.\d+s\r?\n\r?\nOK(?: \(([^\r\n()]+)\))?[ \t]*\r?$/gm;
+  for (const [, total, counts] of output.matchAll(summaries)) {
+    const ran = Number(total);
+    if (!Number.isSafeInteger(ran)) continue;
+    if (counts === undefined) return true;
+    const parsed =
+      /^(?:skipped=(\d+)(?:, expected failures=(\d+))?|expected failures=(\d+))$/.exec(
+        counts,
+      );
+    if (!parsed) continue;
+    const skipped = Number(parsed[1] ?? 0);
+    const expectedFailures = Number(parsed[2] ?? parsed[3] ?? 0);
+    if (
+      Number.isSafeInteger(skipped) &&
+      Number.isSafeInteger(expectedFailures) &&
+      ran - skipped > expectedFailures
+    )
+      return true;
+  }
+  return false;
+}
+
 function sawExecutedChecks(output: string) {
   // Recognize positive results, not just a command announcement or a list of skipped hooks.
   return (
     !noChecks.test(output) &&
-    (/^.+\.{3,}Passed\s*$/m.test(output) ||
-      (/^Ran [1-9]\d* tests?\b/m.test(output) &&
-        /^OK(?:\s*\(.*\))?\s*$/m.test(output)))
+    (/^.+\.{3,}Passed\s*$/m.test(output) || sawPassingUnittest(output))
   );
 }
 
@@ -214,10 +236,13 @@ export async function runIsolatedCheck(
     } catch {
       result.statePreserved = false;
     }
-    if (result.code === 0 && !result.statePreserved)
-      result.unavailable =
+    if (!result.statePreserved) {
+      const stateProblem =
         "После запуска не сохранено исходное состояние отслеживаемых файлов или индекса клона.";
-    else if (result.code === 0 && !observed)
+      result.unavailable = result.unavailable
+        ? `${stateProblem} ${result.unavailable}`
+        : stateProblem;
+    } else if (result.code === 0 && !observed)
       result.unavailable =
         "Быстрый профиль пропущен или нет подтверждения выполнения применимых проверок.";
     return result;
