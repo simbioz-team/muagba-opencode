@@ -12,8 +12,8 @@ FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители
 # Список берём у проекта, которому принадлежит файл; если определить не
 # вышло — у рабочей директории. Порядок именно такой: правила на файл
 # накладывает его проект, а не тот, из которого запущена сессия.
-OWNER_PATH="$FILE_PATH"
-[[ "$OWNER_PATH" == /* ]] || OWNER_PATH="$(work_dir)/$OWNER_PATH"
+OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys.argv[1:])))' "$(work_dir)" "$FILE_PATH")
+[ -n "$OWNER_PATH" ] || exit 2
 WORK=$(owner_dir "$OWNER_PATH") || WORK=$(work_dir)
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
 guards_off "$WORK" && exit 0
@@ -41,7 +41,7 @@ fi
 # точечно это не разрулить, формат подстроки слишком груб.
 for p in "${PATTERNS[@]}"; do
   case "$p" in
-    !*) if mentions "$FILE_PATH" "${p#!}"; then exit 0; fi ;;
+    !*) if mentions "$OWNER_PATH" "${p#!}"; then exit 0; fi ;;
   esac
 done
 
@@ -54,11 +54,11 @@ for p in "${PATTERNS[@]}"; do
   [ -z "$p" ] && continue
   # Не просто подстрока: шаблон обязан стоять на границе, иначе `.env`
   # накрывает `.environment/` и `os.environ`. См. mentions в _common.sh.
-  mentions "$FILE_PATH" "$p" || continue
+  mentions "$OWNER_PATH" "$p" || continue
 
   if [ "$WRITE_ONCE" -eq 1 ]; then
     # Файла ещё нет — это создание, оно разрешено.
-    [ -e "$FILE_PATH" ] || continue
+    [ -e "$OWNER_PATH" ] || [ -L "$OWNER_PATH" ] || continue
     log_event_at "$WORK" guard hook=protect-paths decision=deny class=write-once target="+$p"
     cat >&2 <<MSG
 Запрещено: $FILE_PATH попадает под шаблон '$p' — записывается один раз.

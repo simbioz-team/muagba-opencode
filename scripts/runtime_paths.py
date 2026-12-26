@@ -48,20 +48,27 @@ class RuntimePaths:
     def __init__(self, cwd: str | Path):
         root = Path(cwd).resolve()
         top = git(root, "rev-parse", "--show-toplevel")
-        in_git = top.returncode == 0
-        self.tree = Path(top.stdout.decode().removesuffix("\n")).resolve() if in_git else next(
-            (d for d in (root, *root.parents) if (d / ".opencode").is_dir() or
-             (d / ".muagba/manifest.json").is_file()), root,
-        )
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        git_metadata = top.returncode != 0 and common.returncode == 0 and common.stdout
+        in_git = top.returncode == 0 or bool(git_metadata)
+        if top.returncode == 0:
+            self.tree = Path(top.stdout.decode().removesuffix("\n")).resolve()
+        elif git_metadata:
+            self.tree = root
+        else:
+            self.tree = next((d for d in (root, *root.parents) if (d / ".opencode").is_dir() or
+                              (d / ".muagba/manifest.json").is_file()), root)
         if in_git:
             result = git(self.tree, "worktree", "list", "--porcelain", "-z")
             fields = result.stdout.decode().split("\0")
             trees = [Path(f.removeprefix("worktree ")).resolve() for f in fields if f.startswith("worktree ")]
-            if result.returncode or not trees:
+            if result.returncode or not trees or common.returncode or not common.stdout:
                 # Never silently fall back to writing shared data into a removable tree.
                 raise OSError(f"{self.tree}: cannot resolve primary Git worktree")
+            self.common = Path(common.stdout.decode().removesuffix("\n")).resolve()
         else:
             trees = [self.tree]
+            self.common = None
         self.project = trees[0]
         self.trees = list(dict.fromkeys(trees))
         self.legacy = list(dict.fromkeys(d for tree in trees for d in legacy_logs(tree)))
@@ -80,21 +87,23 @@ class RuntimePaths:
                 return path
         return None
 
-    def history(self, category: str, name: str) -> list[Path]:
+    def candidates(self, category: str, name: str) -> list[Path]:
         paths = [self.shared_file(category, name)]
         paths.extend(tree / ".muagba/runtime" / category / name for tree in self.trees)
         paths.extend(d / name for d in self.legacy)
-        paths = [p for p in paths if p.resolve() == p]
         return list(dict.fromkeys(paths))
+
+    def history(self, category: str, name: str) -> list[Path]:
+        return [p for p in self.candidates(category, name) if p.resolve() == p]
 
     def execution(self) -> tuple[Path, list[Path]]:
         name = "execution.json"
         # A durable legacy state is still the authoritative file, with its
-        # existing lock. No copy, merge or new lock namespace on upgrade.
+        # existing per-file lock as well as the new repository-wide lock.
         candidates = [d / name for d in legacy_logs(self.project)]
         file = next((p for p in candidates if p.exists() or p.with_suffix(".json.lock").exists()),
                     self.shared_file("orchestration", name))
-        return storage_path(file), [p for p in self.history("orchestration", name) if p != file]
+        return file, [p for p in self.candidates("orchestration", name) if p != file]
 
     def check_reports(self, revision: str) -> Path:
         if self.local:
@@ -122,16 +131,23 @@ class RuntimePaths:
             dirs.extend(legacy_logs(origin))
         return list(dict.fromkeys([*paths, *(d / "progress" / f"{sid}.json" for d in dirs)]))
 
-    def plugin_paths(self) -> dict:
+    def execution_paths(self) -> dict:
         execution, other_executions = self.execution()
         return {
-            "journal": self.journal(),
-            "morning": self.journal("morning.md"),
-            "localSettings": self.local_settings,
             "execution": execution,
             "otherExecutions": other_executions,
-            "usage": storage_path(self.shared_file("usage", "usage.jsonl")),
-            "usageHistory": self.history("usage", "usage.jsonl"),
+            "usage": self.shared_file("usage", "usage.jsonl"),
+            "usageHistory": self.candidates("usage", "usage.jsonl"),
+        }
+
+    def plugin_paths(self) -> dict:
+        return {
+            **self.execution_paths(),
+            "journal": self.journal(),
+            "morning": self.journal("morning.md"),
+            "project": self.project,
+            "localSettings": self.local_settings,
+            "commonLock": self.common / "muagba-orchestration.lock" if self.common else None,
         }
 
 
@@ -191,6 +207,11 @@ def main() -> None:
     paths = RuntimePaths(cwd)
     if action == "plugin":
         print(json.dumps(paths.plugin_paths(), default=str))
+    elif action == "execution":
+        print(json.dumps(paths.execution_paths(), default=str))
+    elif action == "compaction":
+        path = paths.journal("compact")
+        print(json.dumps(str(path) if path is not None else None))
     elif action == "check-reports":
         print(json.dumps(str(paths.check_reports(*args))))
     elif action == "journal":

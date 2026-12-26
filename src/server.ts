@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
 import { runtimePaths } from "./shared/runtime-paths.ts"
+import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { claudeToolInput, runScript } from "./adapter"
 import { nightDenied, nightAllowed } from "./night"
@@ -1209,9 +1210,10 @@ export default Plugin.define({
               ...known,
               parentID: info?.parentID ?? known.parentID,
               agent: info?.agent ?? known.agent,
-              location: info?.location?.directory ?? root,
+              location: info?.location?.directory ?? known.location ?? root,
             }
             logEvent("turn", {
+              cwd: meta.location,
               session_id: sessionID,
               parent_id: meta.parentID,
               agent_type: meta.agent,
@@ -1283,13 +1285,15 @@ export default Plugin.define({
 
           if (e.type === "session.compaction.ended") {
             if (data.sessionID) {
-              logEvent("compact", { session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
-              const compactDir = join(agentDir(root), "logs", "compact")
-              if (existsSync(compactDir) && data.text) {
+              const info = await ctx.session.get({sessionID: data.sessionID}).catch(() => undefined)
+              if (!info || info.projectID !== projectID) continue
+              const cwd = e.location?.directory ?? info.location?.directory ?? root
+              logEvent("compact", { cwd, session_id: data.sessionID, reason: data.reason, tokens: data.tokens })
+              if (typeof data.text === "string") {
                 try {
-                  appendFileSync(join(compactDir, `${data.sessionID}.md`), String(data.text))
+                  archiveCompaction(cwd, data.sessionID, e.id, data.text)
                 } catch {
-                  // ignore
+                  logEvent("compact_archive_failed", {cwd, session_id: data.sessionID})
                 }
               }
               try {

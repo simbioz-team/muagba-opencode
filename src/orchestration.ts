@@ -1,10 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, appendFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { createHash, randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
 import type { RuntimePaths } from "./shared/runtime-paths.ts"
+import { orchestrationStore } from "./shared/orchestration-store.ts"
 
 export type Step = Work & {
   id: string; parent?: string; title: string; needs?: string[]
@@ -53,55 +52,15 @@ function validate(steps: Step[]) {
 }
 
 export function orchestration(dir: string, paths?: RuntimePaths) {
-  const logs = join(dir, "logs")
-  const file = paths?.execution ?? join(logs, "execution.json")
-  const usageFile = paths?.usage ?? join(logs, "usage.jsonl")
-  const otherFiles = paths?.otherExecutions ?? []
-  const readIfPresent = (path: string): string | undefined => {
-    try {
-      return readFileSync(path, "utf8")
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-      return undefined
-    }
-  }
-  const readState = (path: string): State => {
-    const text = readIfPresent(path)
-    return text === undefined ? { runs: [] } : JSON.parse(text)
-  }
-  const load = () => readState(file)
-  const loadHistory = (): State => ({ runs: [file, ...otherFiles].flatMap(path => readState(path).runs) })
-  const loadUsage = (): Usage[] => (paths?.usageHistory ?? [usageFile]).flatMap(path => {
-    const text = readIfPresent(path)
-    if (text === undefined) return []
-    const lines = text.split("\n")
-    return lines.flatMap((line, index) => {
-      if (!line) return []
-      try {
-        return [JSON.parse(line)]
-      } catch (error) {
-        // A concurrent append can leave a partial last line in this snapshot.
-        if (index === lines.length - 1) return []
-        throw error
-      }
-    })
+  const store = orchestrationStore<Run, Usage>(dir, paths, (row): row is Run => {
+    const run = row as Run | null
+    return !!run && scopeKeys.every(key => typeof run[key] === "string")
+      && typeof run.coordinator === "string"
+      && Array.isArray(run.steps) && run.steps.every(step =>
+        step && typeof step.id === "string" && Array.isArray(step.attempts) && step.attempts.every(attempt =>
+          attempt && typeof attempt.status === "string" && typeof attempt.route?.agent === "string"))
   })
-  // No async work inside a transaction. Reserve the attempt before creating a tree/session.
-  function update<T>(fn: (state: State) => T) {
-    const divergent = otherFiles.find(path => existsSync(path) || existsSync(path + ".lock"))
-    if (divergent) throw new Error(`Multiple orchestration stores: ${divergent}. Preserve and reconcile legacy state before updating.`)
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    const lock = file + ".lock"
-    writeFileSync(lock, String(process.pid), { flag: "wx" })
-    try {
-      const state = load()
-      const result = fn(state)
-      const tmp = `${file}.${randomUUID()}`
-      writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 })
-      renameSync(tmp, file)
-      return result
-    } finally { unlinkSync(lock) }
-  }
+  const {read: loadHistory, update} = store
   function find(state: State, scope: Scope, coordinator: string) {
     const run = state.runs.find(r => same(r, scope) && r.coordinator === coordinator)
     if (!run) throw new Error("Unknown run for this coordinator")
@@ -130,13 +89,10 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     const run = state.runs.find(r => !r.closed && r.coordinator === sessionID)
     if (run) return { ...scopeOf(run), step: "orchestration", attempt: 1, sessionID, role: "coordinator" }
   }
-  const collect = usageCollector(binding, row => {
-    mkdirSync(dirname(usageFile), { recursive: true, mode: 0o700 })
-    appendFileSync(usageFile, JSON.stringify(row) + "\n", {mode: 0o600})
-  })
+  const collect = usageCollector(binding, store.appendUsage)
   return {
     collect,
-    snapshot: () => ({ runs: loadHistory().runs, usage: loadUsage() }),
+    snapshot: store.snapshot,
     worker: (id: string) => worker(loadHistory(), id),
     assertManagedDispatch(tool: string, sessionID: string) {
       if (tool !== "subagent" && tool !== "muagba_dispatch") return
@@ -231,7 +187,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
       })
     },
     finish(sessionID: string, outcome: "checking" | "failed" | "blocked", gate?: string, head?: string, gateFailure?: GateFailure) {
-      if (!existsSync(file) || !active(worker(load(), sessionID)?.attempt)) return
+      if (!active(worker(loadHistory(), sessionID)?.attempt)) return
       update(state => {
         const w = worker(state, sessionID)
         if (w && active(w.attempt)) Object.assign(w.attempt, { status: outcome, ended: Date.now(), gate, head, gateFailure })
@@ -240,12 +196,16 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     stats(filter: UsageFilter, format: string, prices?: Prices) {
       const parents = new Map<string, string>()
       const steps = new Map<string, Step>()
-      for (const r of load().runs) for (const s of r.steps) {
+      const {runs, usage} = store.snapshot()
+      // Canonical records come first. A duplicate legacy scope cannot
+      // overwrite the known title or parent of that run's steps.
+      for (const r of runs) for (const s of r.steps) {
         const key = JSON.stringify([r.task,r.assignment,r.run,s.id])
+        if (steps.has(key)) continue
         if (s.parent) parents.set(key, s.parent)
         steps.set(key, s)
       }
-      const result = report(loadUsage(), parents, filter, prices)
+      const result = report(usage, parents, filter, prices)
       if (format === "csv") return csv(result.calls)
       for (const group of result.groups) {
         if (group.dimension !== "step") continue

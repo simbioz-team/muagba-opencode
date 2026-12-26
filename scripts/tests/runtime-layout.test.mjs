@@ -118,6 +118,9 @@ test("worktrees share journals, costs and state, not reports or sessions", async
   assert.match(readFileSync(journal, "utf8"), /linked-2/)
   assert.equal(rootEngine.snapshot().runs[0].coordinator, "linked-1")
   assert.deepEqual(rootEngine.snapshot().usage.map(row => row.id).sort(), ["cost", "legacy"])
+  assert.equal(workerEngine.control(scope, "linked-1", "pause", {}).paused, true)
+  assert.equal(rootEngine.control(scope, "linked-1", "status", {}).paused, true)
+  assert.equal(existsSync(linked), false, "an already-running engine must not recreate its deleted worktree")
   assert.equal(existsSync(join(foreign, ".muagba")), false)
 })
 
@@ -158,4 +161,93 @@ test("legacy state is read in place; cleanup preserves a worktree with its own h
   assert.equal(existsSync(scratch), false)
   assert.equal(readFileSync(oldUsage, "utf8"), '{"id":"legacy-linked"}\n')
   assert.ok(existsSync(oldState))
+})
+
+test("live engines discover late legacy stores, sharing a lock in the real Git common dir", (t) => {
+  const tmp = mkdtempSync(join(realpathSync(tmpdir()), "muagba-live-stores-"))
+  t.after(() => rmSync(tmp, {recursive: true, force: true}))
+  const main = join(tmp, "main")
+  const worker = join(tmp, "worker")
+  const late = join(tmp, "late")
+  const broken = join(tmp, "broken")
+  const common = join(tmp, "git-metadata")
+  mkdirSync(main)
+  git(main, "init", "-q", "--separate-git-dir", common)
+  put(join(main, ".muagba/manifest.json"), "{}")
+  put(join(main, ".gitignore"), "/.muagba/runtime/\n")
+  git(main, "add", ".")
+  git(main, "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "fixture")
+  git(main, "worktree", "add", "--detach", worker)
+  const engine = orchestration(join(main, ".opencode"), runtimePaths(main))
+  const second = orchestration(join(worker, ".opencode"), runtimePaths(worker))
+  const scope = {task: "T", assignment: "A", run: "active"}
+  const steps = [{id: "review", title: "review", kind: "review", risk: []}]
+  engine.control(scope, "main-sid", "plan", {steps})
+
+  const lock = join(common, "muagba-orchestration.lock")
+  put(lock, "other-writer")
+  try {
+    assert.throws(() => second.control(scope, "main-sid", "pause", {}), {code: "EEXIST"})
+    assert.equal(engine.control(scope, "main-sid", "status", {}).paused, false)
+    assert.equal(readFileSync(lock, "utf8"), "other-writer")
+  } finally {
+    unlinkSync(lock)
+  }
+
+  git(main, "worktree", "add", "--detach", late)
+  git(main, "worktree", "add", "--detach", broken)
+  const legacy = {...scope, run: "legacy"}
+  const legacyState = join(late, ".opencode/logs/execution.json")
+  const badState = join(broken, ".opencode/logs/execution.json")
+  put(legacyState, JSON.stringify({runs: [{
+    ...legacy, coordinator: "old-sid", steps: [
+      {id: "parent", title: "Legacy group", attempts: []},
+      {id: "child", title: "Historical title", parent: "parent", attempts: []},
+    ],
+  }]}))
+  put(badState, "{truncated")
+  put(join(late, ".opencode/logs/usage.jsonl"), JSON.stringify({
+    ...legacy, step: "child", id: "legacy-cost", cost: 0.02,
+    input: 5, output: 2, reasoning: 1, read: 0, write: 0,
+  }) + "\n")
+  put(join(broken, ".opencode/logs/usage.jsonl"), "garbage\n")
+
+  assert.equal(second.control(legacy, "old-sid", "status", {}).run, "legacy")
+  assert.deepEqual(engine.snapshot().runs.map(row => row.run), ["active", "legacy"])
+  const stats = JSON.parse(engine.stats({}, "detail"))
+  const [parent, child] = ["parent", "child"].map(id =>
+    stats.groups.find(group => group.dimension === "step" && group.key.at(-1) === id))
+  assert.equal(parent.title, "Legacy group")
+  assert.equal(parent.recordedUSD, 0.02)
+  assert.equal(parent.tokens, 8)
+  assert.equal(child.title, "Historical title")
+  assert.equal(child.parent, "parent")
+  assert.throws(() => engine.control(scope, "main-sid", "pause", {}), /Multiple orchestration stores/)
+  assert.equal(second.control(scope, "main-sid", "status", {}).paused, false)
+  assert.equal(readFileSync(badState, "utf8"), "{truncated")
+})
+
+test("write-once checks a cwd-relative path without touching the protected file", async (t) => {
+  const tmp = mkdtempSync(join(realpathSync(tmpdir()), "muagba-write-once-"))
+  t.after(() => rmSync(tmp, {recursive: true, force: true}))
+  const main = join(tmp, "main")
+  const worker = join(tmp, "worker")
+  mkdirSync(main)
+  git(main, "init", "-q")
+  put(join(main, ".opencode/protected-paths.txt"), "+sealed/\n")
+  put(join(main, "sealed/existing.txt"), "unchanged")
+  git(main, "add", ".")
+  git(main, "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "fixture")
+  git(main, "worktree", "add", "--detach", worker)
+  const run = (processCwd, file) => exec("bash", [
+    "-c", 'printf "%s" "$1" | bash "$2"', "fixture",
+    JSON.stringify({cwd: join(worker, "sealed"), tool_input: {file_path: file}}),
+    join(scripts, "protect-paths.sh"),
+  ], {cwd: processCwd, env: {...process.env, MUAGBA_NO_LOG: "1"}})
+  for (const dir of [tmp, main, worker]) {
+    await assert.rejects(run(dir, "existing.txt"), {code: 2})
+    await run(dir, "new.txt")
+  }
+  assert.equal(readFileSync(join(worker, "sealed/existing.txt"), "utf8"), "unchanged")
+  assert.equal(existsSync(join(worker, "sealed/new.txt")), false)
 })

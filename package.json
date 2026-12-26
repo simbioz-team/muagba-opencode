@@ -20,6 +20,7 @@
     "sync",
     "night",
     "template",
+    "template/.gitignore",
     "pyproject.toml",
     "uv.lock",
     "docs",
