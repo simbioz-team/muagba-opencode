@@ -1,0 +1,21 @@
+# Группы проверок
+#
+# Укажите только изменения относительно базовых настроек MUAGBA.
+# Базовые настройки: ../defaults/checks/groups.yaml
+#
+# Пример:
+# quick: [repository, documentation]
+#
+
+# Состав full плюс проверка пакета; scheduled остаётся на full.
+release:
+  - repository
+  - documentation
+  - question-bank
+  - typescript
+  - lint
+  - node-tests
+  - python-tests
+  - shell-and-hooks
+  - template-sync
+  - release-package

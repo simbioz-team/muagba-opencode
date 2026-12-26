@@ -1,7 +1,6 @@
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, lstatSync, realpathSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
-import { agentDir } from "./config.ts"
 
 export type PolicyDecision = { decision: "allow" | "ask" | "deny"; reason: string }
 
@@ -89,26 +88,18 @@ export function onlyShellFallback(cmd:string, rules:Rule[]) {
   return !rules.slice(offset+1).some(r => shellMatches(cmd,r))
 }
 
-export function simpleFeaturePush(command:string) {
-  return /^git push (?:-u |--set-upstream )?origin (?:feature|fix|docs|chore|hotfix)\/[\w.-]+$/.test(command)
-}
-
-// This only checks Git and the hook. The caller must also verify the Location rules.
-export function registeredPushWorktree(root:string, cwd:string, policy:string) {
+// The caller must also verify the Location rules.
+export function registeredPushWorktree(root:string, cwd:string) {
   if (root === cwd) return false
   const git = (dir:string, ...args:string[]) => execFileSync("git",["-C",dir,...args],{
     encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"],
   })
-  const present = (path:string) => !!lstatSync(path,{throwIfNoEntry:false})
   try {
     if (realpathSync.native(cwd) !== cwd) return false
     const records = git(root,"worktree","list","--porcelain","-z").split("\0\0")
     if (!records.some(r => r.startsWith(`worktree ${cwd}\0`) && !r.includes("\0prunable"))) return false
     if (git(cwd,"rev-parse","--path-format=absolute","--git-common-dir").trimEnd() !== join(root,".git"))
       return false
-    const localPolicy = join(agentDir(cwd),"hooks","branch_policy.py")
-    if (present(localPolicy) && (realpathSync.native(localPolicy) !== localPolicy ||
-        !lstatSync(localPolicy).isFile() || !readFileSync(localPolicy).equals(readFileSync(policy)))) return false
     if (git(root,"config","--null","--list") !== git(cwd,"config","--null","--list")) return false
     const origin = git(root,"remote","get-url","--push","--all","origin")
     return /^[^\r\n]+\n$/.test(origin) && git(cwd,"remote","get-url","--push","--all","origin") === origin
@@ -116,7 +107,7 @@ export function registeredPushWorktree(root:string, cwd:string, policy:string) {
 }
 
 // Changing workdir does not load another Location's permissions.
-export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
+export function inheritedPushWorktree(root:string, cwd:string) {
   if (!cwd.startsWith(root+sep)) return false
   try {
     for (let dir = cwd; relative(root,dir); dir = dirname(dir)) {
@@ -124,7 +115,7 @@ export function inheritedPushWorktree(root:string, cwd:string, policy:string) {
         if (["opencode.json","opencode.jsonc"].some(file=>lstatSync(join(local,file),{throwIfNoEntry:false}))) return false
       if (["agents","agent"].some(name=>lstatSync(join(dir,".opencode",name),{throwIfNoEntry:false}))) return false
     }
-    return registeredPushWorktree(root,cwd,policy)
+    return registeredPushWorktree(root,cwd)
   } catch { return false }
 }
 
@@ -137,12 +128,10 @@ export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
   if (!coordinator) return "ask"
   // The trusted branch hook delegates publication to build; a project
   // override still wins over the base fallback.
-  const remote = /^(git push|gh pr create|gh pr merge) /.exec(cmd)?.[1]
+  const remote = /^(git push|gh pr create|gh pr merge)(?: |$)/.exec(cmd)?.[1]
   if (remote && branch === "allow" && (rule?.effect === "allow" ||
       rule?.resource === remote+" *" && rule.action === "shell" ||
       useBasePublication && onlyShellFallback(cmd,rules))) {
-    if (remote === "git push")
-      return simpleFeaturePush(cmd) ? "allow" : "ask"
     return "allow"
   }
   if (rule?.effect === "allow" && (/^git add (?:-- )?(?:\.|[\w][\w./-]*)$/.test(cmd) ||
@@ -151,6 +140,7 @@ export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
 }
 type Options = {
   cwd: string; env?: Record<string, string | undefined>
+  command?: string
   // OpenCode supplies one aggregate effect. An allow on push may discharge
   // only its own question, never an unknown neighbour's.
   local?: (command: string, branch: Effect | undefined) => Effect
@@ -182,9 +172,12 @@ function runPolicy(script: string, input: string, cwd: string,
   })
 }
 
-// Проектная политика веток — образец в `.opencode/hooks/branch_policy.py`.
-// Файла нет — правила нет: схему веток проект выбирает сам. Из нескольких
-// простых команд берётся самая строгая.
+export function isPublicationCommand(command: string): boolean {
+  return /\b(?:push|pr\s+(?:merge|create))\b/.test(command)
+}
+
+// The live hook passes the whole shell command to the single validator.
+// The resource-only form remains useful for evaluating individual requests.
 export async function evaluateBranchPolicy(
   policy: string,
   resources: string[],
@@ -192,10 +185,10 @@ export async function evaluateBranchPolicy(
 ): Promise<PolicyDecision | null> {
   if (!existsSync(policy)) return null
   let best: PolicyDecision | null = null
-  const parts = resources.flatMap(r => shellParts(r) ?? [r])
-  const publication = parts.some(p => /\b(?:push|gh pr (?:merge|create))\b/.test(p))
+  const parts = options.command === undefined ? resources.flatMap(r => shellParts(r) ?? [r]) : [options.command]
+  const publication = parts.some(isPublicationCommand)
   for (const resource of parts) {
-    const command = resource.replace(/ +2>&1$/, "")
+    const command = options.command === undefined ? resource.replace(/ +2>&1$/, "") : resource
     const result = await runPolicy(
       policy,
       JSON.stringify({

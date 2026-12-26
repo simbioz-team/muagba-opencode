@@ -1,11 +1,16 @@
 import assert from "node:assert/strict"
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
+import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs"
 import {execFileSync} from "node:child_process"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
+import test from "node:test"
+import {runInThisContext} from "node:vm"
 import {orchestration} from "../../src/orchestration.ts"
 import {route} from "../../src/routing.ts"
-import {managed} from "../../src/managed.ts"
+import {managed, directDispatch} from "../../src/managed.ts"
+import {orchestrationDefinitions} from "../../src/orchestration/configuration.ts"
+import {initializeProjectConfiguration} from "../../src/configuration/index.ts"
+import {configurationSetupTool} from "../../src/configuration/setup.ts"
 
 const catalog = ["cheap","deep"].map(id => ({
   providerID:"p",id,capabilities:{tools:true},variants:[{id:"low"},{id:"high"}],limit:{context:8000},
@@ -39,6 +44,22 @@ assert.throws(() => route(presets,mixedCatalog,work,false,"missing"), /Unknown r
 assert.throws(() => route({...presets,active:"missing"},mixedCatalog,work), /Unknown routing preset/)
 const dir = mkdtempSync(join(tmpdir(),"muagba-orchestration-"))
 try {
+  await test("initial project setup records all orchestration defaults and creates override files", async () => {
+    const root = join(dir, "setup")
+    const definitions = orchestrationDefinitions()
+    const tool = configurationSetupTool(root, orchestrationDefinitions)
+    const {schemaVersions} = JSON.parse((await tool.execute()).content)
+    assert.deepEqual(Object.keys(schemaVersions).sort(), ["config.yaml", ...definitions.map(definition => definition.path)].sort())
+    for (const definition of definitions) {
+      const {path, defaults} = definition
+      assert.equal(readFileSync(join(root, ".muagba", "defaults", path), "utf8"), defaults)
+      assert.ok(readFileSync(join(root, ".muagba", path), "utf8").includes(`../defaults/${path}`))
+    }
+
+    const existing = join(dir, "setup-existing")
+    const previous = await configurationSetupTool(existing).execute()
+    assert.deepEqual(await configurationSetupTool(existing, orchestrationDefinitions).execute(), previous)
+  })
   let e = orchestration(dir)
   const scope = {task:"T",assignment:"A",run:"R"}
   const steps = ["S03","S03.01","S03.02"].map((id,i) => ({
@@ -125,7 +146,7 @@ try {
     occupied:{...parent},
     otherLocation:{...parent,location:{directory:dir}},
   }
-  let child, sessions = 0, prompts = 0, mismatch = true
+  let child, sessions = 0, prompts = 0, mismatch = true, lastPrompt
   let worktreeWait, returnedDirectory, afterMove, loseAcknowledgement
   let worktreesCreated = 0
   const ctx = {
@@ -150,9 +171,10 @@ try {
         return child
       },
       move:async({directory})=>{child.location={directory}; afterMove?.(directory)},
-      prompt:async()=>{
+      prompt:async({text})=>{
+        lastPrompt = text
         prompts++
-        if (loseAcknowledgement) throw new Error("Transport closed")
+        if (loseAcknowledgement) throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})
       },
     },
   }
@@ -165,6 +187,12 @@ try {
   await run("plan",{steps:[steps[0]]})
   const base = git(root,"rev-parse","HEAD")
   const job = {step:"S03",prompt:"create result",branch:"fix/test1",base}
+  const permissionsFile = join(root,".opencode/permissions.json")
+  writeFileSync(permissionsFile,"{broken")
+  await assert.rejects(run("dispatch",job),/Invalid JSON: .*permissions\.json/)
+  assert.deepEqual((await run("status")).steps[0].attempts,[])
+  assert.equal(worktreesCreated,0)
+  rmSync(permissionsFile)
   await assert.rejects(run("dispatch",{...job,base:undefined}),/expected Git base/)
   await assert.rejects(run("dispatch",{...job,base:"nonexistent"}),/rev-parse/)
   git(root,"branch","fix/existing")
@@ -251,6 +279,7 @@ try {
   const pendingDispatch = recover("dispatch",{...job,branch:"fix/recovered-start"})
   try {
     await worktreeWait.entered.promise
+    managed(ctx,root,async()=>catalog).engine.recoverStart(recoveryScope,"boss",job.step,2)
     const active = (await recover("resume")).steps[0].attempts[1]
     assert.equal(active.status,"starting")
     assert.equal(prompts,beforeRecovery)
@@ -319,6 +348,234 @@ try {
   child.outcome = "failed"
   assert.equal((await uncertain("resume")).steps[0].attempts[0].status,"failed")
   await uncertain("close",{evidence:"Worker subsequently stopped"})
+
+  const rejections = [{status:401},{_tag:"UnauthorizedError"},{status:403},{_tag:"ForbiddenError"},
+    {_tag:"InvalidRequestError"},{_tag:"LocationNotFoundError"},{_tag:"SessionNotFoundError"},
+    {_tag:"SkillLoadError"},{_tag:"ConflictError"}]
+  for (const [index, rejection] of rejections.entries()) {
+    const denied = (action,body={}) => run(action,{...scope,run:`denied-${index}`,...body})
+    await denied("plan",{steps:[steps[0]]})
+    const savedPrompt = ctx.session.prompt
+    ctx.session.prompt = async () => { throw Object.assign(Error("Rejected"),rejection) }
+    await assert.rejects(denied("dispatch",{...job,branch:`fix/denied-${index}`}),/Rejected/)
+    ctx.session.prompt = savedPrompt
+    assert.equal((await denied("status")).steps[0].attempts[0].status,"failed",JSON.stringify(rejection))
+    await denied("close",{evidence:"Delivery explicitly rejected"})
+  }
+
+  // The actual managed tools read project YAML on an isolated Git project.
+  const yamlRoot = join(root,".muagba/orchestration")
+  mkdirSync(yamlRoot,{recursive:true})
+  const yaml = (name, value) => writeFileSync(join(yamlRoot,`${name}.yaml`),value)
+  yaml("config","maxPlanSteps: 3\n")
+  yaml("execution","maxAttempts: 2\n")
+  yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 1\n")
+  yaml("acceptance","reuseVerifiedEvidence: false\n")
+  yaml("parallelism","workers: 1\n")
+  yaml("reporting","detail: full\nsections: [review, acceptance]\n")
+  const yamlRouting = `active: team
+presets:
+  team:
+    profiles:
+      standard:
+        normal: [p/cheap#high]
+      advanced:
+        high: [p/deep#high]
+      expert:
+        high: [p/deep#high]
+`
+  yaml("routing",yamlRouting)
+  const yamlRun = (action,body={}) => run(action,{...body,run:"yaml"})
+  const preview = async input => JSON.parse((await tools.muagba_route.execute(input)).content)
+  assert.equal((await preview(work)).model.variant,"high")
+  rmSync(join(yamlRoot,"routing.yaml"))
+  assert.equal((await preview(work)).model.variant,"low") // Other YAML files don't disable legacy model fallback.
+  yaml("routing",yamlRouting + "roles:\n  implementation: implementer-deep\n")
+  assert.equal((await preview(work)).agent,"implementer-deep")
+  yaml("routing",yamlRouting + "roles:\n  implementation: reviewer\n")
+  await assert.rejects(preview(work),/routing\.yaml.*implementation/)
+  yaml("routing",yamlRouting)
+  yaml("acceptance","required: false\n")
+  await assert.rejects(preview(work),/acceptance\.yaml.*required/)
+  yaml("acceptance","reuseVerifiedEvidence: false\n")
+  assert.equal((await preview({kind:"review",risk:[]})).agent,"reviewer-deep")
+  assert.equal((await preview({kind:"review",risk:["transactions"]})).agent,"reviewer-deep")
+  const review = {id:"review",title:"Review",kind:"review",risk:[],needs:["S03"]}
+  const acceptance = {id:"acceptance",title:"Accept",kind:"acceptance",risk:[],needs:["review"]}
+  await assert.rejects(yamlRun("plan",{steps:[steps[0],review,acceptance,{...acceptance,id:"extra"}]}),/1–3 steps/)
+  const otherStep = {...steps[0],id:"S04",resources:["other.ts"]}
+  await yamlRun("plan",{steps:[steps[0],review,acceptance]})
+  const parallelScope = {...scope,task:"parallel",run:"yaml"}
+  const parallel = async (action, body={}) => JSON.parse((await tools.muagba_run.execute(
+    {...parallelScope,action,...body},{sessionID:"unrelated"})).content)
+  await parallel("plan",{steps:[otherStep]})
+  const legacyFile = join(root,".opencode/routing.json")
+  writeFileSync(legacyFile,"{inactive-legacy")
+  yaml("routing","presets: [bad]\n")
+  await assert.rejects(yamlRun("dispatch",{...job,branch:"fix/yaml-writer"}),/routing\.yaml.*presets/)
+  assert.deepEqual((await yamlRun("status")).steps[0].attempts,[])
+  yaml("routing",yamlRouting)
+  const directSessions = new Map()
+  const originalGet = ctx.session.get
+  ctx.session.get = args => directSessions.get(args.sessionID) ?? originalGet(args)
+  const directCtx = {...ctx, session:{
+    get:async ({sessionID}) => directSessions.get(sessionID),
+    prompt:async ({sessionID}) => {
+      if (sessionID.startsWith("rejected-"))
+        throw Object.assign(Error("Rejected"),rejections[Number(sessionID.slice("rejected-".length))])
+      directSessions.set(sessionID,{id:sessionID,projectID:"project",time:{busy:1}})
+      if (sessionID === "lost") throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})
+    },
+  }}
+  const direct = directDispatch(directCtx,root,plugin.engine)
+  const launch = id => direct.run(prompt => prompt(id,"read"))
+  const start = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const pendingDirect = direct.run(async prompt => {
+    entered.resolve()
+    await start.promise
+    await prompt("background","read")
+  })
+  await entered.promise
+  await assert.rejects(launch("extra"),/limit/)
+  await assert.rejects(yamlRun("dispatch",{...job,branch:"fix/yaml-writer"}),/limit/)
+  start.resolve()
+  await pendingDirect
+  const another = directDispatch(directCtx,root)
+  await assert.rejects(another.run(async () => assert.fail("started")),/limit/)
+  yaml("parallelism","workers: 2\n")
+  await assert.rejects(launch("lost"),/Transport closed/)
+  await assert.rejects(launch("extra"),/limit/)
+  await another.finish("lost")
+  yaml("parallelism","workers: 1\n")
+  await assert.rejects(launch("extra"),/limit/)
+  Object.assign(directSessions.get("background"),{outcome:"succeeded",time:{busy:1,idle:2}})
+  await assert.rejects(direct.run(async () => { throw Error("setup failed") }),/setup failed/)
+  for (const [index, rejection] of rejections.entries()) {
+    await assert.rejects(launch(`rejected-${index}`),/Rejected/)
+    assert.deepEqual(plugin.engine.directWorkers(),[],JSON.stringify(rejection))
+  }
+  await launch("done")
+  Object.assign(directSessions.get("done"),{outcome:"interrupted",time:{busy:1,idle:2}})
+  const yamlWrite = await yamlRun("dispatch",{...job,branch:"fix/yaml-writer"})
+  await assert.rejects(launch("extra"),/limit/)
+  const parallelJob = {...job,step:"S04"}
+  await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel"}), /limit/)
+  await assert.rejects(yamlRun("dispatch",{...job,step:"review",branch:undefined}),/not ready/)
+  yaml("routing","presets: [bad]\n")
+  await assert.rejects(preview(work),/routing\.yaml.*presets/)
+  assert.equal((await yamlRun("status")).steps[0].attempts[0].route.model.variant,"high")
+  renameSync(yamlRoot,join(dir,"profiles-removed"))
+  renameSync(legacyFile,join(dir,"legacy-removed"))
+  const reloaded = managed(ctx,root,async()=>catalog)
+  const reloadedScope = {...scope,run:"yaml"}
+  assert.throws(() => reloaded.engine.assertManagedDispatch("subagent","boss"),/Use muagba_run/)
+  assert.equal(reloaded.engine.control(reloadedScope,"boss","status",{}).steps[0].attempts[0].status,"running")
+  writeFileSync(join(yamlWrite.directory,"result.txt"),"yaml result")
+  git(yamlWrite.directory,"add","result.txt")
+  git(yamlWrite.directory,"commit","-qm","yaml result")
+  assert.equal(await reloaded.complete(yamlWrite.sessionID,child),true)
+  await yamlRun("accept",{step:"S03",attempt:1,evidence:"verified YAML change"})
+  renameSync(join(dir,"profiles-removed"),yamlRoot)
+  renameSync(join(dir,"legacy-removed"),legacyFile)
+  yaml("routing",yamlRouting)
+  // With a higher rework limit, the separate attempts cap still applies.
+  yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 3\n")
+  mismatch = true
+  for (const attempt of [1,2]) {
+    await assert.rejects(parallel("dispatch",{...parallelJob,branch:`fix/yaml-parallel-${attempt}`}),/Unexpected child/)
+    await parallel("rework",{step:"S04",attempt,reason:"infrastructure",evidence:"model mismatch"})
+  }
+  await assert.rejects(parallel("dispatch",{...parallelJob,branch:"fix/yaml-parallel-3"}),/limit/)
+  await parallel("close",{evidence:"Attempt limit confirmed"})
+  mismatch = false
+  yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 0\n")
+  const reviewJob = {step:"review",prompt:"Independent review",base:git(yamlWrite.directory,"rev-parse","HEAD")}
+  for (const attempt of [1,2]) {
+    const assigned = await yamlRun("dispatch",reviewJob)
+    assert.equal(assigned.agent,"reviewer-deep")
+    await plugin.complete(assigned.sessionID,child)
+    if (attempt === 1) {
+      await assert.rejects(yamlRun("rework",{step:"review",attempt,evidence:"done",reason:"infrastructure"}),/rework.*owner/i)
+      yaml("review","normalRole: reviewer-deep\nmaxReworkCycles: 1\n")
+      await yamlRun("rework",{step:"review",attempt,evidence:"Need a second review"})
+    }
+    else await assert.rejects(yamlRun("rework",{step:"review",attempt,evidence:"Still unclear"}),/rework.*owner/i)
+  }
+  await yamlRun("accept",{step:"review",attempt:2,evidence:"independent review passed"})
+  const acceptedJob = await yamlRun("dispatch",{...reviewJob,step:"acceptance",prompt:"Check agreed criteria"})
+  assert.equal(acceptedJob.agent,"acceptance")
+  assert.match(lastPrompt,/Do not reuse previous verification/)
+  await plugin.complete(acceptedJob.sessionID,child)
+  await yamlRun("accept",{step:"acceptance",attempt:1,evidence:"criteria checked independently"})
+  const payload = {summary:{done:"Implemented YAML",checked:"Targeted tests passed"},
+    pull_request:"https://github.com/acme/project/pull/42"}
+  const detailed = await yamlRun("report",payload)
+  assert.equal(detailed.complete,true)
+  assert.equal(detailed.handoff.pull_request,payload.pull_request)
+  assert.equal(detailed.handoff.summary.done,payload.summary.done)
+  assert.match(detailed.handoff.summary.checked,/Targeted tests passed[\s\S]*criteria checked independently/)
+  assert.equal(detailed.sections.review[0].attempts.length,2)
+  assert.ok(detailed.sections.acceptance)
+  yaml("reporting","detail: summary\nsections: []\n")
+  const terse = await yamlRun("report",payload)
+  assert.deepEqual(terse.sections,{})
+  assert.deepEqual(terse.handoff,detailed.handoff)
+  const source = readFileSync(new URL("../../skills/run/narta-handoff.js",import.meta.url),"utf8")
+  const submit = runInThisContext(`${source}\nsubmitNartaHandoff`)
+  const submission = {...terse.handoff,task_id:"2b6f2500-2399-4aea-a0bf-c07bd37a90b9",idempotency_key:"yaml"}
+  const handoffResult = await submit({submit_for_review:async input => {
+    assert.deepEqual(input,submission)
+    throw new Error("Narta: acceptance criterion not confirmed")
+  }},[submission])
+  assert.equal(handoffResult.complete,false)
+  assert.match(handoffResult.results[0].detail,/acceptance criterion not confirmed/)
+  await yamlRun("close")
+  const batch = (action,body={}) => run(action,{...body,run:"yaml-batch"})
+  await batch("plan",{steps:[steps[0],otherStep]})
+  const batchResult = await batch("advance",{jobs:[
+    {...job,branch:"fix/yaml-batch-1"},
+    {...parallelJob,branch:"fix/yaml-batch-2"},
+  ]})
+  assert.equal(batchResult.filter(item => item.sessionID).length,1)
+  assert.match(batchResult.find(item => item.error).error,/limit/)
+  child.outcome = "failed"
+  await batch("resume")
+  await batch("close",{evidence:"Only one concurrent reservation"})
+  rmSync(yamlRoot,{recursive:true})
+  writeFileSync(legacyFile,JSON.stringify(policy))
+  const unrelatedManifest = join(root,".muagba/manifest.json")
+  writeFileSync(unrelatedManifest,"{broken")
+  assert.equal((await preview(work)).model.variant,"low")
+  rmSync(unrelatedManifest)
+
+  const installed = join(dir,"installed")
+  const installedProfile = join(installed,".muagba/orchestration")
+  mkdirSync(installedProfile,{recursive:true})
+  writeFileSync(join(installedProfile,"routing.yaml"),yamlRouting)
+  const {version} = JSON.parse(readFileSync(new URL("../../package.json",import.meta.url),"utf8"))
+  const installedDefs = orchestrationDefinitions().map(definition => definition.path === "orchestration/review.yaml"
+    ? {...definition,defaults:"normalRole: reviewer-deep\nmaxReworkCycles: 1\n"} : definition)
+  initializeProjectConfiguration(installed,version,installedDefs)
+  const installedTools = {}
+  managed(ctx,installed,async()=>catalog).register({add:t=>{installedTools[t.name]=t}})
+  assert.equal(JSON.parse((await installedTools.muagba_route.execute(work)).content).model.variant,"high")
+  await test("installed orchestration inherits a verified base without a project override",async () => {
+    const optionalOverride = join(installedProfile,"review.yaml")
+    rmSync(optionalOverride)
+    try {
+      const {content} = await installedTools.muagba_route.execute({kind:"review",risk:[]})
+      assert.equal(JSON.parse(content).agent,"reviewer-deep")
+      const installedBase = join(installed,".muagba/defaults/orchestration/review.yaml")
+      const originalBase = readFileSync(installedBase,"utf8")
+      writeFileSync(installedBase,originalBase.replace("maxReworkCycles: 1","maxReworkCycles: 2"))
+      try {
+        await assert.rejects(installedTools.muagba_route.execute(work),/review\.yaml.*базовые настройки изменены/)
+      } finally { writeFileSync(installedBase,originalBase) }
+    } finally { writeFileSync(optionalOverride,"# No overrides\n") }
+  })
+  writeFileSync(join(installed,".muagba/defaults/orchestration/parallelism.yaml"),"workers: 100\n")
+  await assert.rejects(installedTools.muagba_route.execute(work),/parallelism\.yaml.*базовые настройки изменены/)
 
   const limitedScope = {...scope,task:"limit",run:"active-preset"}
   const limitedWork = [

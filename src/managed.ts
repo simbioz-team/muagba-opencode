@@ -1,14 +1,22 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { planDispatch } from "./branches.ts"
-import { prepareLocation } from "./location-policy.ts"
-import { orchestration } from "./orchestration.ts"
+import { preflightLocation, prepareLocation } from "./location-policy.ts"
+import { orchestration, type GateOutcome } from "./orchestration.ts"
+import {
+  defaultReporting, effectiveRouting, hasOrchestrationOverrides, legacyRoutingFile, readOrchestrationSettings,
+  type RoutingSelection, type Settings,
+} from "./orchestration/configuration.ts"
+import { executionReport } from "./orchestration/report.ts"
 import { runRoutingAction } from "./routing-admin.ts"
-import { kinds, modelName, normalizeRoutingPolicy, route, type Policy } from "./routing.ts"
+import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 import type { Scope } from "./usage.ts"
+import { runtimePaths } from "./shared/runtime-paths.ts"
+import { processOwner } from "./shared/runtime-lock.ts"
 
 const text = { type: "string", minLength: 1 }
 const list = { type: "array", items: text }
@@ -30,25 +38,99 @@ const worktrees = (dir: string) =>
   git(dir, "worktree", "list", "--porcelain", "-z").split("\0")
     .filter(field => field.startsWith("worktree ")).map(field => field.slice("worktree ".length))
 
-const attemptKey = (scope: Scope, stepID: string, number: number) =>
-  JSON.stringify([scope.task, scope.assignment, scope.run, stepID, number])
 const isBusy = (info: any) =>
   info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
 
+async function transaction<T>(action: () => T): Promise<T> {
+  for (const ms of [25, 75, 175, 350]) {
+    try { return action() } catch (error) {
+      const lock = error as NodeJS.ErrnoException
+      if (lock.code !== "EEXIST" || !lock.path?.endsWith(".lock")) throw error
+      await delay(ms)
+    }
+  }
+  return action()
+}
+
+type Engine = ReturnType<typeof orchestration>
+
+// Only explicit rejection proves non-delivery. A transport error may
+// follow a successful enqueue, even if the session is not busy yet.
+function rejectedPrompt(error: unknown) {
+  const e = error as {_tag?: string; status?: number}
+  // session.prompt protocol errors may carry only a tag, not an HTTP
+  // status. Client/transport and response decoding errors stay uncertain.
+  return [400,401,403,404,409,422].includes(e?.status ?? 0) || [
+    "InvalidRequestError", "UnauthorizedError", "ForbiddenError", "NotFoundError",
+    "LocationNotFoundError", "SessionNotFoundError", "SkillLoadError", "ConflictError",
+  ].includes(e?._tag ?? "")
+}
+
+// A terminal event may have been missed while the plugin was offline.
+// Check outside the lock and retire only the observed reservation by UUID.
+async function reconcileDirect(ctx: any, engine: Engine) {
+  for (const {id, sessionID} of engine.directWorkers()) {
+    if (!sessionID) continue
+    try {
+      const info = await ctx.session.get({sessionID})
+      if (!info || info.id !== sessionID || info.projectID !== ctx.location.project?.id ||
+          isBusy(info) || !["succeeded","failed","interrupted"].includes(info.outcome)) continue
+    } catch (error) {
+      const e = error as {_tag?: string; status?: number}
+      if (e._tag !== "NotFoundError" && e.status !== 404) continue
+    }
+    await transaction(() => engine.releaseDirect(id))
+  }
+}
+
+export function directDispatch(ctx: any, root: string, engine?: Engine) {
+  return {
+    async run<T>(launch: (prompt: (sessionID: string, text: string) => Promise<void>) => Promise<T>) {
+      const limit = readOrchestrationSettings(root)?.parallelism.workers
+      if (limit === undefined) return launch((sessionID, text) => ctx.session.prompt({sessionID, text}))
+      const store = engine ??= orchestration(join(root, ".opencode"), runtimePaths(root))
+      await reconcileDirect(ctx, store)
+      const id = await transaction(() => store.reserveDirect(limit))
+      let bound = false
+      try {
+        return await launch(async (sessionID, text) => {
+          await transaction(() => store.bindDirect(id, sessionID))
+          bound = true
+          try {
+            await ctx.session.prompt({sessionID, text})
+          } catch (error) {
+            if (rejectedPrompt(error)) bound = false
+            throw error
+          }
+        })
+      } finally {
+        if (!bound) await transaction(() => store.releaseDirect(id))
+      }
+    },
+    async finish(sessionID: string) {
+      const store = engine
+      const slot = store?.directWorkers().find(d => d.sessionID === sessionID)
+      if (store && slot) await transaction(() => store.releaseDirect(slot.id))
+    },
+  }
+}
+
 export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
-  const path = join(dir, "routing.json")
-  if (!existsSync(path)) return
-  const engine = orchestration(dir)
-  const dispatching = new Set<string>()
-  const policy = (): Policy => {
-    const data = normalizeRoutingPolicy(JSON.parse(readFileSync(path, "utf8")))
-    if (!data) throw new Error("Missing routing policy")
-    return data
+  const engine = orchestration(dir, runtimePaths(root))
+  // Keep the worker bindings and lifecycle hooks even if configuration is
+  // missing or invalid after a worker was started.
+  if (!engine.hasState() && !existsSync(legacyRoutingFile(root)) && !hasOrchestrationOverrides(root)) return
+  const settings = () => readOrchestrationSettings(root)
+  const routing = (configured?: Settings): RoutingSelection => {
+    const selected = effectiveRouting(root, configured)
+    if (!selected) throw new Error("Missing routing policy: configure YAML presets or .opencode/routing.json")
+    return selected
   }
   const projectID = ctx.location.project?.id
   const getSession = async (sessionID: string) => {
     const info = await ctx.session.get({ sessionID })
+    if (!info) throw Object.assign(new Error("Session not found"), {_tag: "NotFoundError"})
     if (info.projectID !== projectID) throw new Error("Unexpected project")
     return info
   }
@@ -63,7 +145,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       throw new Error("Previous coordinator is not stopped with an interrupted or failed outcome")
     engine.recoverCoordinator(input, previous, coordinator)
   }
-  async function dispatch(input: any, coordinator: string) {
+  async function dispatch(input: any, coordinator: string, configured: Settings | undefined, selected: RoutingSelection) {
     if (!input.prompt?.trim()) throw new Error("Missing assignment prompt")
     const parent = await getSession(coordinator)
     if (parent.parentID || parent.location?.directory !== root)
@@ -72,8 +154,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const run = engine.control(input, coordinator, "status", input)
     const target = run.steps.find(s => s.id === input.step)
     if (!target || !run.ready.includes(target.id)) throw new Error("Step is not ready")
-    const config = policy()
-    const choice = route(config, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect")
+    const choice = route(selected.policy, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect",
+      undefined, configured?.roles)
     const plan = planDispatch({branch: input.branch, agent: choice.agent, projectDir: root,
       now: Date.now() * 1000 + randomInt(1000)})
     const { branch } = plan
@@ -92,9 +174,10 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         throw new Error(`Branch already exists: ${branch}`)
     }
     const existing = new Set(worktrees(root))
-    const {attempt, policyHash} = engine.reserve(input, coordinator, input.step, config, catalog)
-    const key = attemptKey(input, input.step, attempt.number)
-    dispatching.add(key)
+    preflightLocation(root, selected)
+    await reconcileDirect(ctx, engine)
+    const {attempt} = await transaction(() => engine.reserve(input, coordinator, input.step,
+      selected.policy, catalog, configured, target.attempts.length, processOwner()))
     const patch = (changes: Partial<typeof attempt>) =>
       engine.patch(input, coordinator, input.step, attempt.number, changes)
     let prompted = false
@@ -106,10 +189,10 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           throw new Error(`Expected a fresh worktree in the coordinator's project: ${directory}`)
       }
       verifyTree()
-      patch({ directory, branch, policyHash, base })
+      patch({ directory, branch, base })
       if (branch) git(directory, "switch", "-c", branch, base)
       else git(directory, "switch", "--detach", base)
-      const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model))
+      const verify = await prepareLocation(ctx, root, directory, choice.agent, undefined, modelName(choice.model), selected)
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
         title: `muagba: ${input.task}/${input.step} #${attempt.number}`,
@@ -132,23 +215,28 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       await ctx.session.prompt({sessionID, text: [
         `${input.task}/${input.step}: ${target.title}`, `Base: ${base}`,
         `Risk: ${target.risk.join(", ") || "none"}`, `Resources: ${target.resources?.join(", ") ?? "read only"}`,
-        input.prompt, "Return evidence, commit if changed, checks and unresolved blockers.",
+        input.prompt,
+        ...(target.kind === "acceptance" && configured ? [
+          "Verify each supplied criterion independently; prefer automated verification where possible. Report the method, actual result, evidence and discrepancies for each criterion.",
+          configured.reuseVerifiedEvidence
+            ? "Reuse only trustworthy evidence relevant to the criterion and this exact result."
+            : "Do not reuse previous verification; run the applicable checks again and report what cannot be checked.",
+        ] : []),
+        "Return evidence, commit if changed, checks and unresolved blockers.",
       ].join("\n")})
       return json({sessionID, step: target.id, attempt: attempt.number, directory, branch, base, ...choice})
     } catch (error) {
       // A lost prompt acknowledgement does not prove the worker stopped.
-      patch(prompted ? {reason: "delivery-uncertain"} : {status: "failed", ended: Date.now(), reason: String(error)})
+      await transaction(() => patch(prompted && !rejectedPrompt(error) ? {reason: "delivery-uncertain"} :
+        {status: "failed", ended: Date.now(), reason: String(error)}))
       throw error
-    } finally {
-      dispatching.delete(key)
     }
   }
-  const verifying = new Set<string>()
   async function complete(sessionID: string, info: any) {
     const worker = engine.worker(sessionID)
     if (!worker) return false
-    const {attempt} = worker
-    if (attempt.status !== "running" || verifying.has(sessionID)) return true
+    const attempt = worker.attempt
+    if (attempt.status !== "running" || attempt.gateClaim) return true
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {
       engine.finish(sessionID, "blocked", "settings-mismatch")
@@ -158,21 +246,33 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       engine.finish(sessionID, "checking", "read-only", attempt.base)
       return true
     }
-    verifying.add(sessionID)
+    const claim = await transaction(() => engine.reserveGate(sessionID))
+    if (!claim) return true
+    const publish = async (outcome: GateOutcome) => {
+      if (engine.rememberGateResult(sessionID, claim.id, outcome))
+        await transaction(() => engine.publishGateResult(sessionID, claim.id))
+    }
+    let result: Awaited<ReturnType<typeof runGate>>
+    let before: ReturnType<typeof treeState>
+    let after: ReturnType<typeof treeState>
+    let branch: string
+    const location = claim.attempt.directory!
     try {
-      const location = attempt.directory!
-      const before = treeState(location)
-      const result = await runGate(location, "SubagentStop",
+      before = treeState(location)
+      result = await runGate(location, "SubagentStop",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
-      const failure = result.ok ? undefined : recordGateFailure(root, result)
-      const after = treeState(location)
-      const branch = git(location, "branch", "--show-current")
-      const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&
-        branch === attempt.branch && after.head !== attempt.base
-      const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
-        existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
-      engine.finish(sessionID, passed ? "checking" : "blocked", gate, after.head, failure)
-    } finally { verifying.delete(sessionID) }
+      after = treeState(location)
+      branch = git(location, "branch", "--show-current")
+    } catch (error) {
+      await publish({status: "failed", gate: "interrupted"})
+      throw error
+    }
+    const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
+    const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&
+      branch === claim.attempt.branch && after.head !== claim.attempt.base
+    const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
+      existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
+    await publish({status: passed ? "checking" : "blocked", gate, head: after.head, gateFailure: failure})
     return true
   }
   return {
@@ -182,30 +282,39 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       editor.add({
         name: "muagba_route", description: "Preview the managed role, model, variant, preset and reasons without dispatch.",
         input: schema({...work, preset: text}, ["kind","risk"]),
-        execute: async ({preset, ...input}: any) => json(route(policy(), await models(), input, false, preset)),
+        execute: async ({preset, ...input}: any) => {
+          const configured = settings()
+          return json(route(routing(configured).policy, await models(), input, false, preset, configured?.roles))
+        },
       })
       editor.add({
         name: "muagba_routing",
-        description: "Manage named routing presets: list, show, use, add, edit, delete. Interactive mode asks through OpenCode forms; switching validates every work kind against the live catalog before atomic update of .opencode/routing.json.",
+        description: "Manage legacy .opencode/routing.json presets: list, show, use, add, edit, delete. YAML presets are edited in .muagba/orchestration/routing.yaml.",
         input: schema({
           action:{type:"string",enum:["list","show","use","add","edit","delete"]},
           name:text, description:{type:"string"}, profiles:{type:"object"}, limits:{type:"object"},
           interactive:{type:"boolean"}, confirm:{type:"boolean"},
         }, ["action"]),
-        execute: async (input: any, context: any) => json(await runRoutingAction(root, await models(), input, {
-          ctx, sessionID:context?.sessionID, signal:context?.signal,
-        })),
+        execute: async (input: any, context: any) => {
+          if (settings()?.policy) throw new Error("YAML presets are active; edit .muagba/orchestration/routing.yaml")
+          return json(await runRoutingAction(root, await models(), input, {
+            ctx, sessionID:context?.sessionID, signal:context?.signal,
+          }))
+        },
       })
       editor.add({
         name: "muagba_run",
-        description: "Local assignment plan. plan once with steps; status for ready IDs; advance with jobs for parallel work or dispatch one step with prompt, sources and acceptance criteria. Writers require a fresh branch. Use base to review an exact commit. Accept only checked evidence. No Narta transitions.",
+        description: "Local assignment plan. plan once with steps; status for ready IDs; advance with jobs for parallel work or dispatch one step with prompt, sources and acceptance criteria. Writers require a fresh branch. Use base to review an exact commit. Accept only checked evidence. report collects local evidence with a supplied summary and branch/PR. No Narta transitions.",
         input: schema({
-          ...scope, action: {type:"string", enum:["plan","status","dispatch","advance","pause","resume","accept","rework","close"]},
+          ...scope, action: {type:"string", enum:["plan","status","dispatch","advance","pause","resume","accept","rework","close","report"]},
           jobs: {type:"array",items:schema({step:text, prompt:text, branch:text, base:text},["step","prompt"])},
           steps: {type:"array",items:step}, step:text, prompt:text, branch:text, base:text,
           previousCoordinator:{...text, description:"For resume in a replacement primary session: the stopped coordinator's session ID."},
           attempt:{type:"integer",minimum:1}, evidence:text,
           reason:{type:"string",enum:["repeated-defect","correction","infrastructure"]},
+          summary:schema({done:text, checked:text, decisions:{type:"string"}, deviations:{type:"string"},
+            deferred:{type:"string"}},["done","checked"]),
+          pull_request:text,
         }, ["action",...Object.keys(scope)]),
         execute: async (input: any, context: any) => {
           const coordinator = context.sessionID
@@ -218,30 +327,49 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             const run = engine.control(input, coordinator, "status", input)
             const ready = run.ready.filter(id => input.jobs?.some((j:any) => j.step === id))
             if (!ready.length) throw new Error("No ready jobs supplied")
+            const configured = settings()
+            const selected = routing(configured)
             const results = await Promise.all(ready.map(async step => {
               const job = input.jobs.find((j:any) => j.step === step)
               try {
-                const value = await dispatch({...input,...job}, coordinator)
+                const value = await dispatch({...input,...job}, coordinator, configured, selected)
                 return JSON.parse(value.content)
               } catch (error) { return {step, error:String(error)} }
             }))
             return json(results)
           }
           if (input.action === "dispatch") {
-            return dispatch(input, coordinator)
+            const configured = settings()
+            return dispatch(input, coordinator, configured, routing(configured))
+          }
+          if (input.action === "report") {
+            const run = engine.control(input, coordinator, "status", input)
+            return json(executionReport(run, input, settings()?.reporting ?? defaultReporting()))
           }
           if (input.action === "resume") {
             if (input.previousCoordinator) await recoverCoordinator(input, input.previousCoordinator, coordinator)
             const run = engine.control(input, coordinator, "status", input)
             for (const s of run.steps) {
               const a = s.attempts.at(-1)
-              if (a?.status === "starting" && !dispatching.has(attemptKey(input, s.id, a.number))) {
+              if (a?.status === "starting") {
                 // Dispatch records "running" before sending the prompt. A
                 // reservation left in "starting" has not received a prompt.
                 engine.recoverStart(input, coordinator, s.id, a.number)
               }
               if (a?.status !== "running" || !a.sessionID) continue
-              const info = await getSession(a.sessionID)
+              const sessionID = a.sessionID
+              if (a.gateClaim) {
+                await transaction(() => engine.recoverGate(input, coordinator, sessionID))
+                continue
+              }
+              const info = await getSession(sessionID).catch((error?: {_tag?: string; status?: number}) => {
+                if (error?._tag !== "NotFoundError" && error?.status !== 404) throw error
+                return undefined
+              })
+              if (!info) {
+                engine.finish(sessionID, "failed", "session-missing")
+                continue
+              }
               if (isBusy(info)) continue
               if (info.outcome === "succeeded") await complete(a.sessionID, info)
               if (info.outcome === "interrupted" || info.outcome === "failed")
@@ -257,7 +385,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
                 throw new Error("Result changed since gate; request rework")
             }
           }
-          return json(engine.control(input, context.sessionID, input.action, input))
+          const configured = ["plan", "rework"].includes(input.action) ? settings() : undefined
+          return json(engine.control(input, coordinator, input.action, input, configured))
         },
       })
       editor.add({

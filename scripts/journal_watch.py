@@ -39,7 +39,9 @@ import json
 import os
 import sys
 import tempfile
+import uuid
 from pathlib import Path
+from runtime_paths import RuntimePaths, storage_path
 
 EVERY_DEFAULT = 150_000
 # Доля окна автосжатия, на которой журнал пора записать: сжатие приходит на
@@ -132,6 +134,10 @@ def state_path(inp):
     base = inp.get("scratchpad_dir") or os.path.join(
         tempfile.gettempdir(), f"muagba-journal-{os.getuid()}")
     sid = "".join(c for c in str(inp.get("session_id") or "nosession") if c.isalnum() or c in "-_")
+    paths = RuntimePaths(inp.get("cwd") or os.environ.get("MUAGBA_PROJECT_DIR")
+                         or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if paths.local and sid:
+        return paths.session_progress(sid).with_name("journal-watch.json")
     return Path(base) / f"journal-watch-{sid}.json"
 
 
@@ -207,17 +213,18 @@ def postcompact(inp):
     # Не в docs/: выжимка — сырьё без frontmatter, и система документации
     # роняла на ней свой гейт (нашёл проект narta). .opencode/logs/ каркас и
     # так держит в .gitignore.
-    raw = jd.parent.parent / ".opencode" / "logs" / "compact"
+    raw = storage_path(RuntimePaths(jd.parent.parent).shared_file("logs", "compact"))
     raw.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now()
-    sid = str(inp.get("session_id") or "")[:8]
-    p = raw / f"{now:%Y-%m-%d-%H%M%S}-{sid or 'nosession'}.md"
-    p.write_text(
-        f"# Выжимка сжатия контекста — {now:%Y-%m-%d %H:%M}\n\n"
-        f"Сохранена хуком автоматически (trigger: {inp.get('trigger') or '?'}, "
-        f"сессия {sid or '?'}). Это сырьё: важное из неё переносится в журнал.\n\n"
-        f"{summary}\n",
-        encoding="utf-8")
+    sid = "".join(c for c in str(inp.get("session_id") or "")[:8] if c.isalnum() or c in "_-")
+    p = raw / f"{now:%Y-%m-%d-%H%M%S}-{sid or 'nosession'}-{uuid.uuid4().hex}.md"
+    with p.open("x", encoding="utf-8") as out:
+        out.write(
+            f"# Выжимка сжатия контекста — {now:%Y-%m-%d %H:%M}\n\n"
+            f"Сохранена хуком автоматически (trigger: {inp.get('trigger') or '?'}, "
+            f"сессия {sid or '?'}). Это сырьё: важное из неё переносится в журнал.\n\n"
+            f"{summary}\n",
+        )
 
 
 def reinject(inp):
@@ -230,7 +237,8 @@ def reinject(inp):
         lines.append(f"1. Перечитай последнюю запись журнала: docs/journal/{nw.name}.")
     else:
         lines.append("1. Записей журнала пока нет — заведи её до продолжения работы.")
-    lines.append("2. Выжимка этого сжатия сохраняется в .opencode/logs/compact/ — сверь её с "
+    raw = RuntimePaths(jd.parent.parent).shared_file("logs", "compact")
+    lines.append(f"2. Выжимка этого сжатия сохраняется в {raw} — сверь её с "
                  "журналом и перенеси в журнал то, чего там нет.")
     lines.append("3. Продолжай с того, что в журнале названо следующим шагом.")
     print("\n".join(lines))

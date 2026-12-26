@@ -1,0 +1,12 @@
+# Запуск проверок по событию
+#
+# Укажите только изменения относительно базовых настроек MUAGBA.
+# Базовые настройки: ../defaults/checks/workflow.yaml
+#
+# Пример:
+# task_completed:
+#   scope: affected
+#
+
+merge_to_main:
+  group: release

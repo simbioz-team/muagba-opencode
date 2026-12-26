@@ -48,6 +48,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from runtime_paths import RuntimePaths, journal_records
 
 BOX = re.compile(r"^\s*[-*] \[([ xX])\]", re.M)
 ITEM = re.compile(r"^\s*[-*] \[([ xX])\]\s*(.*)$")
@@ -98,34 +99,27 @@ def items(tasks: Path) -> list[dict]:
     return out
 
 
-def running(log: Path, now: datetime, sid: str = "") -> list[dict]:
-    try:
-        with log.open("rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - TAIL))
-            lines = f.read().decode("utf-8", "replace").splitlines()
-    except OSError:
-        return []
+def running(root: Path, now: datetime, sid: str = "") -> list[dict]:
     live: dict[str, tuple[datetime, str]] = {}
-    for line in lines:
+    events = []
+    for r in journal_records(root, TAIL):
         try:
-            r = json.loads(line)
             ts = datetime.fromisoformat(r["ts"])
+            if ts.tzinfo is not None:
+                ts = ts.astimezone().replace(tzinfo=None)
         except Exception:
             continue
         aid = r.get("agent_id")
         if not aid or (sid and r.get("session_id") != sid):
             continue
+        events.append((ts, aid, r))
+    for ts, aid, r in sorted(events, key=lambda event: event[0]):
         if r.get("event") == "SubagentStart" and "implementer" in (r.get("agent_type") or ""):
             live[aid] = (ts, r.get("agent_type") or "")
         elif r.get("event") == "SubagentStop":
             live.pop(aid, None)
     return [{"agent_id": aid, "type": t, "minutes": int((now - ts).total_seconds() // 60)}
             for aid, (ts, t) in live.items() if now - ts < STALE]
-
-
-def progress_dir(proj: Path) -> Path:
-    return proj / ".opencode" / "logs" / "progress"
 
 
 def narta_keys(transcript: str, cache: Path) -> dict:
@@ -200,16 +194,16 @@ def narta_keys(transcript: str, cache: Path) -> dict:
     return {"server": st["server"], "keys": st["keys"]}
 
 
-def narta_summary(proj: Path, sid: str, now: datetime):
+def narta_summary(paths: RuntimePaths, origin: Path, sid: str, now: datetime):
     if not sid:
         return None
-    try:
-        p = progress_dir(proj) / f"{sid}.json"
-        if datetime.fromtimestamp(p.stat().st_mtime) < now - FRESH:
-            return None
-        return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    for p in paths.progress_history(sid, origin):
+        try:
+            if datetime.fromtimestamp(p.stat().st_mtime) >= now - FRESH:
+                return json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def main() -> int:
@@ -222,16 +216,17 @@ def main() -> int:
     top, branch = git_top_and_branch(cwd)
     as_json = "--json" in sys.argv[1:]
     sid = str(d.get("session_id") or "")
-    proj = Path(ws.get("project_dir") or top)
+    paths = RuntimePaths(top)
+    origin = Path(ws.get("project_dir") or top).resolve()
     if "--narta-keys" in sys.argv[1:]:
         tr = str(d.get("transcript_path") or "")
-        out = narta_keys(tr, progress_dir(proj) / f"{sid}.scan.json") if tr and sid else {"server": "", "keys": []}
+        out = narta_keys(tr, paths.session_progress(sid, scan=True)) if tr and sid else {"server": "", "keys": []}
         print(json.dumps(out, ensure_ascii=False))
         return 0
     has_specs = any((top / "specs").glob("*/tasks.md"))
     spec = pick_spec(top, branch) if has_specs else None
     if spec is None:
-        n = narta_summary(proj, sid, datetime.now())
+        n = narta_summary(paths, origin, sid, datetime.now())
         if n is not None:
             if as_json:
                 print(json.dumps({"spec": None, "branch": branch, "narta": n,
@@ -245,8 +240,7 @@ def main() -> int:
         if as_json:
             print("null")
         return 0
-    # Журнал агентов пишет сессия, а не дерево (log-agent.sh, project_dir).
-    agents = running(proj / ".opencode" / "logs" / "agents.jsonl", datetime.now(), sid)
+    agents = running(top, datetime.now(), sid)
     if spec is None:
         if as_json:
             print(json.dumps({"spec": None, "branch": branch, "busy": len(agents),

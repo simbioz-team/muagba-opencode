@@ -66,7 +66,7 @@ owner_dir() {
       d=$(dirname -- "$d")
       continue
     fi
-    if [ -d "$d/.opencode" ] || [ -d "$d/.opencode" ] || [ -d "$d/.git" ]; then
+    if [ -d "$d/.opencode" ] || [ -e "$d/.git" ] || [ -f "$d/.muagba/manifest.json" ]; then
       printf '%s' "$d"
       return 0
     fi
@@ -112,22 +112,28 @@ mentions() {
   return 1
 }
 
+# journal_path <cwd или owner_dir> [имя] — общий журнал нужного проекта.
+journal_path() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/runtime_paths.py" journal "$@" 2>/dev/null
+}
+
 # log_event <event> [ключ=значение ...] — строка в журнал агентов.
-# Журнал тот же, что у log-agent.sh, и по той же причине в проекте сессии.
-# Пишем, только если проект уже завёл .opencode/logs/: на неподготовленном
-# проекте хук не создаёт каталогов — база ставится без подготовки.
 # Полный текст команды в журнал не попадает: только класс и шаблон пути.
 log_event() {
+  log_event_at "$(work_dir)" "$@"
+}
+
+log_event_at() {
   # Синтетические вызовы (предстартовая проверка) — не работа агента.
   [ -n "${MUAGBA_NO_LOG:-}" ] && return 0
-  local dir
-  dir="$(project_dir)/.opencode/logs"
-  [ -d "$dir" ] || return 0
-  local branch
+  local cwd="$1" path branch
+  shift
+  path=$(journal_path "$cwd")
+  [ -n "$path" ] || return 0
   # symbolic-ref знает имя и на ветке без коммитов, где rev-parse отдаёт
   # «HEAD»; отделённый HEAD — короткий хэш.
-  branch=$(git -C "$(work_dir)" symbolic-ref --short -q HEAD 2>/dev/null \
-    || git -C "$(work_dir)" rev-parse --short HEAD 2>/dev/null)
+  branch=$(git -C "$cwd" symbolic-ref --short -q HEAD 2>/dev/null \
+    || git -C "$cwd" rev-parse --short HEAD 2>/dev/null)
   printf '%s' "$HOOK_INPUT" | python3 -c '
 import json, sys, datetime
 try:
@@ -144,6 +150,6 @@ for kv in sys.argv[3:]:
     k, _, v = kv.partition("=")
     rec[k] = v[:200]
 print(json.dumps(rec, ensure_ascii=False))
-' "$1" "$branch" "${@:2}" >> "$dir/agents.jsonl" 2>/dev/null
+' "$1" "$branch" "${@:2}" >> "$path" 2>/dev/null
   return 0
 }

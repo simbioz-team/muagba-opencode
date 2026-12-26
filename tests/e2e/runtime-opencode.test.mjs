@@ -1,0 +1,185 @@
+import assert from "node:assert/strict"
+import {execFileSync, spawn} from "node:child_process"
+import {once} from "node:events"
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from "node:fs"
+import {createServer} from "node:http"
+import {tmpdir} from "node:os"
+import {dirname, join} from "node:path"
+import {test} from "node:test"
+import {setTimeout as delay} from "node:timers/promises"
+import {fileURLToPath} from "node:url"
+import {OpenCode} from "@opencode/client"
+
+const repo = fileURLToPath(new URL("../../", import.meta.url))
+const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], {encoding: "utf8"}).trim()
+function put(file, content) {
+  mkdirSync(dirname(file), {recursive: true})
+  writeFileSync(file, content)
+}
+
+async function eventually(fn, label, timeout = 8_000) {
+  const until = Date.now() + timeout
+  while (Date.now() < until) {
+    const result = fn()
+    if (result) return result
+    await delay(50)
+  }
+  throw new Error(label)
+}
+
+// Separate from the normal unit gate: requires the OpenCode executable.
+test("packed OpenCode plugin archives actual compaction and logs the session's worktree", {timeout: 45_000}, async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "muagba-live-"))
+  let server
+  const mock = createServer()
+  t.after(async () => {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, "exit")
+      server.kill("SIGKILL")
+      await exited
+    }
+    mock.closeAllConnections()
+    mock.close()
+    rmSync(tmp, {recursive: true, force: true})
+  })
+  const [{filename}] = JSON.parse(execFileSync("npm", [
+    "pack", "--json", "--ignore-scripts", "--pack-destination", tmp,
+  ], {cwd: repo, env: {...process.env, npm_config_cache: join(tmp, "npm-cache")}, encoding: "utf8"}))
+  execFileSync("tar", ["-xzf", join(tmp, filename), "-C", tmp])
+  const unpacked = join(tmp, "package")
+  const ignored = readFileSync(join(unpacked, "template/.gitignore"))
+  assert.deepEqual(ignored, readFileSync(join(repo, "template/.gitignore")))
+  symlinkSync(join(repo, "node_modules"), join(unpacked, "node_modules"), "dir")
+
+  const messages = []
+  const compactions = []
+  let modelText = "fixture-turn"
+  const summaryMarker = "real fixture compaction summary"
+  mock.on("request", async (req, res) => {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    if (req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return }
+    messages.push(JSON.parse(body))
+    res.writeHead(200, {"content-type": "text/event-stream"})
+    const base = {id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "test"}
+    for (const data of [
+      {choices: [{index: 0, delta: {role: "assistant", content: modelText}, finish_reason: null}]},
+      {choices: [{index: 0, delta: {}, finish_reason: "stop"}]},
+      {choices: [], usage: {prompt_tokens: 32, completion_tokens: 8, total_tokens: 40}},
+    ]) res.write(`data: ${JSON.stringify({...base, ...data})}\n\n`)
+    res.end("data: [DONE]\n\n")
+  })
+  mock.listen(0, "127.0.0.1")
+  await once(mock, "listening")
+
+  const main = join(tmp, "main")
+  const linked = join(tmp, "linked")
+  mkdirSync(main)
+  git(main, "init", "-q")
+  put(join(main, ".gitignore"), Buffer.concat([ignored, Buffer.from("\n/.opencode/\n/.claude/\n/opencode.jsonc\n")]))
+  put(join(main, ".muagba/manifest.json"), "{}")
+  const config = JSON.stringify({
+    plugins: [unpacked],
+    model: "fixture/test", smallModel: "fixture/test",
+    providers: {fixture: {
+      name: "Local fixture",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: {apiKey: "fixture", baseURL: `http://127.0.0.1:${mock.address().port}/v1`},
+      models: {test: {name: "Fixture", limit: {context: 64000, output: 4096}}},
+    }},
+  })
+  git(main, "add", ".")
+  git(main, "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "fixture")
+  git(main, "worktree", "add", "--detach", linked)
+  for (const tree of [main, linked]) put(join(tree, "opencode.jsonc"), config)
+  const old = join(main, ".opencode/logs/compact/old.md")
+  const journal = join(main, ".muagba/runtime/logs/agents.jsonl")
+  const archive = join(main, ".muagba/runtime/logs/compact")
+  put(old, "old summary kept\n")
+  const home = join(tmp, "home")
+  mkdirSync(home)
+  server = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
+    cwd: main,
+    env: {
+      PATH: process.env.PATH, HOME: home,
+      XDG_CONFIG_HOME: join(home, "config"), XDG_CACHE_HOME: join(home, "cache"),
+      XDG_DATA_HOME: join(home, "data"), XDG_STATE_HOME: join(home, "state"),
+      OPENCODE_DISABLE_MODELS_DEV: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", FIXTURE_API_KEY: "fixture",
+      OPENCODE_SERVER_USERNAME: "opencode", OPENCODE_SERVER_PASSWORD: "fixture-password",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  let output = ""
+  server.stdout.on("data", chunk => { output += chunk })
+  server.stderr.on("data", chunk => { output += chunk })
+  server.on("error", err => { output += err.message })
+  try {
+    const baseUrl = await eventually(() => /http:\/\/127\.0\.0\.1:\d+/.exec(output)?.[0], "OpenCode did not start")
+    const client = OpenCode.make({baseUrl, headers: {
+      "x-opencode-directory": main,
+      authorization: `Basic ${Buffer.from("opencode:fixture-password").toString("base64")}`,
+    }})
+    const req = {signal: AbortSignal.timeout(12_000)}
+    await client.location.get({location: {directory: main}}, req)
+    const {id: sessionID} = await client.session.create({
+      model: {providerID: "fixture", id: "test"},
+      location: {directory: linked},
+    }, req)
+    await client.session.prompt({sessionID, text: "One fixture turn"}, req)
+    await client.experimental.session.wait({sessionID}, req)
+    const turns = () => existsSync(journal) ? readFileSync(journal, "utf8").trim().split("\n").map(line =>
+      JSON.parse(line)).filter(row => row.event === "turn" && row.session_id === sessionID) : []
+    await eventually(() => turns().length, "No turn in the common journal")
+    assert.ok(turns().every(row => row.cwd === linked), "turn must record the session directory")
+
+    modelText = [
+      "## Objective", `- ${summaryMarker}`,
+      "## Requirements", "- none",
+      "## Decisions", "- none",
+      "## Work State", "### Completed", "- fixture turn", "### Active", "- none", "### Blocked", "- none",
+      "## Next Move", "1. none",
+      "## Relevant Files", "- none",
+      "## Important Context", "- none",
+    ].join("\n")
+    const controller = new AbortController()
+    const events = client.event.subscribe({
+      types: ["session.compaction.started", "session.compaction.ended", "session.compaction.failed"],
+      signal: AbortSignal.any([controller.signal, req.signal]),
+    })[Symbol.asyncIterator]()
+    try {
+      assert.equal((await events.next()).value?.type, "server.connected")
+      const readEvents = (async () => {
+        while (true) {
+          const item = await events.next()
+          if (item.done) return
+          if (item.value.data?.sessionID !== sessionID) continue
+          compactions.push(item.value)
+          if (item.value.type !== "session.compaction.started") return
+        }
+      })()
+      await client.session.compact({sessionID}, req)
+      await client.experimental.session.wait({sessionID}, req)
+      await readEvents
+    } finally {
+      controller.abort()
+      await events.return?.()
+    }
+    assert.ok(compactions.some(event => event.type === "session.compaction.ended" && event.data.text.includes(summaryMarker)))
+    const summary = await eventually(() => existsSync(archive) && readdirSync(archive).find(file =>
+      readFileSync(join(archive, file), "utf8").includes(summaryMarker)), "Actual model summary missing from the common archive")
+    assert.ok(messages.length >= 2)
+    assert.equal(readFileSync(old, "utf8"), "old summary kept\n")
+    assert.ok(!existsSync(join(linked, ".muagba/runtime/logs")))
+    assert.deepEqual(readdirSync(archive), [summary])
+    assert.equal(git(linked, "status", "--porcelain"), "", "only an unmodified fixture tree may be removed")
+    git(main, "worktree", "remove", linked)
+    assert.equal(existsSync(linked), false)
+    assert.ok(readFileSync(join(archive, summary), "utf8").includes(summaryMarker))
+  } catch (error) {
+    t.diagnostic(output.slice(-3000).replace(/server password \S+/g, "server password [redacted]"))
+    t.diagnostic(`model requests: ${messages.length}; archive files: ${existsSync(archive) ? readdirSync(archive).join(", ") : "none"}`)
+    t.diagnostic(JSON.stringify(compactions))
+    if (existsSync(journal)) t.diagnostic(readFileSync(journal, "utf8").slice(-2400))
+    throw error
+  }
+})

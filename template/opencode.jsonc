@@ -137,7 +137,7 @@
     { "action": "shell", "resource": "./.opencode/land *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/heavy-slot -- *", "effect": "allow" },
 
-    // --- ask: обычный push спрашивает человека; main и force — deny ниже ---
+    // --- ask: штатный push разрешает политика веток; force запрещён ниже ---
     { "action": "shell", "resource": "git push", "effect": "ask" },
     { "action": "shell", "resource": "git push *", "effect": "ask" },
     { "action": "shell", "resource": "gh pr merge *", "effect": "ask" },
@@ -151,12 +151,6 @@
     { "action": "shell", "resource": "git push --force *", "effect": "deny" },
     { "action": "shell", "resource": "git push -f *", "effect": "deny" },
     { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
-    { "action": "shell", "resource": "git push * main*", "effect": "deny" },
-    { "action": "shell", "resource": "git push origin main*", "effect": "deny" },
-    { "action": "shell", "resource": "git push * HEAD:main*", "effect": "deny" },
-    { "action": "shell", "resource": "git push * develop*", "effect": "deny" },
-    { "action": "shell", "resource": "git push *:develop*", "effect": "deny" },
-    { "action": "shell", "resource": "git push *:main*", "effect": "deny" },
     { "action": "shell", "resource": "git push *--force*", "effect": "deny" },
     { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
     { "action": "shell", "resource": "git push --no-verify*", "effect": "deny" },
