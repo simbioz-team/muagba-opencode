@@ -16,6 +16,7 @@ import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
 import type { Scope } from "./usage.ts"
 import { runtimePaths } from "./shared/runtime-paths.ts"
+import { processOwner } from "./shared/runtime-lock.ts"
 
 const text = { type: "string", minLength: 1 }
 const list = { type: "array", items: text }
@@ -37,12 +38,10 @@ const worktrees = (dir: string) =>
   git(dir, "worktree", "list", "--porcelain", "-z").split("\0")
     .filter(field => field.startsWith("worktree ")).map(field => field.slice("worktree ".length))
 
-const attemptKey = (scope: Scope, stepID: string, number: number) =>
-  JSON.stringify([scope.task, scope.assignment, scope.run, stepID, number])
 const isBusy = (info: any) =>
   info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
 
-async function gateTransaction<T>(action: () => T): Promise<T> {
+async function transaction<T>(action: () => T): Promise<T> {
   for (const ms of [25, 75, 175, 350]) {
     try { return action() } catch (error) {
       const lock = error as NodeJS.ErrnoException
@@ -53,13 +52,70 @@ async function gateTransaction<T>(action: () => T): Promise<T> {
   return action()
 }
 
+type Engine = ReturnType<typeof orchestration>
+
+// Only explicit rejection proves non-delivery. A transport error may
+// follow a successful enqueue, even if the session is not busy yet.
+function rejectedPrompt(error: unknown) {
+  const e = error as {_tag?: string; status?: number}
+  return e?._tag === "NotFoundError" || [400,403,404,422].includes(e?.status ?? 0)
+}
+
+// A terminal event may have been missed while the plugin was offline.
+// Check outside the lock and retire only the observed reservation by UUID.
+async function reconcileDirect(ctx: any, engine: Engine) {
+  for (const {id, sessionID} of engine.directWorkers()) {
+    if (!sessionID) continue
+    try {
+      const info = await ctx.session.get({sessionID})
+      if (!info || info.id !== sessionID || info.projectID !== ctx.location.project?.id ||
+          isBusy(info) || !["succeeded","failed","interrupted"].includes(info.outcome)) continue
+    } catch (error) {
+      const e = error as {_tag?: string; status?: number}
+      if (e._tag !== "NotFoundError" && e.status !== 404) continue
+    }
+    await transaction(() => engine.releaseDirect(id))
+  }
+}
+
+export function directDispatch(ctx: any, root: string, engine?: Engine) {
+  return {
+    async run<T>(launch: (prompt: (sessionID: string, text: string) => Promise<void>) => Promise<T>) {
+      const limit = readOrchestrationSettings(root)?.parallelism.workers
+      if (limit === undefined) return launch((sessionID, text) => ctx.session.prompt({sessionID, text}))
+      const store = engine ??= orchestration(join(root, ".opencode"), runtimePaths(root))
+      await reconcileDirect(ctx, store)
+      const id = await transaction(() => store.reserveDirect(limit))
+      let bound = false
+      try {
+        return await launch(async (sessionID, text) => {
+          await transaction(() => store.bindDirect(id, sessionID))
+          bound = true
+          try {
+            await ctx.session.prompt({sessionID, text})
+          } catch (error) {
+            if (rejectedPrompt(error)) bound = false
+            throw error
+          }
+        })
+      } finally {
+        if (!bound) await transaction(() => store.releaseDirect(id))
+      }
+    },
+    async finish(sessionID: string) {
+      const store = engine
+      const slot = store?.directWorkers().find(d => d.sessionID === sessionID)
+      if (store && slot) await transaction(() => store.releaseDirect(slot.id))
+    },
+  }
+}
+
 export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
   const dir = join(root, ".opencode")
   const engine = orchestration(dir, runtimePaths(root))
   // Keep the worker bindings and lifecycle hooks even if configuration is
   // missing or invalid after a worker was started.
   if (!engine.hasState() && !existsSync(legacyRoutingFile(root)) && !hasOrchestrationOverrides(root)) return
-  const dispatching = new Set<string>()
   const settings = () => readOrchestrationSettings(root)
   const routing = (configured?: Settings): RoutingSelection => {
     const selected = effectiveRouting(root, configured)
@@ -114,9 +170,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     }
     const existing = new Set(worktrees(root))
     preflightLocation(root, selected)
-    const {attempt} = engine.reserve(input, coordinator, input.step, selected.policy, catalog, configured, target.attempts.length)
-    const key = attemptKey(input, input.step, attempt.number)
-    dispatching.add(key)
+    await reconcileDirect(ctx, engine)
+    const {attempt} = await transaction(() => engine.reserve(input, coordinator, input.step,
+      selected.policy, catalog, configured, target.attempts.length, processOwner()))
     const patch = (changes: Partial<typeof attempt>) =>
       engine.patch(input, coordinator, input.step, attempt.number, changes)
     let prompted = false
@@ -166,10 +222,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       return json({sessionID, step: target.id, attempt: attempt.number, directory, branch, base, ...choice})
     } catch (error) {
       // A lost prompt acknowledgement does not prove the worker stopped.
-      patch(prompted ? {reason: "delivery-uncertain"} : {status: "failed", ended: Date.now(), reason: String(error)})
+      await transaction(() => patch(prompted && !rejectedPrompt(error) ? {reason: "delivery-uncertain"} :
+        {status: "failed", ended: Date.now(), reason: String(error)}))
       throw error
-    } finally {
-      dispatching.delete(key)
     }
   }
   async function complete(sessionID: string, info: any) {
@@ -186,11 +241,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       engine.finish(sessionID, "checking", "read-only", attempt.base)
       return true
     }
-    const claim = await gateTransaction(() => engine.reserveGate(sessionID))
+    const claim = await transaction(() => engine.reserveGate(sessionID))
     if (!claim) return true
     const publish = async (outcome: GateOutcome) => {
       if (engine.rememberGateResult(sessionID, claim.id, outcome))
-        await gateTransaction(() => engine.publishGateResult(sessionID, claim.id))
+        await transaction(() => engine.publishGateResult(sessionID, claim.id))
     }
     let result: Awaited<ReturnType<typeof runGate>>
     let before: ReturnType<typeof treeState>
@@ -291,7 +346,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             const run = engine.control(input, coordinator, "status", input)
             for (const s of run.steps) {
               const a = s.attempts.at(-1)
-              if (a?.status === "starting" && !dispatching.has(attemptKey(input, s.id, a.number))) {
+              if (a?.status === "starting") {
                 // Dispatch records "running" before sending the prompt. A
                 // reservation left in "starting" has not received a prompt.
                 engine.recoverStart(input, coordinator, s.id, a.number)
@@ -299,7 +354,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
               if (a?.status !== "running" || !a.sessionID) continue
               const sessionID = a.sessionID
               if (a.gateClaim) {
-                await gateTransaction(() => engine.recoverGate(input, coordinator, sessionID))
+                await transaction(() => engine.recoverGate(input, coordinator, sessionID))
                 continue
               }
               const info = await getSession(sessionID).catch((error?: {_tag?: string; status?: number}) => {
