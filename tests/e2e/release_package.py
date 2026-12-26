@@ -113,9 +113,9 @@ def provider(steps):
                     completed.append(index)
                 if names and index < len(steps):
                     name, args, _ = steps[index]
-                    if name == SETUP and name not in names and "execute" in names:
+                    if name in (SETUP, "muagba_cost") and name not in names and "execute" in names:
                         # OpenCode Code Mode exposes plugin tools via execute.
-                        name, args = "execute", {"code": f"return await tools.{SETUP}({{}})"}
+                        name, args = "execute", {"code": f"return await tools.{name}({json.dumps(args)})"}
                     require(name in names, f"Tool {name!r} absent; offered tools: {sorted(names)}")
                     call = {"index": 0, "id": f"call_{index}", "type": "function",
                             "function": {"name": name, "arguments": json.dumps(args)}}
@@ -250,7 +250,8 @@ def configured_upgrade(env, root, candidate, version):
     local = config / "local/demo.yaml"
     local.parent.mkdir(exist_ok=True)
     local.write_text("# Private settings\n", encoding="utf-8")
-    previous = {p: p.read_bytes() for p in (note, config / "config.yaml", local)}
+    manifest = config / "manifest.json"
+    previous = {p: p.read_bytes() for p in (note, config / "config.yaml", local, manifest)}
     checks = [("read", {"path": str(note)}, USER_TEXT)]
     session(env, project, baseline, checks, f"Existing {CONFIGURED} project with journal")
     runtime = config / "runtime"
@@ -260,8 +261,8 @@ def configured_upgrade(env, root, candidate, version):
     # v0.7.0 does not necessarily collect usage outside managed runs.
     usage.parent.mkdir(exist_ok=True)
     with usage.open("a", encoding="utf-8") as log:
-        log.write(json.dumps({"id": "legacy", "at": 1, "model": "fixture/fixture",
-                              "tokens": {"input": 1, "output": 2}}) + "\n")
+        log.write(json.dumps({"id": "legacy-release-call", "at": 1, "model": "fixture/fixture",
+                              "input": 1, "output": 2}) + "\n")
     history = {p: p.read_bytes() for p in (journal, usage)}
     require(all(history.values()) and not database.exists(), "Expected pre-SQLite project journals")
 
@@ -274,9 +275,13 @@ def configured_upgrade(env, root, candidate, version):
     git(env, project, "add", "opencode.jsonc", ".muagba", USER_FILE)
     git(env, project, "commit", "-qm", f"Working project on {CONFIGURED}")
     configure(project, candidate)
-    session(env, project, candidate, [(SETUP, {}, version), *checks], f"Upgrade from {CONFIGURED}")
+    # Setup returns the existing manifest, not the version of the loaded package.
+    original = json.dumps(read_json(manifest), separators=(",", ":"))
+    report = ("muagba_cost", {"format": "detail", "until": 2}, "legacy-release-call")
+    session(env, project, candidate, [(SETUP, {}, original), *checks, report],
+            f"Upgrade from {CONFIGURED} to npm {version}")
     preserved()
-    check_configuration(env, project, candidate, version)
+    check_configuration(env, project, candidate, CONFIGURED[1:])
     calls = recorded_calls(database)
     git(env, project, "check-ignore", str(database))
     require(len(journal.read_bytes()) > len(history[journal]), "Upgrade did not append journal entries")
