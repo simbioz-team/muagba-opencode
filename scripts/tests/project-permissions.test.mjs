@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { fileURLToPath } from "node:url"
+import * as launch from "../../src/permissions/launch-profile.ts"
+import { PLUGIN_ROOT } from "../../src/config.ts"
+import { createPermissionHooks } from "../../src/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
@@ -13,13 +15,14 @@ const policy = parseProjectPermissions({
   version: 2,
   allow: ["git push *", "git ls-tree *", "fixture_lookup"],
   deny: ["git push origin develop", "git push origin release-preview"],
-  ask: ["git push origin release-preview"],
+  ask: ["git push origin release-*"],
 })
 
 test("the highest matching effect wins regardless of pattern specificity or pin order", () => {
   assert.equal(projectEffect(policy, "shell", "git push -u origin fix/example"), "allow")
   assert.equal(projectEffect(policy, "shell", "git push origin develop"), "deny")
-  assert.equal(projectEffect(policy, "shell", "git push origin release-preview"), "ask")
+  assert.equal(projectEffect(policy, "shell", "git push origin release-preview"), "deny")
+  assert.equal(projectEffect(policy, "shell", "git push origin release-candidate"), "ask")
   assert.equal(projectEffect(policy, "shell", "git ls-tree -r --full-tree --format='%(path)' HEAD"), "allow")
   assert.equal(projectEffect(policy, "fixture_lookup"), "allow")
   assert.equal(projectEffect(policy, "fixture_update"), "ask")
@@ -40,6 +43,171 @@ function fixture(t) {
   symlinkSync(other, join(root, "link"))
   return { root, other }
 }
+
+test("launch profiles coexist; child sessions inherit the root mode, not their metadata or marker", async t => {
+  const { root } = fixture(t)
+  const directory = join(root, ".muagba/permissions")
+  const closed = join(root, "closed")
+  mkdirSync(directory, {recursive:true})
+  mkdirSync(closed)
+  writeFileSync(join(directory, "day.yaml"), `version: 1\nrules: [{action: "fixture_write", resource: "*", effect: ask}]\n`)
+  writeFileSync(join(directory, "night.yaml"), `version: 1\nrules: [{action: "fixture_write", resource: "*", effect: deny}]\n`)
+  const lookup = async id => ({
+    child: {parentID:"night-root", metadata: {muagbaMode:"day"}},
+    "night-root": {},
+    "other-night": {},
+    loop: {parentID:"loop"},
+  })[id]
+  const day = launch.createLaunchProfiles(root, "day", closed, lookup)
+  const night = launch.createLaunchProfiles(root, "night", closed, lookup)
+  writeFileSync(join(closed, "child.json"), "{}")
+  const [dayMode, nightMode] = await Promise.all([day.isNight("night-root"), night.isNight("child")])
+  assert.equal(dayMode, false)
+  assert.equal(nightMode, true)
+  assert.equal(day.restriction("fixture_write", ["*"]).effect, "ask")
+  assert.equal(night.restriction("fixture_write", ["*"]).effect, "deny")
+  assert.equal(night.restriction("fixture_read", ["*"]), undefined)
+  writeFileSync(join(closed, "night-root.json"), "{}")
+  assert.equal(await night.isNight("child"), false)
+  assert.equal(night.restriction("fixture_write", ["*"]).effect, "deny")
+  assert.equal(await night.isNight("other-night"), true)
+  assert.equal(await night.isNight("missing"), true)
+  assert.equal(await night.isNight("loop"), true)
+  assert.equal(readFileSync(join(directory, "day.yaml"), "utf8").includes("effect: ask"), true)
+})
+
+test("launch profiles can restrict but never admit an action denied by the project", async t => {
+  const { root } = fixture(t)
+  const dir = join(root, ".muagba/permissions")
+  mkdirSync(dir, {recursive:true})
+  writeFileSync(join(dir, "night.yaml"), `version: 1\nrules: [{action: "fixture_lookup", resource: "*", effect: ask}]\n`)
+  writeFileSync(join(dir, "day.yaml"), `version: 1\nrules: [{action: "fixture_lookup", resource: "*", effect: allow}]\n`)
+  const modes = launch.createLaunchProfiles(root, "night", join(root, "closed"), async () => ({}))
+  const invalid = launch.createLaunchProfiles(root, "day", join(root, "closed"), async () => ({}))
+  assert.equal(invalid.restriction("fixture_lookup", ["*"]).effect, "deny")
+  assert.match(invalid.restriction("fixture_lookup", ["*"]).source, /day\.yaml/)
+  const deferred = []
+  const legacy = createPermissionHooks({}, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, projectMode:false, templatePermissions:[],
+    compiledPermissions:() => false, invalidPolicy:() => false, nightMode:modes.isNight, profile:modes.restriction,
+    sessionAgent:() => "build", noteMorning:(action, resources, sid) => deferred.push([action, resources, sid]), logEvent:() => {},
+  })
+  const call = {action:"fixture_lookup", resources:["*"], sessionID:"night", effect:"allow"}
+  await assert.rejects(legacy.before({tool:"fixture_lookup", sessionID:"night", input:{}}), /отложено/)
+  assert.deepEqual(deferred.pop(), ["fixture_lookup", ["fixture_lookup"], "night"])
+  await legacy.evaluate(call)
+  assert.equal(call.effect, "deny")
+  assert.deepEqual(deferred, [["fixture_lookup", ["*"], "night"]])
+  let hook
+  await registerProjectPermissions({session:{hook:() => {}}, tool:{hook:() => {}},
+    permission:{hook:(_name, fn) => {hook = fn}}, shell:{hook:() => {}}}, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, policy, night:modes.isNight, profile:modes.restriction,
+    defer:(action, resources, sid) => deferred.push([action, resources, sid]),
+  })
+  await hook({...call, effect:"allow"})
+  assert.equal(deferred.length, 2)
+  await hook({...call, effect:"deny"})
+  assert.equal(deferred.length, 2)
+})
+
+test("a prepared night approval cannot follow a replaced connection or override the launch profile", async t => {
+  const { root } = fixture(t)
+  const approved = join(root, "approved.json")
+  writeFileSync(approved, JSON.stringify({
+    date: new Date().toLocaleDateString("sv-SE"),
+    allow_commands: [{role:"build", action:"fixture_lookup", resource:"data"}],
+  }))
+  const vars = ["MUAGBA_NIGHT_APPROVED", "MUAGBA_NIGHT_SHA256", "MUAGBA_NIGHT_START"]
+  const previous = vars.map(key => process.env[key])
+  t.after(() => vars.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key]
+    else process.env[key] = previous[index]
+  }))
+  vars.forEach(key => { delete process.env[key] })
+  process.env.MUAGBA_NIGHT_APPROVED = approved
+  const deferred = []
+  let replacement = false
+  let profile = false
+  const hooks = createPermissionHooks({}, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, projectMode:false, templatePermissions:[],
+    compiledPermissions:() => false, invalidPolicy:() => false, nightMode:() => true,
+    connection:async () => replacement ? {effect:"ask", source:"new identity", authoritative:true} : undefined,
+    profile:() => profile ? {effect:"ask", source:"night.yaml"} : undefined,
+    sessionAgent:() => "build", noteMorning:action => deferred.push(action), logEvent:() => {},
+  })
+  const call = () => ({action:"fixture_lookup", resources:["data"], sessionID:"night", effect:"ask"})
+  const original = call()
+  await hooks.evaluate(original)
+  assert.equal(original.effect, "allow")
+  replacement = true
+  const changed = call()
+  await hooks.evaluate(changed)
+  assert.equal(changed.effect, "deny")
+  replacement = false
+  profile = true
+  const restricted = call()
+  await hooks.evaluate(restricted)
+  assert.equal(restricted.effect, "deny")
+  assert.deepEqual(deferred, ["fixture_lookup", "fixture_lookup"])
+})
+
+test("v1 runtime keeps path protection, role restrictions and compiled denials", async t => {
+  const { root } = fixture(t)
+  writeFileSync(join(root, ".opencode/protected-paths.txt"), "protected.md\n")
+  let compiled = false
+  const hooks = createPermissionHooks({}, {
+    root, main: root, pluginRoot: PLUGIN_ROOT, projectMode: false,
+    permissions: { version: 1, profiles: [] },
+    templatePermissions: [{ action: "shell", resource: "fixture-command *", effect: "deny" }],
+    compiledPermissions: () => compiled, invalidPolicy: () => false, nightMode: () => false,
+    sessionAgent: () => "reviewer", noteMorning: () => {}, logEvent: () => {},
+  })
+  await hooks.before({ tool: "edit", sessionID: "test", input: { path: "ordinary.txt" } })
+  await assert.rejects(hooks.before({ tool: "edit", sessionID: "test", input: { path: "protected.md" } }),
+    /защищённый шаблон/)
+
+  const evaluate = async (action, resource, effect, agent) => {
+    const event = { action, resources: [resource], effect, agent, sessionID: "test" }
+    await hooks.evaluate(event)
+    return event
+  }
+  assert.equal((await evaluate("edit", "ordinary.txt", "allow")).effect, "deny")
+  assert.equal((await evaluate("read", ".env.local", "allow")).effect, "deny")
+  assert.equal((await evaluate("read", ".env.example", "allow")).effect, "allow")
+  assert.equal((await evaluate("shell", "node --version", "allow", "build")).effect, "allow")
+  assert.equal((await evaluate("shell", "fixture-command test", "ask", "build")).effect, "ask")
+  compiled = true
+  assert.match((await evaluate("shell", "fixture-command test", "allow", "build")).message, /обязательных запретов/)
+})
+
+test("v2 bypasses v1-only checks but still defers night questions and blocks invalid policy", async t => {
+  const { root } = fixture(t)
+  let invalid = false
+  let night = false
+  const deferred = []
+  const hooks = createPermissionHooks({}, {
+    root, main: root, pluginRoot: PLUGIN_ROOT, projectMode: true, permissions: undefined,
+    templatePermissions: [], compiledPermissions: () => false, invalidPolicy: () => invalid,
+    nightMode: () => night, sessionAgent: () => "reviewer",
+    noteMorning: (...args) => deferred.push(args), logEvent: () => {},
+  })
+  const edit = { tool: "edit", sessionID: "test", input: { path: ".env.local" } }
+  const permission = { action: "read", resources: [".env.local"], effect: "allow", sessionID: "test" }
+  await hooks.before(edit)
+  await hooks.evaluate(permission)
+  assert.equal(permission.effect, "allow")
+  const role = { permissions: [] }
+  hooks.applyRole("reviewer", role)
+  assert.deepEqual(role.permissions, [])
+
+  night = true
+  await assert.rejects(hooks.before({ tool: "question", sessionID: "test" }), /до утра/)
+  assert.deepEqual(deferred, [["question", [], "test"]])
+  invalid = true
+  await assert.rejects(hooks.before(edit), /проверьте .opencode\/permissions.json/)
+  await hooks.evaluate(permission)
+  assert.equal(permission.effect, "deny")
+})
 
 test("scope uses the real path and a patch includes its move destination", t => {
   const { root, other } = fixture(t)
@@ -86,12 +254,15 @@ test("direct instruction is limited to one exact operation in the originating se
   await before("edit", { path: "protected.md" })
   await assert.rejects(before("edit", { path: "protected.md" }), /прямое указание/)
   await before("fixture_lookup", {})
-  const nativeCall = { action: "fixture_lookup", effect: "ask", sessionID: "user-session",
+  const nativeCall = { action: "fixture_lookup", effect: "allow", sessionID: "user-session",
     source: { id: "call", messageID: "message" }, metadata: { input: { id: "T-2553" } } }
-  hooks.evaluate(nativeCall)
+  await hooks.evaluate(nativeCall)
   assert.equal(nativeCall.effect, "allow")
+  const admittedNativeAsk = {...nativeCall, effect:"ask", metadata:undefined}
+  await hooks.evaluate(admittedNativeAsk)
+  assert.equal(admittedNativeAsk.effect, "ask")
   const externalAsk = { ...nativeCall, action: "fixture_update" }
-  hooks.evaluate(externalAsk)
+  await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "ask")
   await before("fixture_update", externalAsk.metadata.input)
   assert.equal(prompted.length, 0)
@@ -103,9 +274,115 @@ test("direct instruction is limited to one exact operation in the originating se
   assert.equal(deferred.length, 1)
   assert.equal(prompted.length, 1)
   hooks["execute.after"]({ tool: "fixture_update", sessionID: "user-session", id: "call", messageID: "message" })
-  hooks.evaluate(externalAsk)
+  await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "deny")
   assert.equal(deferred.length, 2)
+})
+
+test("v2 evaluation preserves native decisions and checks project and night denies without a tool source", async t => {
+  const { root } = fixture(t)
+  let evaluate
+  let isNight = false
+  const deferred = []
+  mkdirSync(join(root, ".opencode/night"))
+  writeFileSync(join(root, ".opencode/night/settings.json"), JSON.stringify({permissions:{deny:["fixture-night *"]}}))
+  const localPolicy = parseProjectPermissions({
+    version:2, allow:["fixture_read", "fixture-night *"], ask:["fixture_confirm"],
+    deny:["fixture_blocked", "fixture-shell block"],
+  })
+  await registerProjectPermissions({session:{hook:() => {}}, tool:{hook:() => {}}, shell:{hook:() => {}},
+    permission:{hook:(_name, fn) => {evaluate = fn}}},
+  {root, main:root, pluginRoot:PLUGIN_ROOT, policy:localPolicy, night:() => isNight,
+    defer:(...args) => deferred.push(args)})
+  const event = async (action, effect, resources, extra) => {
+    const request = {sessionID:"fixture", action, resources, effect, ...extra}
+    await evaluate(request)
+    return request.effect
+  }
+  const source = {id:"call", messageID:"message"}
+  for (const extra of [{}, {source}, {metadata:{input:{}}}, {source,metadata:{input:{}}}]) {
+    assert.equal(await event("fixture_read", "ask", ["*"], extra), "ask")
+    assert.equal(await event("fixture_read", "deny", ["*"], extra), "deny")
+  }
+  assert.equal(await event("fixture_read", "allow", ["*"]), "allow")
+  assert.equal(await event("fixture_confirm", "allow", ["*"]), "ask")
+  assert.equal(await event("unknown", "ask", ["*"], {source,metadata:{input:{}}}), "ask")
+  assert.equal(await event("shell", "allow", []), "ask")
+  assert.equal(await event("fixture_blocked", "allow", ["*"]), "deny")
+  assert.equal(await event("shell", "allow", ["fixture-shell block"]), "deny")
+  isNight = true
+  assert.equal(await event("shell", "allow", ["fixture-night check"]), "deny")
+  assert.equal(await event("fixture_read", "ask", ["*"], {source,metadata:{input:{}}}), "deny")
+  assert.deepEqual(deferred.map(([action]) => action), ["fixture_read"])
+})
+
+test("v2 shell requires a decision for every stage in day, night and child sessions", async t => {
+  const { root } = fixture(t)
+  const hooks = {}, deferred = [], prompts = []
+  const night = launch.createLaunchProfiles(root, "night", join(root, "closed"), async id =>
+    id === "night-child" ? {parentID:"night-root", metadata:{muagbaMode:"day"}} : {})
+  const policy = parseProjectPermissions({
+    version:2,
+    allow:["fixture alpha", "fixture beta", "fixture alpha && fixture unknown", "fixture $(ambiguous)"],
+    ask:["fixture confirm", "fixture guard *"],
+    deny:["fixture blocked", "fixture guard blocked", "fixture alpha || fixture beta"],
+  })
+  await registerProjectPermissions({
+    session:{hook:() => {}}, shell:{hook:() => {}},
+    tool:{hook:(name, fn) => {hooks[name] = fn}},
+    permission:{hook:(_name, fn) => {hooks.evaluate = fn}, assert:async event => prompts.push(event)},
+  }, {
+    root, main:root, pluginRoot:PLUGIN_ROOT, policy,
+    night:id => id === "day-root" ? false : night.isNight(id),
+    defer:(action, resources, sessionID) => deferred.push({action, resources, sessionID}),
+  })
+  const source = {id:"call", messageID:"message"}
+  const evaluate = async (sessionID, resources, origin, effect = "allow") => {
+    const request = {sessionID, resources, action:"shell", effect, ...origin}
+    await hooks.evaluate(request)
+    return request.effect
+  }
+  const cases = [
+    {resources:["fixture unknown"], effect:"ask"},
+    {resources:["fixture alpha", "fixture unknown"], effect:"ask"},
+    {resources:["fixture alpha && fixture unknown"], effect:"ask"},
+    {resources:["fixture unknown | fixture alpha"], effect:"ask"},
+    {resources:["fixture alpha && fixture $(ambiguous)"], effect:"ask"},
+    {resources:["fixture alpha", "fixture confirm"], effect:"ask"},
+    {resources:["fixture alpha && fixture guard blocked"], effect:"deny"},
+    {resources:["fixture guard blocked"], effect:"deny"},
+    {resources:["fixture alpha && fixture guard verify"], effect:"ask"},
+    {resources:["fixture alpha ; fixture blocked"], effect:"deny"},
+    {resources:["fixture blocked", "fixture confirm"], effect:"deny"},
+    {resources:["fixture alpha || fixture beta"], effect:"deny"},
+    {resources:["fixture alpha && fixture beta"], effect:"allow"},
+    {resources:["fixture alpha", "fixture beta"], effect:"allow"},
+    {resources:["fixture alpha", "fixture beta"], native:"ask", effect:"ask"},
+    {resources:["fixture alpha", "fixture beta"], native:"deny", effect:"deny"},
+  ]
+  for (const sessionID of ["day-root", "night-root", "night-child"]) {
+    for (const origin of [{}, {source,metadata:{input:{}}}]) {
+      for (const {resources, effect, native} of cases) {
+        const postpone = sessionID !== "day-root" && effect === "ask"
+        const count = deferred.length
+        assert.equal(await evaluate(sessionID, resources, origin, native), postpone ? "deny" : effect,
+          `${sessionID} ${origin.source ? "with source" : "without source"}: ${resources.join(" + ")}`)
+        assert.equal(deferred.length, count + Number(postpone))
+        if (postpone) assert.deepEqual(deferred.at(-1), {action:"shell", resources, sessionID})
+      }
+    }
+  }
+  const before = (sessionID, command) =>
+    hooks["execute.before"]({sessionID, tool:"shell", input:{command}, ...source})
+  await before("day-root", "fixture alpha && fixture beta")
+  assert.equal(prompts.length, 0)
+  await before("day-root", "fixture alpha && fixture unknown")
+  assert.deepEqual(prompts.map(event => event.resources), [["fixture alpha && fixture unknown"]])
+  assert.equal(await evaluate("day-root", ["fixture unknown"], {source}), "allow")
+  assert.equal(await evaluate("day-root", ["fixture other"], {source}), "ask")
+  await assert.rejects(before("night-child", "fixture alpha && fixture unknown"), /до утра/)
+  await assert.rejects(before("day-root", "fixture alpha && fixture blocked"), /запрещено/)
+  assert.equal(prompts.length, 1)
 })
 
 test("routine shell defaults are daytime fallbacks for single commands", async t => {
@@ -127,9 +404,10 @@ test("routine shell defaults are daytime fallbacks for single commands", async t
   await shell("narta-mcp --help")
   assert.deepEqual(prompts, [])
   await assert.rejects(shell("node forbidden.js"), /запрещено/)
-  for (const command of ["git pull --ff-only", "gh api -X PATCH repos/team/project/git/refs/heads/main"])
-    await shell(command)
-  assert.deepEqual(prompts, ["git pull --ff-only", "gh api -X PATCH repos/team/project/git/refs/heads/main"])
+  const confirmations = ["git pull --ff-only", "node --version && git push origin main",
+    "git push origin main", "gh api -X PATCH repos/team/project/git/refs/heads/main"]
+  for (const command of confirmations) await shell(command)
+  assert.deepEqual(prompts, confirmations)
   atNight = true
   await assert.rejects(shell("narta-mcp --help"), /до утра/)
 })
@@ -138,6 +416,7 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   const { root, other } = fixture(t)
   const hooks = {}
   const prompts = []
+  const ready = "gh pr create --head fix/ready --base stable"
   await registerProjectPermissions({
     session: { hook: async () => {} }, shell: { hook: async () => {} },
     tool: { hook: async (name, fn) => { hooks[name] = fn } },
@@ -146,16 +425,18 @@ test("V2 shell admission keeps the branch deny even when native approval would s
       assert: async event => { prompts.push(event.resources[0]) },
     },
   }, {
-    root, main: root, pluginRoot: fileURLToPath(new URL("../../", import.meta.url)),
+    root, main: root, pluginRoot: PLUGIN_ROOT,
     night: () => false, defer: () => {},
-    policy: parseProjectPermissions({ version: 2, allow: ["git push origin stable"], ask: [], deny: ["node forbidden.js"] }),
+    policy: parseProjectPermissions({
+      version: 2, allow: ["git push origin stable", ready, "echo reviewed"], ask: [], deny: ["node forbidden.js"],
+    }),
   })
   let id = 0
-  const shell = async (command, workdir) => {
+  const shell = async (command, workdir, nativeEffect = "ask") => {
     const source = { id: String(++id), messageID: "message" }
     const sessionID = "test"
     await hooks["execute.before"]({ tool: "shell", input: { command, workdir }, sessionID, ...source })
-    const native = { action: "shell", effect: "ask", sessionID, source, resources: [command] }
+    const native = { action: "shell", effect: nativeEffect, sessionID, source, resources: [command] }
     await hooks.evaluate(native)
     return native.effect
   }
@@ -171,8 +452,13 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   }))
   await assert.rejects(shell("git push origin stable", checkout), /пуш в защищённую ветку: stable/)
   const allowed = "gh pr create --head fix/example --base stable"
-  assert.equal(await shell(allowed, checkout), "allow")
-  assert.deepEqual(prompts, [allowed], "checker allow must not bypass the native confirmation")
+  assert.equal(await shell(allowed, checkout), "ask", "native ask is not our fallback")
+  assert.equal(await shell(allowed, checkout, "deny"), "deny")
+  assert.equal(await shell(allowed, checkout, "allow"), "allow", "a confirmed project ask is scoped to the call")
+  assert.deepEqual(prompts, [allowed, allowed, allowed], "checker allow must not bypass the project confirmation")
+  await assert.rejects(shell(`${ready} && echo unreviewed`, checkout, "allow"), /branch_policy: составная команда/)
+  await assert.rejects(shell(`${ready} && echo reviewed`, checkout, "allow"), /branch_policy: составная команда/)
+  assert.deepEqual(prompts, [allowed, allowed, allowed], "checker veto applies before any confirmation")
   await assert.rejects(shell("node forbidden.js"), /запрещено проектным правилом/)
   await assert.rejects(shell(allowed, other), /outside/)
 })

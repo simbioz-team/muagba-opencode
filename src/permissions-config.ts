@@ -76,6 +76,22 @@ function stripBlock(content: string, marker: string) {
   return lines.filter((_, i) => i < start || i > end).join(content.includes("\r\n") ? "\r\n" : "\n")
 }
 
+// Named integration entries in the old generated block are only a cache; a
+// detached/renamed integration must not get those grants from a tracked file.
+export function readIntegrationPermissionLayers(text: string) {
+  const {array} = document(text)
+  if (!array) return {project: [], cached: []}
+  const content = text.slice(array.start, array.end)
+  const projectContent = stripBlock(stripBlock(content, generated.defaults), generated.boundaries)
+  const parse = (value: string) => readPermissionRules(`{"permissions":[${value}\n]}`) ?? []
+  const lines = content.split(/\r?\n/)
+  const start = lines.findIndex(line => line.trim() === `// ${generated.defaults}`)
+  const end = lines.findIndex((line, i) => i > start && line.trim() === `// ${generated.end}`)
+  const block = start >= 0 ? lines.slice(start + 1, end) : []
+  const extension = block.findIndex(line => /^\s*\/\/ (?:MCP |Плагин )/.test(line))
+  return {project: parse(projectContent), cached: extension < 0 ? [] : parse(block.slice(extension).join("\n"))}
+}
+
 export function renderPermissions(project: string, base: Rule[], extensions: PermissionSource[]) {
   const {syntax, array} = document(project)
   readPermissionRules(project)
