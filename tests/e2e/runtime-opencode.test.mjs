@@ -27,6 +27,45 @@ async function eventually(fn, label, timeout = 8_000) {
   throw new Error(label)
 }
 
+async function checkUsage(main, unpacked, sessionID, messages, compaction) {
+  const db = join(main, ".muagba/runtime/usage/usage.sqlite3")
+  await eventually(() => existsSync(db), "No usage ledger in the main checkout")
+  const {calls, total} = await eventually(() => {
+    const report = JSON.parse(execFileSync("python3", ["-I", join(unpacked, "src/usage/ledger.py"), db], {
+      input: JSON.stringify({action: "report", format: "detail", filter: {sessionID}}), encoding: "utf8",
+    }))
+    return report.calls.length >= messages.length && report
+  }, `Usage ledger did not record all ${messages.length} model requests`)
+  assert.equal(calls.length, messages.length)
+  const summaries = calls.filter(call => call.source === "compaction")
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].input, compaction.tokens.input)
+  assert.equal(summaries[0].output, compaction.tokens.output)
+  assert.ok(calls.some(call => call.source === "assistant"))
+  // Distinct input counts expose a duplicate even if another request was dropped.
+  calls.sort((a, b) => a.input - b.input)
+  let input = 0, output = 0
+  for (const [index, call] of calls.entries()) {
+    const {prompt_tokens, completion_tokens} = messages[index].usage
+    input += prompt_tokens
+    output += completion_tokens
+    assert.equal(call.sessionID, sessionID)
+    assert.equal(call.role, "build")
+    assert.equal(call.contextWindow, 64000)
+    assert.deepEqual([call.input, call.output], [prompt_tokens, completion_tokens])
+    assert.equal(call.subscription, "Test")
+    assert.equal(call.cost, 0)
+    assert.ok(Math.abs(call.estimatedUSD - (prompt_tokens + 2 * completion_tokens) / 1e6) < 1e-12)
+  }
+  assert.equal(total.calls, messages.length)
+  assert.equal(total.compactions, 1)
+  assert.equal(total.tokens, input + output)
+  assert.equal(total.recordedUSD, 0)
+  const expectedUSD = (input + 2 * output) / 1e6
+  assert.ok(Math.abs(total.estimatedUSD - expectedUSD) < 1e-12)
+  assert.ok(Math.abs(total.totalUSD - expectedUSD) < 1e-12)
+}
+
 // Separate from the normal unit gate: requires the OpenCode executable.
 test("packed OpenCode plugin archives actual compaction and logs the session's worktree", {timeout: 45_000}, async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "muagba-live-"))
@@ -59,13 +98,15 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
     let body = ""
     for await (const chunk of req) body += chunk
     if (req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return }
-    messages.push(JSON.parse(body))
+    const prompt_tokens = 32 + messages.length
+    const usage = {prompt_tokens, completion_tokens: 8, total_tokens: prompt_tokens + 8}
+    messages.push({request: JSON.parse(body), usage})
     res.writeHead(200, {"content-type": "text/event-stream"})
     const base = {id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "test"}
     for (const data of [
       {choices: [{index: 0, delta: {role: "assistant", content: modelText}, finish_reason: null}]},
       {choices: [{index: 0, delta: {}, finish_reason: "stop"}]},
-      {choices: [], usage: {prompt_tokens: 32, completion_tokens: 8, total_tokens: 40}},
+      {choices: [], usage},
     ]) res.write(`data: ${JSON.stringify({...base, ...data})}\n\n`)
     res.end("data: [DONE]\n\n")
   })
@@ -85,12 +126,16 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
       name: "Local fixture",
       package: "@opencode/ai/providers/openai-compatible",
       settings: {apiKey: "fixture", baseURL: `http://127.0.0.1:${mock.address().port}/v1`},
-      models: {test: {name: "Fixture", limit: {context: 64000, output: 4096}}},
+      models: {test: {name: "Fixture", limit: {context: 64000, output: 4096},
+        cost: {input: 0, output: 0, cache_read: 0, cache_write: 0}}},
     }},
   })
   git(main, "add", ".")
   git(main, "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "fixture")
   git(main, "worktree", "add", "--detach", linked)
+  put(join(main, ".muagba/local/usage.yaml"), JSON.stringify({
+    plans: {"fixture/test": {subscription: "Test", cost: [{input: 1, output: 2, cache: {read: 0.1, write: 1}}]}},
+  }))
   for (const tree of [main, linked]) put(join(tree, "opencode.jsonc"), config)
   const old = join(main, ".opencode/logs/compact/old.md")
   const journal = join(main, ".muagba/runtime/logs/agents.jsonl")
@@ -171,6 +216,9 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
     assert.equal(readFileSync(old, "utf8"), "old summary kept\n")
     assert.ok(!existsSync(join(linked, ".muagba/runtime/logs")))
     assert.deepEqual(readdirSync(archive), [summary])
+    await checkUsage(main, unpacked, sessionID, messages,
+      compactions.find(event => event.type === "session.compaction.ended").data)
+    assert.ok(!existsSync(join(linked, ".muagba/runtime/usage")))
     assert.equal(git(linked, "status", "--porcelain"), "", "only an unmodified fixture tree may be removed")
     git(main, "worktree", "remove", linked)
     assert.equal(existsSync(linked), false)

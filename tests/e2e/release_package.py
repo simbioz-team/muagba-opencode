@@ -7,10 +7,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import monotonic
 from zipfile import ZipFile
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "muagba-opencode"
 BASELINE = "v0.6.1"
 BASELINE_COMMIT = "5bd338d8b93b09409899458111a0fc4b22d9efb6"
+CONFIGURED = "v0.7.0"
+CONFIGURED_COMMIT = "e85397936d1d91d36fa9ad8b91311e744b099462"
 OPENCODE_VERSION = "2.6.7"
 SETUP = "muagba_setup_configuration"
 POLICY = ".opencode/permissions.json"
@@ -110,9 +113,9 @@ def provider(steps):
                     completed.append(index)
                 if names and index < len(steps):
                     name, args, _ = steps[index]
-                    if name == SETUP and name not in names and "execute" in names:
+                    if name in (SETUP, "muagba_cost") and name not in names and "execute" in names:
                         # OpenCode Code Mode exposes plugin tools via execute.
-                        name, args = "execute", {"code": f"return await tools.{SETUP}({{}})"}
+                        name, args = "execute", {"code": f"return await tools.{name}({json.dumps(args)})"}
                     require(name in names, f"Tool {name!r} absent; offered tools: {sorted(names)}")
                     call = {"index": 0, "id": f"call_{index}", "type": "function",
                             "function": {"name": name, "arguments": json.dumps(args)}}
@@ -124,6 +127,8 @@ def provider(steps):
                     chunk = {"id": "test", "object": "chat.completion.chunk", "created": 1,
                              "model": "fixture",
                              "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+                    if reason:
+                        chunk["usage"] = {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
                     self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.write(b"data: [DONE]\n\n")
             except (KeyError, ValueError, RuntimeError) as error:
@@ -201,6 +206,94 @@ def git(env, project, *args):
                "-c", "user.email=fixture@example.invalid", *args)
 
 
+def released_package(env, root, name, tag, expected):
+    sha = git(env, ROOT, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
+    require(sha == expected, f"{tag} points to {sha}, expected {expected}")
+    print(f"Baseline: {tag} ({sha})", flush=True)
+    source = root / f"{name}-source"
+    archive = root / f"{name}.zip"
+    git(env, ROOT, "archive", "--format=zip", f"--output={archive}", sha)
+    with ZipFile(archive) as snapshot:
+        snapshot.extractall(source)
+    return install_package(env, root, source, name, tag[1:])
+
+
+def rollback(env, project, baseline, tag):
+    git(env, project, "add", "opencode.jsonc", ".muagba")
+    git(env, project, "commit", "-qm", "Upgrade to npm release candidate")
+    git(env, project, "revert", "--no-edit", "HEAD")
+    require(read_json(project / "opencode.jsonc")["plugins"] == [str(baseline)],
+            f"Git rollback did not restore {tag} package source")
+
+
+def recorded_calls(database):
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        rows = set(db.execute("SELECT id, at, payload FROM calls"))
+    require(any(json.loads(payload)["model"] == "fixture/fixture" for _, _, payload in rows),
+            "No fixture calls recorded by the candidate")
+    return rows
+
+
+def configured_upgrade(env, root, candidate, version):
+    baseline = released_package(env, root, "configured", CONFIGURED, CONFIGURED_COMMIT)
+    project = root / "configured-project"
+    git(env, root, "init", "-q", project)
+    configure(project, baseline)
+    (project / ".opencode").mkdir()
+    session(env, project, baseline, [(SETUP, {}, CONFIGURED[1:])], f"Initialize {CONFIGURED}")
+    check_configuration(env, project, baseline, CONFIGURED[1:], fresh=True)
+    config = project / ".muagba"
+    note = project / USER_FILE
+    note.write_text(USER_TEXT + "\n", encoding="utf-8")
+    with (config / "config.yaml").open("a", encoding="utf-8") as settings:
+        settings.write("\n# Preserve this project customization.\n")
+    local = config / "local/demo.yaml"
+    local.parent.mkdir(exist_ok=True)
+    local.write_text("# Private settings\n", encoding="utf-8")
+    manifest = config / "manifest.json"
+    previous = {p: p.read_bytes() for p in (note, config / "config.yaml", local, manifest)}
+    checks = [("read", {"path": str(note)}, USER_TEXT)]
+    session(env, project, baseline, checks, f"Existing {CONFIGURED} project with journal")
+    runtime = config / "runtime"
+    journal = runtime / "logs/agents.jsonl"
+    usage = runtime / "usage/usage.jsonl"
+    database = usage.with_suffix(".sqlite3")
+    # v0.7.0 does not necessarily collect usage outside managed runs.
+    usage.parent.mkdir(exist_ok=True)
+    with usage.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"id": "legacy-release-call", "at": 1, "model": "fixture/fixture",
+                              "input": 1, "output": 2}) + "\n")
+    history = {p: p.read_bytes() for p in (journal, usage)}
+    require(all(history.values()) and not database.exists(), "Expected pre-SQLite project journals")
+
+    def preserved():
+        for path, data in previous.items():
+            require(path.read_bytes() == data, f"Changed user data: {path}")
+        for path, data in history.items():
+            require(path.read_bytes().startswith(data), f"Lost journal history: {path}")
+
+    git(env, project, "add", "opencode.jsonc", ".muagba", USER_FILE)
+    git(env, project, "commit", "-qm", f"Working project on {CONFIGURED}")
+    configure(project, candidate)
+    # Setup returns the existing manifest, not the version of the loaded package.
+    original = json.dumps(read_json(manifest), separators=(",", ":"))
+    report = ("muagba_cost", {"format": "detail", "until": 2}, "legacy-release-call")
+    session(env, project, candidate, [(SETUP, {}, original), *checks, report],
+            f"Upgrade from {CONFIGURED} to npm {version}")
+    preserved()
+    check_configuration(env, project, candidate, CONFIGURED[1:])
+    calls = recorded_calls(database)
+    git(env, project, "check-ignore", str(database))
+    require(len(journal.read_bytes()) > len(history[journal]), "Upgrade did not append journal entries")
+    history = {p: p.read_bytes() for p in history}
+    rollback(env, project, baseline, CONFIGURED)
+    session(env, project, baseline, checks, f"Rollback: restored {CONFIGURED} project")
+    preserved()
+    check_configuration(env, project, baseline, CONFIGURED[1:], fresh=True)
+    require(len(journal.read_bytes()) > len(history[journal]), "Rollback did not resume journaling")
+    require(recorded_calls(database) == calls, "Rollback changed candidate SQLite calls")
+
+
 def main():
     start = monotonic()
     with tempfile.TemporaryDirectory(prefix="muagba-release-") as directory:
@@ -214,13 +307,12 @@ def main():
             "XDG_DATA_HOME": str(home / ".local/share"), "XDG_STATE_HOME": str(home / ".local/state"),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
             "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            "OPENCODE_DISABLE_MODELS_DEV": "1",
             "FIXTURE_MODEL_KEY": "not-a-secret",
         }
         version = run(env, root, "opencode", "--version")
         require(version == f"opencode v{OPENCODE_VERSION}", f"Expected OpenCode {OPENCODE_VERSION}, got {version!r}")
-        baseline_sha = git(env, ROOT, "rev-parse", "--verify", f"refs/tags/{BASELINE}^{{commit}}")
-        require(baseline_sha == BASELINE_COMMIT, f"{BASELINE} points to {baseline_sha}, expected {BASELINE_COMMIT}")
-        print(f"Runtime: {version}; baseline: {BASELINE} ({baseline_sha})", flush=True)
+        print(f"Runtime: {version}", flush=True)
 
         version = read_json(ROOT / "package.json")["version"]
         candidate = install_package(env, root, ROOT, "candidate", version)
@@ -232,12 +324,7 @@ def main():
         session(env, clean, candidate, [setup], "Clean project: initialize from npm candidate")
         check_configuration(env, clean, candidate, version, fresh=True)
 
-        source = root / "baseline-source"
-        archive = root / "baseline.zip"
-        git(env, ROOT, "archive", "--format=zip", f"--output={archive}", baseline_sha)
-        with ZipFile(archive) as snapshot:
-            snapshot.extractall(source)
-        baseline = install_package(env, root, source, "baseline", BASELINE[1:])
+        baseline = released_package(env, root, "baseline", BASELINE, BASELINE_COMMIT)
 
         project = root / "existing-project"
         git(env, root, "init", "-q", project)
@@ -272,14 +359,11 @@ def main():
         check_legacy()
         check_configuration(env, project, candidate, version)
 
-        git(env, project, "add", "opencode.jsonc", ".muagba")
-        git(env, project, "commit", "-qm", "Upgrade to npm release candidate")
-        git(env, project, "revert", "--no-edit", "HEAD")
-        require(read_json(project / "opencode.jsonc")["plugins"] == [str(baseline)],
-                f"Git rollback did not restore {BASELINE} package source")
+        rollback(env, project, baseline, BASELINE)
         require(not (project / ".muagba").exists(), "Git rollback did not restore legacy configuration")
         session(env, project, baseline, checks, f"Rollback: restored {BASELINE} project and policy")
         check_legacy()
+        configured_upgrade(env, root, candidate, version)
     print(f"PASS release package install, upgrade and rollback ({monotonic() - start:.1f}s)", flush=True)
 
 
