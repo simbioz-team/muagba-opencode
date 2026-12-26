@@ -12,9 +12,9 @@
 
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
-| (корень) | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
-| docs | 8 | 0 | 0 | 0 | 0 | 0 | 8 |
-| **Итого** | **9** | **0** | **0** | **0** | **0** | **0** | **9** |
+| (корень) | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
+| docs | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
+| **Итого** | **11** | **0** | **0** | **0** | **0** | **0** | **11** |
 
 ## Документы
 
@@ -26,6 +26,8 @@
 | [Разрешения MUAGBA](permissions.md) | spec | feature | active | Правила автономной работы, доступа агентов и проверки ночного режима. | #permissions #night #opencode |
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
 | [Действующие технические ограничения MUAGBA](reference/current-implementation.md) | reference | foundation | active | Правила работы с текущими хуками, каркасом и выпуском. | #foundation #opencode |
+| [Переход с MUAGBA v0.6.1 на кандидат диагностики](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
 | [Архитектура и структура MUAGBA](structure.md) | spec | foundation | active | Границы подсистем, конфигурация и размещение кода и данных. | #foundation #architecture |
 | [Технологический стек MUAGBA](tech-stack.md) | spec | foundation | active | Поддерживаемые технологии, версии и требования к зависимостям. | #foundation #tech-stack |
+| [Диагностика, обновление и откат MUAGBA](update-diagnostics.md) | spec | feature | active | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. | #diagnostics #migration #compatibility |
 | [Порядок разработки MUAGBA](workflow.md) | spec | foundation | active | Порядок работы с задачами, проверок, ревью и поставки. | #foundation #workflow |
