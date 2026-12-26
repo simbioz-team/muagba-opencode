@@ -4,8 +4,12 @@ import { isAbsolute, join } from "node:path"
 import { runScript, type RunOptions } from "./adapter.ts"
 import { evaluateBranchPolicy, isPublicationCommand, shellParts } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
+import { nightDenied, nightPolicyFiles } from "./night.ts"
+import type { ResolveConnection } from "./permissions/connection-hooks.ts"
+import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
+import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 import {
-  fileOperations, isInside, permissionsFile, projectEffect, protectedPathFile, protectedPaths,
+  fileOperations, isInside, permissionsFile, projectRuleEffect, protectedPathFile, protectedPaths,
   scopedPath, userFileInstruction, type ProjectPermissions,
 } from "./project-permissions.ts"
 
@@ -17,27 +21,64 @@ const approval = "muagba_project_operation"
 const key = (session: string, call: { id?: string; messageID?: string }) =>
   JSON.stringify([session, call.messageID, call.id])
 
+function shellRequest(resources: string[]) {
+  const raw = [...new Set(resources.map(resource => resource.trim()))]
+  const parsed = raw.map(shellParts)
+  const stages = [...new Set(parsed.flatMap(parts => parts ?? []))]
+  return {subjects: [...new Set([...raw, ...stages])], stages,
+    complete: parsed.length > 0 && parsed.every(parts => parts !== null)}
+}
+
 export async function registerProjectPermissions(ctx: any, options: {
   root: string
   main: string
   pluginRoot: string
   policy: ProjectPermissions
-  night: (sessionID?: string) => boolean
+  night: IsNight
+  profile?: ProfileEffect
+  connection?: ResolveConnection
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
-  const { root, main, pluginRoot, policy, night, defer } = options
+  const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
   const branchChecker = join(pluginRoot, "scripts", "branch_policy.py")
-  const admitted = new Set<string>()
+  const admitted = new Map<string, true | ReadonlySet<string>>()
   const nativePrompts = new Map<string, number>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
   const common = root === main ? undefined : join(main, ".git")
   const settings = [permissionsFile, protectedPathFile, "opencode.json", "opencode.jsonc",
     ".opencode/opencode.json", ".opencode/opencode.jsonc",
+    ".opencode/claude-night", ".opencode/opencode-night", ".opencode/night/settings.json",
     ...(common ? [".git"] : [".git/config", ".git/config.worktree"])].map(path => join(root, path))
-  const settingsDirs = [".opencode/plugins", ".git/hooks"].map(path => join(root, path))
+  const settingsDirs = [".opencode/plugins", ".git/hooks", connectionPolicyDir, legacyMcpPolicyDir].map(path => join(root, path))
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
   const deny = (reason: string): never => { throw new Error(`MUAGBA: ${reason}`) }
+  const nightFiles = nightPolicyFiles(pluginRoot, main, root)
+  async function resolveSubject(tool: string, resources: string[], explicit: ReturnType<typeof projectRuleEffect>) {
+    if (explicit === "deny") return "deny"
+    const integration = await connection?.(tool, resources)
+    const restricted = profile?.(tool, resources)?.effect
+    if (restricted === "deny") return restricted
+    if (integration?.effect === "deny") return "deny"
+    if (explicit === "ask" || restricted === "ask" ||
+        (integration?.effect === "ask" && integration.authoritative)) return "ask"
+    return explicit ?? integration?.effect
+  }
+  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
+    const projectRule = projectRuleEffect(policy, tool)
+    if (tool !== "shell") return (await resolveSubject(tool, resources, projectRule)) ?? fallback
+
+    const {subjects, stages, complete} = shellRequest(resources)
+    if (projectRule === "deny" || (isNight && nightDenied(subjects, tool, nightFiles))) return "deny"
+    const decisions = await Promise.all((subjects.length ? subjects : ["*"]).map(async subject =>
+      [subject, await resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject))] as const))
+    if (decisions.some(([, effect]) => effect === "deny")) return "deny"
+    if (projectRule === "ask" || decisions.some(([, effect]) => effect === "ask")) return "ask"
+    // Rules for the unsplit command can restrict it, but only decisions for
+    // individual, reliably identified stages can authorize the entire call.
+    const bySubject = new Map(decisions)
+    return complete && stages.every(stage => (bySubject.get(stage) ?? fallback) === "allow") ? "allow" : "ask"
+  }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
   const nativeKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string, input: unknown) =>
@@ -56,7 +97,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Dispatch, subagent and managed-run prompts enter child sessions through
     // this same API. A child prompt cannot be a grant from the operator.
     const session = await ctx.session.get({ sessionID: event.sessionID })
-    if (session.parentID || session.location?.directory !== root || night(event.sessionID)) return
+    if (session.parentID || session.location?.directory !== root || await night(event.sessionID)) return
     for (const path of [instruction.path, instruction.to]) {
       if (path && managedSettings(path)) deny("настройки политики меняет владелец")
     }
@@ -65,6 +106,7 @@ export async function registerProjectPermissions(ctx: any, options: {
 
   await ctx.tool.hook("execute.before", async (event: any) => {
     const { tool, sessionID, input = {} } = event
+    const isNight = await night(sessionID)
     if (tool === "opencode_session_move" || tool === "opencode_worktree_create")
       deny("рабочий каталог назначения меняет координатор")
     if (tool === "opencode_worktree_remove" &&
@@ -95,10 +137,10 @@ export async function registerProjectPermissions(ctx: any, options: {
       }
     }
     const resource = command ?? tool
-    const routine = command !== undefined && !night(sessionID) &&
+    const routine = command !== undefined && !isNight &&
       shellParts(command)?.length === 1 && isRoutineShell(command, true)
     const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
-    const effect = projectEffect(policy, tool, command, fallback)
+    const effect = await resolveEffect(tool, [resource], fallback, isNight)
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     if (command !== undefined && cwd !== undefined && isPublicationCommand(command)) {
       // Check the whole shell input before the call can be prompted or admitted.
@@ -111,7 +153,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     if (alreadyPrompted === 1) nativePrompts.delete(prompt)
     else if (alreadyPrompted > 1) nativePrompts.set(prompt, alreadyPrompted - 1)
     if (effect === "ask" && !alreadyPrompted) {
-      if (night(sessionID)) {
+      if (isNight) {
         defer(tool, [resource], sessionID, event.agent)
         deny(`действие ${tool} отложено до утра`)
       }
@@ -124,37 +166,53 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (instructions.get(sessionID) !== consumed) deny("указание пользователя уже использовано")
       instructions.delete(sessionID)
     }
-    if (event.id && event.messageID) admitted.add(toolKey(sessionID, event, tool))
+    if (event.id && event.messageID) {
+      const call = toolKey(sessionID, event, tool)
+      if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
+      else admitted.delete(call)
+    }
   })
 
   await ctx.tool.hook("execute.after", (event: any) => { admitted.delete(toolKey(event.sessionID, event, event.tool)) })
-  await ctx.permission.hook("evaluate", (event: any) => {
+  await ctx.permission.hook("evaluate", async (event: any) => {
     if (event.effect === "deny") return
+    const isNight = await night(event.sessionID)
+    const resources: string[] = (event.resources ?? []).map(String)
     if (event.action === approval) {
-      event.effect = "ask"
+      event.effect = isNight ? "deny" : "ask"
       return
     }
-    if (!event.source?.id) return
-    const alreadyAdmitted = (tool: string) => admitted.has(toolKey(event.sessionID, event.source, tool))
-    if (alreadyAdmitted(event.action) || (event.action === "edit" && [...fileWrites].some(alreadyAdmitted))) {
-      event.effect = "allow"
+    const source = event.source?.id && event.source.messageID ? event.source : undefined
+    const approvedHere = (tool: string) => {
+      const receipt = source && admitted.get(toolKey(event.sessionID, source, tool))
+      return tool === "shell"
+        ? receipt && receipt !== true && resources.length > 0 && resources.every(resource => receipt.has(resource.trim()))
+        : receipt === true
+    }
+    const approved = approvedHere(event.action) || (event.action === "edit" && [...fileWrites].some(approvedHere))
+    const routine = !isNight && event.action === "shell" && resources.length === 1 &&
+      shellParts(resources[0])?.length === 1 && isRoutineShell(resources[0], true)
+    const fallback = routine || localTools.has(event.action) || event.action === "opencode_worktree_remove" ? "allow" : "ask"
+    const decision = await resolveEffect(event.action, resources, fallback, isNight)
+    if (decision === "deny") {
+      event.effect = "deny"
+      event.message = `MUAGBA: запрещено для ${event.action} политикой проекта или запуска`
       return
     }
-    // Code Mode can check an MCP permission before the nested tool hook.
-    // An ask at this point must not produce a second prompt in execute.before.
-    if (event.metadata?.input && !localTools.has(event.action) && event.action !== "shell") {
-      event.effect = projectEffect(policy, event.action)
-      if (event.effect === "ask" && night(event.sessionID)) {
-        defer(event.action, [event.action], event.sessionID, event.agent)
-        event.effect = "deny"
-        event.message = `MUAGBA: действие ${event.action} отложено до утра`
-      } else if (event.effect === "ask") {
-        const prompt = nativeKey(event.sessionID, event.source, event.action, event.metadata.input)
-        if (nativePrompts.size >= 512) nativePrompts.delete(nativePrompts.keys().next().value!)
-        nativePrompts.set(prompt, (nativePrompts.get(prompt) ?? 0) + 1)
-      } else if (event.effect === "deny") {
-        event.message = `MUAGBA: запрещено проектным правилом для ${event.action}`
-      }
+    // OpenCode's hook does not expose native-rule provenance. Never treat its
+    // `ask` as MUAGBA's fallback, even when a nested operation was admitted.
+    if (decision === "ask" && (!approved || isNight)) event.effect = "ask"
+    if (event.effect === "ask" && isNight) {
+      defer(event.action, resources, event.sessionID, event.agent)
+      event.effect = "deny"
+      event.message = `MUAGBA: действие ${event.action} отложено до утра`
+    } else if (event.effect === "ask" && source && event.metadata?.input &&
+        !localTools.has(event.action) && event.action !== "shell") {
+      // Code Mode can prompt before execute.before. Record that exact call
+      // for de-duplication, never as evidence of a different rule or session.
+      const prompt = nativeKey(event.sessionID, source, event.action, event.metadata.input)
+      if (nativePrompts.size >= 512) nativePrompts.delete(nativePrompts.keys().next().value!)
+      nativePrompts.set(prompt, (nativePrompts.get(prompt) ?? 0) + 1)
     }
   })
 

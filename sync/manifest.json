@@ -24,6 +24,10 @@
       "requires": ".opencode/night/settings.json"
     },
     {
+      "path": ".opencode/protected-paths.txt",
+      "guard": false
+    },
+    {
       "path": ".opencode/push-branch",
       "exec": true,
       "create": true
