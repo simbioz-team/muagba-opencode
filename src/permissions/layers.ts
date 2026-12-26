@@ -1,0 +1,190 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  parseConfiguration,
+  validateConfiguration,
+} from "../configuration/index.ts";
+import { ruleMatches } from "../night.ts";
+import type { Rule } from "../permissions.ts";
+import { connectionPolicyDir, installedPolicyDir } from "./connection-rules.ts";
+import schema from "./layers.schema.json" with { type: "json" };
+import profileSchema from "./launch-profile.schema.json" with { type: "json" };
+
+const effects = ["allow", "ask", "deny"] as const;
+type Effect = Rule["effect"];
+type Decision = { effect: Effect; source: string };
+type Match = Decision & { file?: string; group: Effect; position: number };
+type Entry = Rule & {
+  file: string;
+  group: Effect;
+  position: number;
+  legacy?: boolean;
+};
+type GroupItem = Record<string, string> & { effect?: Effect };
+
+// Check even missing targets: a broken directory link must not disable policy.
+function inspect(main: string, name: string, directory = false) {
+  let path = main;
+  const parts = name.split("/");
+  for (const [index, part] of parts.entries()) {
+    path = join(path, part);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return;
+    const last = index === parts.length - 1;
+    if (last && !directory ? !stat.isFile() : !stat.isDirectory()) {
+      throw new Error(
+        `${path}: ожидается обычный путь без символических ссылок`,
+      );
+    }
+    if (last) return stat;
+  }
+}
+
+function readLayer(
+  main: string,
+  name: string,
+  profile = false,
+): Entry[] | undefined {
+  const stat = inspect(main, name);
+  if (!stat) return;
+  const file = join(main, name);
+  const fd = openSync(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  let text: string;
+  try {
+    const opened = fstatSync(fd);
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino)
+      throw new Error(`${file}: файл заменён`);
+    text = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+  const values = parseConfiguration(text, file);
+  const entries: Entry[] = [];
+  if (profile && ("rules" in values || !Object.keys(values).length)) {
+    validateConfiguration(values, profileSchema, file);
+    for (const [index, rule] of ((values.rules ?? []) as Rule[]).entries()) {
+      entries.push({
+        ...rule,
+        file: name,
+        group: rule.effect,
+        position: index + 1,
+        legacy: true,
+      });
+    }
+  } else {
+    validateConfiguration(values, schema, file);
+    for (const group of effects) {
+      const items = (values[group] ?? []) as GroupItem[];
+      for (const [index, item] of items.entries()) {
+        const { effect = group, ...subject } = item;
+        const [[action, resource]] = Object.entries(subject);
+        entries.push({
+          action,
+          resource,
+          effect,
+          file: name,
+          group,
+          position: index + 1,
+        });
+      }
+    }
+  }
+  return effects.flatMap((effect) =>
+    entries.filter((entry) => entry.effect === effect),
+  );
+}
+
+function readRoles(main: string, directory: string) {
+  const roles = new Map<string, Entry[]>();
+  if (!inspect(main, directory, true)) return roles;
+  for (const name of readdirSync(join(main, directory))) {
+    if (!name.endsWith(".yaml")) continue;
+    if (!/^[\w-]+\.yaml$/.test(name))
+      throw new Error(`${directory}/${name}: недопустимое имя роли`);
+    const file = `${directory}/${name}`;
+    const entries = readLayer(main, file);
+    if (!entries) throw new Error(`${file}: файл роли исчез при загрузке`);
+    roles.set(name.slice(0, -5), entries);
+  }
+  return roles;
+}
+
+function matches(entry: Entry, action: string, resource: string) {
+  if (!entry.legacy && entry.action === "tool") {
+    return ruleMatches(entry.resource, action === "tool" ? resource : action);
+  }
+  if (!ruleMatches(entry.action, action)) return false;
+  return (
+    ruleMatches(entry.resource, resource) ||
+    (!entry.legacy &&
+      action === "shell" &&
+      entry.resource.endsWith(" *") &&
+      entry.resource.slice(0, -2) === resource)
+  );
+}
+
+export function loadLayers(main: string, mode: "day" | "night") {
+  main = resolve(main);
+  const base = readLayer(main, `${connectionPolicyDir}/base.yaml`);
+  if (!base) return;
+  if (mode !== "day" && mode !== "night")
+    throw new Error("Неизвестный режим разрешений");
+  const defaults = installedPolicyDir;
+  const defaultBase = readLayer(main, `${defaults}/base.yaml`);
+  const defaultRoles = readRoles(main, `${defaults}/roles`);
+  const defaultMode = readLayer(main, `${defaults}/${mode}.yaml`, true);
+  const roles = readRoles(main, `${connectionPolicyDir}/roles`);
+  const selectedMode = readLayer(
+    main,
+    `${connectionPolicyDir}/${mode}.yaml`,
+    true,
+  );
+  const local = readLayer(main, ".muagba/local/permissions.yaml");
+
+  function decide(
+    action: string,
+    resource: string,
+    role: string | undefined,
+    connection?: Decision,
+  ) {
+    const trace: Match[] = [];
+    function apply(entries: Entry[] = []) {
+      for (const entry of entries) {
+        if (!matches(entry, action, resource)) continue;
+        const { effect, file, group, position } = entry;
+        trace.push({ effect, source: file, file, group, position });
+      }
+    }
+    apply(defaultBase);
+    if (role) apply(defaultRoles.get(role));
+    apply(defaultMode);
+    apply(base);
+    if (connection)
+      trace.push({
+        effect: connection.effect,
+        source: connection.source,
+        group: connection.effect,
+        position: 0,
+      });
+    if (role) apply(roles.get(role));
+    apply(selectedMode);
+    if (trace.at(-1)?.effect !== "deny") apply(local);
+    const { effect, source } = trace.at(-1) ?? {
+      effect: "ask" as const,
+      source: "default",
+    };
+    return { effect, source, trace };
+  }
+  return { decide };
+}

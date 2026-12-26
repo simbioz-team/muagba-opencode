@@ -8,6 +8,11 @@
 #   timeout: 90
 #
 
+# При изменении doc-config.json проверка хуков запускает night-preflight,
+# который загружает зависимости Node.js из этого проекта.
+shell-and-hooks:
+  requires: [node]
+
 # Проверка пакета именно этого репозитория и его выпущенного тега.
 release-package:
   command: [python3, tests/e2e/release_package.py]

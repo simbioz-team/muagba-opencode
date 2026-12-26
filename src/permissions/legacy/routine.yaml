@@ -1,0 +1,14 @@
+version: 1
+common:
+  - node *
+  - narta-mcp *
+  - git tag
+  # После -- разрешён ровно один адрес GitHub API.
+  - gh api --method GET -- repos/*/actions/runs/*
+  - gh api --method GET -- repos/*/actions/jobs/*
+  - gh api --method GET -- repos/*/git/commits/*
+writes:
+  - git pull *
+  - install *
+  - ./.opencode/heavy-slot -- docker run *
+  - ./.claude/heavy-slot -- docker run *

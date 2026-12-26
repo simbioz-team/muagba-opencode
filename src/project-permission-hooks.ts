@@ -6,6 +6,7 @@ import { evaluateBranchPolicy, isPublicationCommand, shellParts } from "./policy
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
+import type { Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 import {
@@ -37,6 +38,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   night: IsNight
   profile?: ProfileEffect
   connection?: ResolveConnection
+  monitor?: import("./permissions/monitor.ts").Monitor
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
@@ -50,7 +52,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     ".opencode/opencode.json", ".opencode/opencode.jsonc",
     ".opencode/claude-night", ".opencode/opencode-night", ".opencode/night/settings.json",
     ...(common ? [".git"] : [".git/config", ".git/config.worktree"])].map(path => join(root, path))
-  const settingsDirs = [".opencode/plugins", ".git/hooks", connectionPolicyDir, legacyMcpPolicyDir].map(path => join(root, path))
+  const settingsDirs = [".opencode/plugins", ".git/hooks", connectionPolicyDir, legacyMcpPolicyDir,
+    ".muagba/defaults/permissions", ".muagba/local"].map(path => join(root, path))
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
   const deny = (reason: string): never => { throw new Error(`MUAGBA: ${reason}`) }
   const nightFiles = nightPolicyFiles(pluginRoot, main, root)
@@ -104,7 +107,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     instructions.set(event.sessionID, instruction)
   })
 
-  await ctx.tool.hook("execute.before", async (event: any) => {
+  const before = async (event: any, layer?: Decision) => {
     const { tool, sessionID, input = {} } = event
     const isNight = await night(sessionID)
     if (tool === "opencode_session_move" || tool === "opencode_worktree_create")
@@ -140,7 +143,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     const routine = command !== undefined && !isNight &&
       shellParts(command)?.length === 1 && isRoutineShell(command, true)
     const fallback = routine || localTools.has(tool) || tool === "opencode_worktree_remove" ? "allow" : "ask"
-    const effect = await resolveEffect(tool, [resource], fallback, isNight)
+    const resolved = await resolveEffect(tool, [resource], layer?.effect === "allow" ? "allow" : fallback, isNight)
+    const effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     if (command !== undefined && cwd !== undefined && isPublicationCommand(command)) {
       // Check the whole shell input before the call can be prompted or admitted.
@@ -171,10 +175,11 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
     }
-  })
+  }
+  await ctx.tool.hook("execute.before", options.monitor?.before(before) ?? before)
 
   await ctx.tool.hook("execute.after", (event: any) => { admitted.delete(toolKey(event.sessionID, event, event.tool)) })
-  await ctx.permission.hook("evaluate", async (event: any) => {
+  const evaluate = async (event: any, layer?: Decision) => {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
@@ -193,7 +198,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     const routine = !isNight && event.action === "shell" && resources.length === 1 &&
       shellParts(resources[0])?.length === 1 && isRoutineShell(resources[0], true)
     const fallback = routine || localTools.has(event.action) || event.action === "opencode_worktree_remove" ? "allow" : "ask"
-    const decision = await resolveEffect(event.action, resources, fallback, isNight)
+    const decision = await resolveEffect(event.action, resources, layer?.effect === "allow" ? "allow" : fallback, isNight)
     if (decision === "deny") {
       event.effect = "deny"
       event.message = `MUAGBA: запрещено для ${event.action} политикой проекта или запуска`
@@ -201,7 +206,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     // OpenCode's hook does not expose native-rule provenance. Never treat its
     // `ask` as MUAGBA's fallback, even when a nested operation was admitted.
-    if (decision === "ask" && (!approved || isNight)) event.effect = "ask"
+    if ((decision === "ask" || layer?.effect === "ask") && (!approved || isNight)) event.effect = "ask"
     if (event.effect === "ask" && isNight) {
       defer(event.action, resources, event.sessionID, event.agent)
       event.effect = "deny"
@@ -214,7 +219,8 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (nativePrompts.size >= 512) nativePrompts.delete(nativePrompts.keys().next().value!)
       nativePrompts.set(prompt, (nativePrompts.get(prompt) ?? 0) + 1)
     }
-  })
+  }
+  await ctx.permission.hook("evaluate", options.monitor?.evaluate(evaluate) ?? evaluate)
 
   const launcher = join(pluginRoot, "scripts", "project-sandbox.py")
   const sandboxEnvironment = (directory: string, shell: string) => {

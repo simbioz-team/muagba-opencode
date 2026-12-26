@@ -2,7 +2,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSy
 import { dirname, join } from "node:path"
 import type { Rule } from "./permissions.ts"
 
-const generated = {
+export const generated = {
   defaults: "muagba:начало базовых разрешений",
   boundaries: "muagba:начало обязательных запретов",
   end: "muagba:конец",
@@ -40,8 +40,10 @@ function document(text: string) {
     if (/^[{\[]$/.test(token[0])) depth++
     if (/^[}\]]$/.test(token[0])) depth--
   }
-  return { value: value as Record<string, unknown>, syntax, array }
+  return { value: value as Record<string, unknown>, syntax, array, tokens }
 }
+
+export { document as permissionDocument }
 
 export function readPermissionRules(text: string): Rule[] | undefined {
   const list = document(text).value.permissions
@@ -92,13 +94,7 @@ export function readIntegrationPermissionLayers(text: string) {
   return {project: parse(projectContent), cached: extension < 0 ? [] : parse(block.slice(extension).join("\n"))}
 }
 
-export function renderPermissions(project: string, base: Rule[], extensions: PermissionSource[]) {
-  const {syntax, array} = document(project)
-  readPermissionRules(project)
-  const eol = project.includes("\r\n") ? "\r\n" : "\n"
-  const prior = array ? project.slice(array.start, array.end) : ""
-  const local = stripBlock(stripBlock(prior, generated.defaults), generated.boundaries)
-  const localRules = readPermissionRules(`{"permissions":[${local}\n]}`) ?? []
+export function permissionBlocks(base: Rule[], localRules: Rule[], extensions: PermissionSource[], eol: string) {
   const localKeys = new Set(localRules.map(ruleKey))
   // Template bans run after local rules. Keep its explicit file exceptions,
   // which follow those bans in the template.
@@ -120,6 +116,17 @@ export function renderPermissions(project: string, base: Rule[], extensions: Per
   const prefix = [`    // ${generated.defaults}`, ...body, `    // ${generated.end}`].join(eol)
   const suffix = [`    // ${generated.boundaries}`,
     ...base.slice(split).map(rule => `    ${JSON.stringify(rule)},`), `    // ${generated.end}`].join(eol)
+  return {prefix, suffix}
+}
+
+export function renderPermissions(project: string, base: Rule[], extensions: PermissionSource[]) {
+  const {syntax, array} = document(project)
+  readPermissionRules(project)
+  const eol = project.includes("\r\n") ? "\r\n" : "\n"
+  const prior = array ? project.slice(array.start, array.end) : ""
+  const local = stripBlock(stripBlock(prior, generated.defaults), generated.boundaries)
+  const localRules = readPermissionRules(`{"permissions":[${local}\n]}`) ?? []
+  const {prefix, suffix} = permissionBlocks(base, localRules, extensions, eol)
   const projectPart = local.trim()
     ? local.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd()
     : ""

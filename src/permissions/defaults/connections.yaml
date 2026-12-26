@@ -1,0 +1,4 @@
+version: 1
+# Даже при явном allow эти MCP требуют подтверждения владельца.
+requireConfirmation:
+  - narta

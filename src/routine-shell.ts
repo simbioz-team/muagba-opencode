@@ -1,21 +1,11 @@
+import { join } from "node:path"
+import { readConfiguration } from "./configuration/index.ts"
 import { ruleMatches } from "./night.ts"
+import schema from "./permissions/legacy/routine.schema.json" with { type: "json" }
 
-const common = [
-  "node *",
-  "narta-mcp *",
-  "git tag",
-  // -- ends option parsing. gh api accepts exactly one endpoint after it.
-  ...["actions/runs", "actions/jobs", "git/commits"].map(
-    route => `gh api --method GET -- repos/*/${route}/*`,
-  ),
-]
-
-const writes = [
-  "git pull *",
-  "install *",
-  "./.opencode/heavy-slot -- docker run *",
-  "./.claude/heavy-slot -- docker run *",
-]
+const routine = readConfiguration(join(import.meta.dirname, "permissions/legacy/routine.yaml"), schema)
+const common = routine.common as string[]
+const writes = routine.writes as string[]
 
 export function routineShell(writable: boolean) {
   return writable ? [...common, ...writes] : common

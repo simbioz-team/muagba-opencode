@@ -17,24 +17,10 @@ OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys
 WORK=$(owner_dir "$OWNER_PATH") || WORK=$(work_dir)
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
 guards_off "$WORK" && exit 0
-LIST="$WORK/.opencode/protected-paths.txt"
-
-if [ -f "$LIST" ]; then
-  PATTERNS=()
-  while IFS= read -r line; do
-    line="${line%%#*}"; line="${line// /}"
-    [ -n "$line" ] && PATTERNS+=("$line")
-  done < "$LIST"
-  # Шаблон с префиксом '+' означает «записывается один раз»: создать файл
-  # можно, изменить уже созданный — нет. Нужно каталогам вроде docs/sources/,
-  # куда материал приносят, но потом не правят. Обычный шаблон так не годится:
-  # он ловит и Write, и тогда положить туда что-либо вообще нельзя.
-else
-  # Значения по умолчанию, если проект не завёл свой список.
-  # Исключение нужно и здесь: без него `.env` по подстроке накрывает
-  # `.env.example`, а взять исключение неоткуда — списка у проекта нет.
-  PATTERNS=("!.env.example" ".env" ".git/" "package-lock.json" "uv.lock" "poetry.lock" "yarn.lock")
-fi
+PATTERNS=()
+while IFS= read -r line; do
+  [ -n "$line" ] && PATTERNS+=("$line")
+done < <(protected_patterns "$WORK" file)
 
 # Исключения идут первыми: шаблон '.env' ловит по подстроке и '.env.example' —
 # файл-образец, который этап Э5 прямо поручает заполнить. Без отрицания

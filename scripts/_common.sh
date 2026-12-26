@@ -79,6 +79,10 @@ owner_dir() {
 # список не завёл: база обязана быть no-op на неподготовленном проекте.
 protected_patterns() {
   local list="$1/.opencode/protected-paths.txt"
+  cat "$(dirname "${BASH_SOURCE[0]}")/../src/permissions/defaults/policy-paths.txt"
+  if [ ! -f "$list" ] && [ "${2:-}" = "file" ]; then
+    list="$(dirname "${BASH_SOURCE[0]}")/../src/permissions/defaults/protected-paths.txt"
+  fi
   [ -f "$list" ] || return 0
   while IFS= read -r line; do
     line="${line%%#*}"; line="${line// /}"

@@ -3,12 +3,29 @@ import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { homedir } from "node:os"
+import { readConfiguration } from "./configuration/index.ts"
+import schema from "./permissions/legacy/policy.schema.json" with { type: "json" }
 import { ruleMatches } from "./night.ts"
 import { isRoutineShell, routineShell } from "./routine-shell.ts"
 
-export const readers = new Set(["architect", "researcher", "researcher-light", "reviewer", "reviewer-deep", "acceptance"])
-export const writers = new Set(["build", "implementer", "implementer-light", "implementer-deep"])
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
+const legacy = readConfiguration(join(import.meta.dirname, "permissions/legacy/policy.yaml"), schema) as {
+  readers: string[]; writers: string[]; owner: string; reviewers: string[]
+  fallback: Rule; writerRules: Rule[]; readerRules: Rule[]
+  baseShell: string[]; commonActions: string[]; ownerShell: string[]; ownerActions: string[]
+  checks: string[]; dockerRead: string[]; dockerWrite: string[]; chmod: string; launcher: string
+  dates: string[]; pipefail: string[]; inspection: string[]
+}
+export const readers = new Set(legacy.readers)
+export const writers = new Set(legacy.writers)
+export function legacyReadOnlyRules() {
+  return [
+    ...legacy.commonActions.map(action => ({action, resource:"*", effect:"allow" as const})),
+    ...legacy.readerRules.map(rule => ({...rule})),
+  ]
+}
+export const { baseShell, inspection } = legacy
+const dockerOps = [...legacy.dockerRead, ...legacy.dockerWrite]
 type Profile = {
   unittestRoots?: string[]
   inheritPython?: boolean
@@ -25,7 +42,7 @@ function digest(root: string, executable: string): string | undefined {
     if (!file.startsWith(root + "/") || realpathSync(file) !== file) return
     const bytes = readFileSync(file)
     const hash = createHash("sha256").update(bytes)
-    if (executable === "./.opencode/check.sh" && bytes.includes(".claude/check.sh")) {
+    if (executable === legacy.launcher && bytes.includes(".claude/check.sh")) {
       const delegated = digest(root,"./.claude/check.sh")
       if (!delegated) return
       hash.update(delegated)
@@ -77,8 +94,8 @@ export function loadPolicy(main: string): Policy | undefined {
         throw new Error(`Invalid ${field}: use exact names and literal commands`)
     }
     if (profile.docker !== undefined && (!Array.isArray(profile.docker) ||
-        profile.docker.some((op: string) => !["logs","exec"].includes(op))))
-      throw new Error("docker: expected logs or exec")
+        profile.docker.some((op: string) => !dockerOps.includes(op))))
+      throw new Error(`docker: expected ${dockerOps.join(" or ")}`)
     if (profile.chmod !== undefined && typeof profile.chmod !== "boolean")
       throw new Error("chmod: expected boolean")
     if (profile.tmpFiles !== undefined && typeof profile.tmpFiles !== "boolean")
@@ -92,35 +109,13 @@ export function loadPolicy(main: string): Policy | undefined {
       if (cmd.startsWith("./")) {
         const executable = cmd.split(" ")[0]
         p.launchers[executable] = digest(main,executable)
-      } else if (!["node --version","python3 --version","git --version","npm --version"].includes(cmd)) {
+      } else if (!legacy.checks.includes(cmd)) {
         throw new Error("checks: use a project launcher starting with ./")
       }
     }
   }
   return p
 }
-
-export const baseShell = ["docker *","ruff *","python3 *","uv *","sed *","head *","tail *"]
-export const inspection = [
-  "date *", "timeout *", "git -c *", "git -C *", "git ls-remote *", "set -o pipefail", "setopt pipefail",
-  "docker image inspect *", "uv *", "PYTHONDONTWRITEBYTECODE=1 uv run *", "printenv *", "gh run watch *",
-  "free *", "vmstat *", "swapon --show", "zramctl", "ps -eo *", "pstree -p *", "systemd-cgtop -b *",
-  "env PYTHONDONTWRITEBYTECODE=1 *", "env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 *",
-  "git merge-tree --write-tree --name-only *", "git branch -a", "git branch -r", "git tag -l *",
-  "uniq *", "set -o noclobber", "umask 077",
-  "pwd", "id *", "whoami", "ls *", "stat *", "head *", "tail *", "wc *", "cat *", "nl *",
-  "rg *", "grep *", "cut *", "sort *", "comm *", "diff *", "find *", "echo *", "sed -n *",
-  "test -d *", "test -f *", "[ -d * ]", "[ -f * ]", "command -v *", "readlink *", "realpath *",
-  "node --version", "npm --version", "python3 --version", "git --version", "opencode *", "which *",
-  ...["status", "diff", "show", "log", "rev-parse", "rev-list", "ls-files", "ls-tree", "grep",
-      "merge-base", "cat-file -t", "blame", "worktree list", "branch --list", "branch --contains",
-      "branch -a --contains", "tag --list"].map(s => `git ${s} *`),
-  "git branch --show-current", "gh release view *", "gh release list *", "gh run view *",
-  "gh pr view *", "gh pr list *", "gh pr diff *", "gh pr checks *", "gh run list *",
-  ...["ps","images","image ls","network ls","volume ls","version","compose images","compose ps",
-      "compose version"].map(s => `docker ${s} *`),
-  "docker compose config --services", "docker compose config --images", "docker compose run --help",
-]
 
 function matches(pattern: string, value: string) {
   return pattern.endsWith(" *")
@@ -246,7 +241,7 @@ function tmpFile(policy:Policy, role:string, path:string, metadata = false) {
 // Context options may precede the pattern or follow a path. Keep quotes
 // until after option classification: a quoted "--pre" is still an option.
 function openCodePath(role:string, path:string, logs:boolean) {
-  if (role !== "build") return false
+  if (role !== legacy.owner) return false
   const base = join(homedir(),".local/share/opencode")
   const file = path.replace(/^~\//,homedir()+"/")
   if (file !== base+"/log" && !(logs ? /^\/log\/[\w.-]+\.log(?:\.\d+)?$/.test(file.slice(base.length)) &&
@@ -356,7 +351,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (/^which(?: [a-zA-Z][\w.-]*)+$/.test(stage)) return true
   if (/^opencode(?: |$)/.test(stage)) {
     if (/^opencode (?:(?:[a-z][\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\w-]+)?)$/.test(stage)) return true
-    return role === "build" && /^opencode api get \/(?:openapi\.json|api\/(?:info|agent|plugin|mcp|location|debug\/location))$/.test(stage)
+    return role === legacy.owner && /^opencode api get \/(?:openapi\.json|api\/(?:info|agent|plugin|mcp|location|debug\/location))$/.test(stage)
   }
   if (/^git grep /.test(stage)) {
     const m = /^git grep (?:-[nliEFw]+ )*(?:[\w.]+|'(?!-)[^'\r\n]+')(?: [\w][\w./-]*)?(?: --(?: (?:[\w.][\w./-]*|'[\w][\w./*()[\]-]*'))+)?$/.test(stage)
@@ -409,7 +404,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     if (!/^(?:-i|--interactive) /.test(tmp[1]) || tmp[1].includes("<")) return false
     return diagnosticStage(policy,role,"docker exec "+tmp[1],root)
   }
-  if (stage === "set -o pipefail" || stage === "setopt pipefail") return true
+  if (legacy.pipefail.includes(stage)) return true
   if (/^gh (?:pr|run) (?:view(?: \d+)?|list(?: --branch [\w][\w./-]*)?(?: --limit \d+)?) --json(?: |=)[a-zA-Z]\w*(?:,[a-zA-Z]\w*)*$/.test(stage)) return true
   const list = /^ls (?:-[alhdtrS]+ )?([~\w./-]+)$/.exec(stage)
   if (list && openCodePath(role,list[1],false)) return true
@@ -451,7 +446,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
   const docker = /^docker (logs|exec) (.+)$/.exec(stage.trimEnd())
   if (docker) {
-    if (docker[1] === "exec" && !writers.has(role)) return false
+    if (legacy.dockerWrite.includes(docker[1]) && !writers.has(role)) return false
     return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
       /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
   }
@@ -482,7 +477,7 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
     if (dir !== resolve(root,path)) return
     const main = projectRoot(root)
     if (projectRoot(dir) !== main) {
-      if (role !== "build" || dirname(dir) !== dirname(main) || !existsSync(join(dir,".git")) ||
+      if (role !== legacy.owner || dirname(dir) !== dirname(main) || !existsSync(join(dir,".git")) ||
           !/^(?:worktree list(?: --porcelain)?|status(?: -sb| --short(?: --branch)?)?|diff (?:--stat|--check|[\w-]+(?:\/[\w-]+)*\.[\w-]+)|(?:grep|ls-files|tag --list|ls-remote) .+)$/.test(match[3])) return
       // Only a sibling checkout, with a second check of the actual subcommand.
       if (execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
@@ -497,7 +492,7 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
       const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
         {encoding:"utf8",timeout:3000}).split("\0\0")
       if (!records.some(r => r.startsWith(`worktree ${tree}\0`) && !r.includes("\0prunable") &&
-           (role === "build" || (/^reviewer(?:-deep)?$/.test(role) &&
+           (role === legacy.owner || (legacy.reviewers.includes(role) &&
               /^(?:show|diff|log|status|grep|ls-files|ls-tree|rev-parse)(?: |$)/.test(match[3]) &&
              diagnosticStage(policy,role,"git "+match[3],dir)) ||
              branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`))))) return
@@ -528,7 +523,7 @@ export function inspectionCommand(raw: string, root: string): boolean {
     } catch { return false }
   }
   if (/[|~]|\.\./.test(cmd)) return false
-  if (["date","date -Is","date +%F"].includes(cmd)) return true
+  if (legacy.dates.includes(cmd)) return true
   if (cmd.startsWith("sed ")) {
     const m = /^sed -n (['"]?)\d+(?:,\d+)?p\1 ([\w./-]+)$/.exec(cmd)
     return !!m && !m[2].startsWith("-") && inside(root,m[2])
@@ -551,16 +546,14 @@ export function inspectionCommand(raw: string, root: string): boolean {
 export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   const rules: Rule[] = []
   const allow = (action: string, resource: string) => rules.push({action,resource,effect:"allow"})
-  rules.push({action:"*",resource:"*",effect:"ask"})
+  rules.push({...legacy.fallback})
   for (const cmd of baseShell) allow("shell",cmd)
   for (const cmd of routineShell(writers.has(id))) allow("shell",cmd)
-  for (const action of ["read","glob","grep"]) allow(action,"*")
-  if (writers.has(id)) allow("edit","*")
-  if (id === "build") {
-    allow("shell","git worktree add *")
-    allow("shell","git add *")
-    for (const action of ["question","subagent","muagba_dispatch","muagba_run","muagba_cost",
-      "muagba_route","muagba_routing","muagba_roles","muagba_check_role","muagba_models"]) allow(action,"*")
+  for (const action of legacy.commonActions) allow(action,"*")
+  if (writers.has(id)) for (const rule of legacy.writerRules) rules.push({...rule})
+  if (id === legacy.owner) {
+    for (const cmd of legacy.ownerShell) allow("shell",cmd)
+    for (const action of legacy.ownerActions) allow(action,"*")
   }
   for (const cmd of inspection) {
     allow("shell",cmd.replace(/ \*$/, ""))
@@ -572,21 +565,21 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
     allow("shell", `git -C . ${cmd.slice(4)}`)
   }
   for (const p of policy.profiles.filter(p => p.roles.includes(id))) {
-    if (id === "build") for (const cmd of p.ownerShell ?? []) allow("shell",cmd)
-    if (p.chmod && writers.has(id)) allow("shell","chmod *")
-    if (p.checkArgs && p.checks?.includes("./.opencode/check.sh")) allow("shell","./.opencode/check.sh *")
-    for (const op of p.docker ?? []) if (op === "logs" || writers.has(id)) allow("shell",`docker ${op} *`)
+    if (id === legacy.owner) for (const cmd of p.ownerShell ?? []) allow("shell",cmd)
+    if (p.chmod && writers.has(id)) allow("shell",legacy.chmod)
+    if (p.checkArgs && p.checks?.includes(legacy.launcher)) allow("shell",`${legacy.launcher} *`)
+    for (const op of p.docker ?? []) if (legacy.dockerRead.includes(op) || writers.has(id)) allow("shell",`docker ${op} *`)
     for (const name of p.skills ?? []) allow("skill",name)
     for (const name of p.tools ?? []) allow(name,"*")
     for (const cmd of p.checks ?? []) allow("shell",cmd)
   }
-  if (readers.has(id)) rules.push({action:"edit",resource:"*",effect:"deny"})
+  if (readers.has(id)) for (const rule of legacy.readerRules) rules.push({...rule})
   return rules
 }
 
 function profileCheck(p: Profile, command: string) {
-  return p.checks?.includes(command) || (p.checkArgs && p.checks?.includes("./.opencode/check.sh") &&
-    /^\.\/\.opencode\/check\.sh(?: +[\w./:@=,+-]+)+$/.test(command) &&
+  return p.checks?.includes(command) || (p.checkArgs && p.checks?.includes(legacy.launcher) &&
+    command.startsWith(legacy.launcher) && /^(?: +[\w./:@=,+-]+)+$/.test(command.slice(legacy.launcher.length)) &&
     !/(?:^|[ =])\/|(?:^|[ =/])\.\.(?:\/| |$)/.test(command))
 }
 
@@ -658,7 +651,7 @@ export function shellRecheck(policy:Policy | undefined, night:boolean, initial:s
 
 // Return the unwrapped command for a second rules check, never for execution.
 export function projectPython(policy:Policy, role:string, command:string, main:string, cwd:string) {
-  const review = role === "reviewer" || role === "reviewer-deep"
+  const review = legacy.reviewers.includes(role)
   if ((!writers.has(role) && !review) || /[\r\n\0]/.test(command)) return
   const m = /^(?:PYTHONDONTWRITEBYTECODE=1 )?(?:PYTHONPATH=([\w/-]+) )?(?:([A-Z][A-Z0-9_]*_TESTS=1) )?(python3? .+)$/.exec(command)
   if (!m) return
@@ -694,7 +687,7 @@ export function projectPython(policy:Policy, role:string, command:string, main:s
 }
 
 export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolean) {
-  return !night && role === "build" && policy.profiles.some(p=>p.roles.includes(role) &&
+  return !night && role === legacy.owner && policy.profiles.some(p=>p.roles.includes(role) &&
     p.ownerShell?.some(pattern=>matches(pattern,cmd)))
 }
 
@@ -703,7 +696,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   if (baseShell.some(pattern=>matches(pattern,cmd))) return !diagnosticStage(policy,role,cmd,root)
   if (ownerAllows(policy,role,cmd,night)) return false
   if (/^git add\b/.test(cmd)) {
-    if (night || role !== "build" || !/^git add (?:-- )?[\w][\w./-]*(?: [\w][\w./-]*)*$/.test(cmd)) return true
+    if (night || role !== legacy.owner || !/^git add (?:-- )?[\w][\w./-]*(?: [\w][\w./-]*)*$/.test(cmd)) return true
     return cmd.slice(8).replace(/^-- /,"").split(" ").some(file => {
       try {
         const path = resolve(root,file)
@@ -713,7 +706,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
     })
   }
   if (/^git worktree add\b/.test(cmd)) {
-    if (night || role !== "build") return true
+    if (night || role !== legacy.owner) return true
     const add = /^git worktree add (?:-b (?:feature|fix|docs|chore|hotfix|task)\/[\w][\w./-]* |--detach )?((?:\.\.\/|\.opencode\/worktrees\/)?[\w][\w.-]*)(?: [\w][\w./-]*)?$/.exec(cmd)
     if (!add || cmd.slice(17).replace("../","").includes("..")) return true
     const target = resolve(root,add[1])
@@ -725,7 +718,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   // OpenCode already evaluated this individual resource and the project's
   // exceptions. Don't turn its daytime rg allow back into ask for new flags,
   // path globs, brace expansion or regex syntax. Keep executable options out.
-  if (!night && role === "build" && cmd.startsWith("rg ") &&
+  if (!night && role === legacy.owner && cmd.startsWith("rg ") &&
       !/[\n\r\0]|--pre|--hostname-bin|--search-zip|--follow|\.env\b|\.ssh\b|\.aws\b/.test(cmd)) {
     const literal = cmd.replace(/'[^']*'|"[^"$`\\]*"/g,"")
     if (!/['"$`\\;&|<>]|(?:^|\s)-[a-zA-Z]*[zL]/.test(literal)) return false
