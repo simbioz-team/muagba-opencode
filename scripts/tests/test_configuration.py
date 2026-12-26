@@ -87,6 +87,16 @@ def test_pattern_normalization_preserves_properties_and_literal_values():
             reader.validate_configuration({"pattern": rejected, "payload": {"pattern": "^literal$"}}, schema, FILE)
 
 
+@pytest.mark.parametrize("case", json.loads((ROOT / "tests/fixtures/configuration/patterns.json").read_text()))
+def test_ecmascript_pattern_whitespace_escapes_and_classes(case):
+    schema = {"type": "object", "properties": {"label": {"type": "string", "pattern": case["pattern"]}}}
+    for label in case["valid"]:
+        reader.validate_configuration({"label": label}, schema, FILE)
+    for label in case["invalid"]:
+        with pytest.raises(reader.ConfigurationError, match="/label:"):
+            reader.validate_configuration({"label": label}, schema, FILE)
+
+
 def test_autonomous_reader_does_not_need_node_or_opencode(tmp_path):
     schema = tmp_path / "schema.json"
     base = tmp_path / "defaults.yaml"

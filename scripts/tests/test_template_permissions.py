@@ -92,7 +92,7 @@ class TemplatePermissionsTests(unittest.TestCase):
             "unlisted-tool; git reset --hard HEAD",
             "unlisted-tool; find . -delete; git reset --hard HEAD",
             "docker volume ls; docker volume rm project-data",
-            "docker version; git push origin main",
+            "docker version; git push --force origin feature/example",
         ):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "deny")
