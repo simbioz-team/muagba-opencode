@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:muagba:permissions:bash-policy:1",
+  "title": "Защита Bash и файлов — версия 1",
+  "description": "Полный набор параметров поставки задаёт defaults/bash-policy.json. Обязательные поля не имеют неявных значений: при ошибке хук запрещает операцию. Команды разбираются по argv, регулярные выражения исполняются Python re.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "skipWhenOff",
+    "locks",
+    "machine",
+    "commands",
+    "recursive",
+    "worktree",
+    "heavy",
+    "artifacts",
+    "paths"
+  ],
+  "$defs": {
+    "text": {
+      "type": "string",
+      "pattern": "\\S",
+      "not": { "pattern": "[\\n\\u0000]" }
+    },
+    "list": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/text" }
+    },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/list" }
+    },
+    "depth": { "type": "integer", "minimum": 0 },
+    "marker": { "type": "string", "$ref": "#/$defs/text", "maxLength": 1 }
+  },
+  "properties": {
+    "version": { "description": "Версия формата правил.", "const": 1 },
+    "skipWhenOff": {
+      "description": "Какие проверки пропускаются после снятия ограничений человеком.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "file",
+          "write",
+          "delete",
+          "worktree",
+          "commands",
+          "recursive",
+          "locks",
+          "machine",
+          "heavy"
+        ]
+      }
+    },
+    "locks": {
+      "description": "Для каждого запрета все выражения должны встретиться в исходной команде.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frame-unlock", "guards-off", "guards-marker"],
+      "properties": {
+        "frame-unlock": {
+          "description": "Снятие блокировки базы.",
+          "$ref": "#/$defs/list"
+        },
+        "guards-off": {
+          "description": "Выключение ограничений.",
+          "$ref": "#/$defs/list"
+        },
+        "guards-marker": {
+          "description": "Обращение к пометке отключения.",
+          "$ref": "#/$defs/list"
+        }
+      }
+    },
+    "machine": {
+      "description": "Поиск запуска опасного инструмента из кода, переданного интерпретатору в командной строке.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executables", "options", "prefixes", "patterns"],
+      "properties": {
+        "executables": {
+          "description": "Имена интерпретаторов.",
+          "$ref": "#/$defs/list"
+        },
+        "options": {
+          "description": "Код в следующем аргументе.",
+          "$ref": "#/$defs/list"
+        },
+        "prefixes": {
+          "description": "Код после префикса того же аргумента.",
+          "$ref": "#/$defs/list"
+        },
+        "patterns": {
+          "description": "Выражения, обязательные одновременно в коде.",
+          "$ref": "#/$defs/list"
+        }
+      }
+    },
+    "commands": {
+      "description": "Запреты в порядке проверки. Применяется первое совпадение.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["argv", "all", "message"],
+        "properties": {
+          "argv": {
+            "description": "Точное начало argv без глобальных опций Git.",
+            "$ref": "#/$defs/list"
+          },
+          "all": {
+            "description": "Нужен хотя бы один аргумент из каждой группы.",
+            "$ref": "#/$defs/groups"
+          },
+          "unlessPrefix": {
+            "description": "Исключение по префиксу любого аргумента; по умолчанию исключений нет.",
+            "$ref": "#/$defs/list"
+          },
+          "orShortFlags": {
+            "description": "Альтернатива all: присутствуют все короткие флаги строки. По умолчанию альтернативы нет.",
+            "$ref": "#/$defs/text"
+          },
+          "message": {
+            "description": "Причина и рекомендация при запрете.",
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "$ref": "#/$defs/text" }
+          }
+        }
+      }
+    },
+    "recursive": {
+      "description": "Рекурсивное удаление и опасные цели.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executables",
+        "short",
+        "long",
+        "exact",
+        "literal",
+        "maxDepth"
+      ],
+      "properties": {
+        "executables": {
+          "description": "Имена команд удаления.",
+          "$ref": "#/$defs/list"
+        },
+        "short": {
+          "description": "Буквы коротких флагов рекурсии.",
+          "$ref": "#/$defs/text"
+        },
+        "long": {
+          "description": "Полные флаги рекурсии.",
+          "$ref": "#/$defs/list"
+        },
+        "exact": {
+          "description": "Цели до и после раскрытия переменных.",
+          "$ref": "#/$defs/list"
+        },
+        "literal": {
+          "description": "Дополнительные цели до раскрытия.",
+          "$ref": "#/$defs/list"
+        },
+        "maxDepth": {
+          "description": "Максимальное запрещённое число компонентов абсолютного пути.",
+          "$ref": "#/$defs/depth"
+        }
+      }
+    },
+    "worktree": {
+      "description": "Удаление рабочих деревьев и веток Git.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "remove",
+        "force",
+        "branch",
+        "delete",
+        "denyRemove",
+        "denyBranch",
+        "denyRecursive"
+      ],
+      "properties": {
+        "remove": {
+          "description": "Подкоманда удаления дерева.",
+          "$ref": "#/$defs/list"
+        },
+        "force": {
+          "description": "Варианты принудительного удаления дерева.",
+          "$ref": "#/$defs/list"
+        },
+        "branch": {
+          "description": "Подкоманда работы с ветками.",
+          "$ref": "#/$defs/list"
+        },
+        "delete": {
+          "description": "Альтернативные наборы обязательных аргументов удаления ветки.",
+          "$ref": "#/$defs/groups"
+        },
+        "denyRemove": {
+          "description": "Состояния, запрещающие удаление дерева.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["dirty", "clean", "unknown"] }
+        },
+        "denyBranch": {
+          "description": "Состояния, запрещающие удаление ветки.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["unique", "merged", "unknown"] }
+        },
+        "denyRecursive": {
+          "description": "Все необходимые признаки запрета рекурсивного удаления дерева.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["registered", "other"] }
+        }
+      }
+    },
+    "heavy": {
+      "description": "Распознавание тяжёлых прогонов без слота.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readers", "shells", "slots", "maxDepth"],
+      "properties": {
+        "readers": {
+          "description": "Команды, трактуемые как чтение.",
+          "$ref": "#/$defs/list"
+        },
+        "shells": {
+          "description": "Оболочки с вложенной командой после -c.",
+          "$ref": "#/$defs/list"
+        },
+        "slots": {
+          "description": "Имена обёрток запуска со слотом.",
+          "$ref": "#/$defs/list"
+        },
+        "maxDepth": {
+          "description": "Предел вложенности команд оболочки.",
+          "$ref": "#/$defs/depth"
+        }
+      }
+    },
+    "artifacts": {
+      "description": "Исключения и условия вопроса о невосстановимом удалении.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["directories", "files", "askWhen"],
+      "properties": {
+        "directories": {
+          "description": "Имена каталогов сборки.",
+          "$ref": "#/$defs/list"
+        },
+        "files": {
+          "description": "Маски имён пересобираемых файлов.",
+          "$ref": "#/$defs/list"
+        },
+        "askWhen": {
+          "description": "Условия, обязательные одновременно для вопроса.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["exists", "worktree", "ignored", "notArtifact"] }
+        }
+      }
+    },
+    "paths": {
+      "description": "Защищённые пути для файловых инструментов, явных и вычисляемых целей Bash.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fallback",
+        "exclude",
+        "once",
+        "linkCounts",
+        "allowUnknownOnce",
+        "word"
+      ],
+      "properties": {
+        "fallback": {
+          "description": "Где применять список поставки при отсутствии проектного.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["file", "shell", "computed"] }
+        },
+        "exclude": {
+          "description": "Префикс исключения, отличный от once.",
+          "$ref": "#/$defs/marker"
+        },
+        "once": {
+          "description": "Префикс однократной записи.",
+          "$ref": "#/$defs/marker"
+        },
+        "linkCounts": {
+          "description": "Где считать разорванную ссылку существующим файлом.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["file", "shell"] }
+        },
+        "allowUnknownOnce": {
+          "description": "Разрешать ли однократную запись при вычисляемой цели.",
+          "type": "boolean"
+        },
+        "word": {
+          "description": "Выражение для одного символа слова на границе пути.",
+          "$ref": "#/$defs/text"
+        }
+      }
+    }
+  }
+}

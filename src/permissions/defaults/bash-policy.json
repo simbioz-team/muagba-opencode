@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "skipWhenOff": ["file", "write", "delete", "worktree", "commands"],
   "locks": {
     "frame-unlock": ["frame_lock\\.py", "(?:^|\\s)unlock(?:\\s|$)"],

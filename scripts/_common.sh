@@ -15,14 +15,24 @@ path = sys.argv[1].split(".")
 try:
     cur = json.load(sys.stdin)
 except Exception:
-    sys.exit(0)
+    sys.exit(2 if sys.argv[2] == "guard" else 0)
+if sys.argv[2] == "guard":
+    print("ok:", end="")
 for key in path:
     if not isinstance(cur, dict) or key not in cur:
         sys.exit(0)
     cur = cur[key]
 if cur is not None:
     print(cur if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False))
-' "$1" 2>/dev/null
+' "$1" "${2:-}" 2>/dev/null
+}
+
+# Пустое поле допустимо, пустой ответ парсера — нет.
+guard_get() {
+  local result
+  result=$(jq_get "$1" guard) || return 2
+  [[ "$result" == ok:* ]] || return 2
+  printf '%s' "${result#ok:}"
 }
 
 # guards_off <каталог> — сняты ли ограничения агентов в его репозитории
@@ -43,7 +53,11 @@ project_dir() {
 # агентом. Всё, что проверяет файлы проекта, должно брать её.
 work_dir() {
   local cwd
-  cwd=$(jq_get cwd)
+  if [ "${1:-}" = guard ]; then
+    cwd=$(guard_get cwd) || return 2
+  else
+    cwd=$(jq_get cwd)
+  fi
   printf '%s' "${cwd:-$(project_dir)}"
 }
 

@@ -3,12 +3,12 @@
 # Блокирует команды, уничтожающие чужую работу. В мультиагентном режиме это
 # не теория: параллельный агент теряет незакоммиченное дерево молча.
 set -uo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
-read_hook_input
+source "$(dirname "${BASH_SOURCE[0]}")/_common.sh" || exit 2
+read_hook_input || exit 2
 
-CMD=$(jq_get tool_input.command)
+CMD=$(guard_get tool_input.command) || exit 2
 [ -z "$CMD" ] && exit 0
-WORK=$(work_dir)
+WORK=$(work_dir guard) || exit 2
 SKIP=$(guard_skips "$WORK") || exit 2
 
 # Класс решения для журнала — выставляется перед каждым block/ask_now.
@@ -30,13 +30,16 @@ MSG
 ASK=""
 ask_later() { [ -n "$ASK" ] || ASK="$1"; }
 ask_now() {
-  log_event guard hook=guard-bash decision=ask class=delete-unrecoverable
-  python3 -c '
+  local response
+  response=$(python3 -c '
 import json, sys
 print(json.dumps({"hookSpecificOutput": {
     "hookEventName": "PreToolUse",
     "permissionDecision": "ask",
-    "permissionDecisionReason": sys.argv[1]}}, ensure_ascii=False))' "$1"
+    "permissionDecisionReason": sys.argv[1]}}, ensure_ascii=False))' "$1") || exit 2
+  [ -n "$response" ] || exit 2
+  log_event guard hook=guard-bash decision=ask class=delete-unrecoverable
+  printf '%s\n' "$response" || exit 2
   exit 0
 }
 
@@ -101,17 +104,33 @@ if guard_enabled heavy && [ -n "$HEAVY" ]; then
   block "$(printf '%s' "$HEAVY" | sed -n 1p)" "$(printf '%s' "$HEAVY" | sed -n 2p)"
 fi
 
-# Шаблон защиты, под который попадает путь, либо пустая строка. Список берём у
-# проекта, которому принадлежит ЦЕЛЬ, а не у сессии: правила на файл
-# накладывает тот проект, в котором файл лежит.
-protected_pattern_for() {
-  local abs="$1" owner
-  owner=$(owner_dir "$abs") || owner="$WORK"
-  printf '%s' "$abs" | guard_policy shell "$owner"
+# Один процесс на пакет. Правила принадлежат проекту цели, не сессии.
+send_targets() {
+  local mode="$1" target abs owner="" dir last=""
+  printf '%s\0' "$CMD" || return 2
+  for target in "${paths[@]}"; do
+    if [ -z "$target" ] || { [ "$mode" = write ] && [ "$target" = "?" ]; }; then
+      printf '\0%s\0' "$target" || return 2
+      continue
+    fi
+    abs="$target"
+    [[ "$abs" == /* ]] || abs="$WORK/$target"
+    dir="${abs%/*}"
+    if [ -z "$last" ] || [ "$dir" != "$last" ] || [[ "$abs" == */ ]]; then
+      owner=$(owner_dir "$abs") || owner=""
+      last="$dir"
+      [[ "$abs" == */ ]] && last=""
+    fi
+    printf '%s\0%s\0' "$owner" "$abs" || return 2
+  done
 }
 
-abs_path() {  # относительный путь достраиваем от рабочей директории
-  case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "$WORK/$1" ;; esac
+check_targets() {
+  local results
+  mapfile -t paths <<< "$2" || exit 2
+  results=$(send_targets "$1" | guard_policy "$1" "$WORK") || exit 2
+  mapfile -t decisions <<< "$results" || exit 2
+  [ "${#paths[@]}" = "${#decisions[@]}" ] || exit 2
 }
 
 # Запись в защищённый путь через оболочку. Без этой проверки запрет
@@ -121,24 +140,26 @@ abs_path() {  # относительный путь достраиваем от 
 # Полного разбора оболочки здесь нет и быть не может.
 TARGETS=$(printf '%s' "$CMD" | python3 "$(dirname "${BASH_SOURCE[0]}")/write_targets.py") || exit 2
 if guard_enabled write && [ -n "$TARGETS" ]; then
-  while IFS= read -r target; do
-    [ -n "$target" ] || continue
+  check_targets write "$TARGETS"
+  for i in "${!paths[@]}"; do
+    target="${paths[i]}"
+    case "${decisions[i]}" in
+      allow) continue ;;
+      deny:?*) pat="${decisions[i]#deny:}" ;;
+      *) exit 2 ;;
+    esac
     # '?' — запись есть, а цель вычисляется в коде и статически не читается.
     # Ни один разбор её не получит: это предел подхода, а не пробел регулярки.
     # Поэтому сверяем защищённые пути по тексту самой команды, сняв кавычки:
     # путь, собранный как Path(x)/"docs"/"workflow.md", иначе не читается как
     # docs/workflow.md. Нашли на себе — такая правка прошла мимо хука.
     if [ "$target" = "?" ]; then
-      pat=$(printf '%s' "$CMD" | guard_policy computed "$WORK") || exit 2
-      if [ -n "$pat" ]; then
-          CLASS=write-protected-computed; TARGET="$pat"
-          block "запись в защищённый путь '$pat' — цель вычисляется в коде" \
-                "статический разбор вычисленный путь не видит, поэтому здесь запрет по упоминанию. Правь этот файл инструментом Edit либо вынеси путь в команду явным литералом."
-      fi
-      continue
+      CLASS=write-protected-computed; TARGET="$pat"
+      block "запись в защищённый путь '$pat' — цель вычисляется в коде" \
+            "статический разбор вычисленный путь не видит, поэтому здесь запрет по упоминанию. Правь этот файл инструментом Edit либо вынеси путь в команду явным литералом."
     fi
-    abs=$(abs_path "$target")
-    pat=$(protected_pattern_for "$abs") || exit 2
+    abs="$target"
+    [[ "$abs" == /* ]] || abs="$WORK/$target"
     if [ -n "$pat" ]; then
       CLASS=write-protected; TARGET="$pat"
       # Копия .env и прочего из .worktreeinclude в рабочее дерево — не правка,
@@ -153,7 +174,7 @@ if guard_enabled write && [ -n "$TARGETS" ]; then
       block "запись в защищённый путь '$target'" \
             "этот файл правит человек. Шаблон '$pat' из .opencode/protected-paths.txt."
     fi
-  done <<< "$TARGETS"
+  done
 fi
 
 # Удаление. Защита путей до сих пор смотрела только на запись, и
@@ -162,11 +183,12 @@ fi
 DELETES=$(printf '%s' "$CMD" | python3 "$(dirname "${BASH_SOURCE[0]}")/rm_targets.py") || exit 2
 
 if guard_enabled delete && [ -n "$DELETES" ]; then
-  while IFS= read -r target; do
-    [ -n "$target" ] || continue
-    abs=$(abs_path "$target")
-    pat=$(protected_pattern_for "$abs") || exit 2
-    if [ -n "$pat" ]; then
+  check_targets delete "$DELETES"
+  for i in "${!paths[@]}"; do
+    target="${paths[i]}"
+    action="${decisions[i]}"
+    if [[ "$action" == deny:?* ]]; then
+      pat="${action#deny:}"
       CLASS=delete-protected; TARGET="$pat"
       block "удаление защищённого пути '$target'" \
             "этот файл правит человек, а удаление — самая необратимая из правок. Шаблон '$pat' из .opencode/protected-paths.txt."
@@ -174,12 +196,12 @@ if guard_enabled delete && [ -n "$DELETES" ]; then
     # Не запрет, а вопрос: хук не знает, ценны ли эти данные, а человек знает.
     # Живой случай — агент одной цепочкой `проверил && rm -f` снёс базу с
     # данными заказчика, успев напечатать, сколько в ней записей.
-    owner=$(owner_dir "$abs") || continue
-    action=$(guard_policy deletion "$owner" "$abs") || exit 2
     if [ "$action" = ask ]; then
       ask_later "Удаление '$target': файл не отслеживается гитом и не похож на артефакт сборки — восстановить его будет неоткуда, ни из истории, ни пересборкой. Подтверди, если эти данные точно не нужны."
+    elif [ "$action" != allow ]; then
+      exit 2
     fi
-  done <<< "$DELETES"
+  done
 fi
 
 # Уборка рабочих деревьев, которая уничтожит работу: --force по грязному

@@ -1,9 +1,11 @@
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 
 
 @pytest.fixture
@@ -24,15 +26,69 @@ def install(tmp_path):
     return scripts, project, defaults / "bash-policy.json"
 
 
-def hook(install, value, code, file=False):
+def hook(install, value, code, file=False, env=None, reason=None):
     scripts, project, _ = install
     script, key = ("protect-paths.sh", "file_path") if file else ("guard-bash.sh", "command")
     result = subprocess.run(
-        ["bash", scripts / script], cwd=project, capture_output=True, text=True,
-        input=json.dumps({"cwd": str(project), "tool_input": {key: value}}),
+        ["bash", scripts / script], cwd=project, capture_output=True, text=True, env=env,
+        input=json.dumps({"cwd": str(project), "tool_input": {key: value}}), timeout=15,
     )
     assert result.returncode == code, result.stderr
+    if reason:
+        assert reason in result.stderr
     return result.stdout
+
+
+def test_many_deletions(install):
+    command = "rm " + " ".join(f"absent-{i}" for i in range(350))
+    hook(install, command + " && git reset --hard", 2, reason="жёсткий сброс дерева")
+    hook(install, command, 0)
+    hook(install, command + " db.data .muagba/permissions", 2, reason="удаление защищённого пути")
+
+
+def test_batch_uses_target_owner(install):
+    child = install[1] / "nested/.opencode"
+    child.mkdir(parents=True)
+    (child / "protected-paths.txt").write_text("private\n")
+    hook(install, "rm private nested/public", 0)
+    hook(install, "rm db.data private nested/public nested/private", 2, reason="пути 'nested/private'")
+    hook(install, "echo x > private; echo x > nested/private", 2, reason="путь 'nested/private'")
+
+
+@pytest.mark.parametrize(("stage", "value", "file"), [
+    ("all", "git reset --hard", False),
+    ("all", ".env", True),
+    ("cwd", "echo safe", False),
+    ("cwd", "safe", True),
+    ("abspath", "safe", True),
+    ("permissionDecisionReason", "rm db.data", False),
+    ("write_targets.py", "echo safe", False),
+    ("rm_targets.py", "echo safe", False),
+    ("cmd_danger.py", "echo safe", False),
+    ("worktree_danger.py", "echo safe", False),
+    ("heavy_guard.py", "echo safe", False),
+    ("rm_danger.py", "echo safe", False),
+    ("bash_policy.py", "safe", True),
+    ("delete", "rm db.data", False),
+    ("write", "echo x > .muagba/permissions", False),
+])
+def test_python_failure(install, stage, value, file):
+    scripts, _, _ = install
+    shim = scripts / "python3"
+    shim.write_text("""#!/bin/bash
+if [[ "$FAIL" == all || "${1##*/}" == "$FAIL" ||
+      ( "${1##*/}" == bash_policy.py && "$2" == "$FAIL" ) ||
+      ( "$1" == -c && ( "$3" == "$FAIL" || "$2" == *"$FAIL"* ) ) ]]; then
+    if [[ "$FAIL" == permissionDecisionReason || "$FAIL" == abspath ]]; then
+        printf 'partial'
+    fi
+    exit 127
+fi
+exec "$REAL" "$@"
+""")
+    shim.chmod(0o755)
+    env = dict(os.environ, PATH=f"{scripts}:{os.environ['PATH']}", FAIL=stage, REAL=shutil.which("python3"))
+    assert hook(install, value, 2, file=file, env=env) == ""
 
 
 def test_isolated_rules(install):
@@ -50,6 +106,29 @@ def test_isolated_rules(install):
     assert hook(install, "rm db.data", 0) == ""
     hook(install, "chmod -R 755 x", 2)
     hook(install, "echo x > .env", 2)
+
+
+def test_distribution_schema(install):
+    schema_file = Path(__file__).resolve().parents[2] / "src/permissions/bash-policy.schema.json"
+    schema = json.loads(schema_file.read_text())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    path = install[2]
+    original = json.loads(path.read_text())
+    validator.validate(original)
+    for section in original:
+        assert not validator.is_valid({k: v for k, v in original.items() if k != section})
+    for change in (
+        {"version": 2},
+        {"skipWhenOff": ["unknown"]},
+        {"recursive": {**original["recursive"], "maxDepth": -1}},
+        {"commands": [{**original["commands"][0], "message": ["missing hint"]}]},
+        {"paths": {**original["paths"], "extra": True}},
+    ):
+        invalid = {**original, **change}
+        assert not validator.is_valid(invalid)
+        path.write_text(json.dumps(invalid))
+        hook(install, "echo safe", 2)
 
 
 def test_off_and_non_optional_checks(install):

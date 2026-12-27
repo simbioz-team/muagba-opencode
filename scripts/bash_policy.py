@@ -45,7 +45,10 @@ def validate(value, schema, where="bash-policy"):
 def load():
     policy = json.loads((DEFAULTS / "bash-policy.json").read_text(encoding="utf8"), object_pairs_hook=unique)
     channels = [("shell", "file", "computed")]
+    # Автономным хукам недоступен jsonschema: проверяем входные типы и
+    # семантику Python regex здесь, схему поставки — в test_distribution_schema.
     validate(policy, {
+        "version": int,
         "skipWhenOff": [("file", "write", "delete", "worktree", "commands", "recursive", "locks", "machine", "heavy")],
         "locks": {name: [re.compile] for name in ("frame-unlock", "guards-off", "guards-marker")},
         "machine": {"executables": [str], "options": [str], "prefixes": [str], "patterns": [re.compile]},
@@ -62,6 +65,8 @@ def load():
         "paths": {"fallback": channels, "exclude": str, "once": str,
                   "linkCounts": [("file", "shell")], "allowUnknownOnce": bool, "word": re.compile},
     })
+    if policy["version"] != 1:
+        raise ValueError("unsupported bash-policy version")
     for rule in policy["commands"]:
         spec = {"argv": [str], "all": [[str]], "message": [str]}
         for key, kind in (("unlessPrefix", [str]), ("orShortFlags", str)):
@@ -126,8 +131,7 @@ def protected(root, channel, text):
             elif not (os.path.exists(text) or (channel in cfg["linkCounts"] and os.path.islink(text))):
                 continue
         if mentions(text, pat, cfg["word"]):
-            print(("+" if once and channel == "file" else "") + pat)
-            return
+            return ("+" if once and channel == "file" else "") + pat
 
 
 def deletion(root, path):
@@ -145,8 +149,29 @@ def deletion(root, path):
             or any(fnmatchcase(path.name, pattern) for pattern in cfg["files"])
         ),
     }
-    if all(facts[name]() for name in cfg["askWhen"]):
-        print("ask")
+    return all(facts[name]() for name in cfg["askWhen"])
+
+
+def batch(mode, work):
+    # NUL не встречается в путях. Прочитать весь пакет до первого решения:
+    # закрытие канала раньше времени могло бы оборвать отправителя (pipefail).
+    command, *fields = sys.stdin.read().split("\0")
+    if fields.pop() != "" or len(fields) % 2:
+        raise ValueError("incomplete guard batch")
+    for i in range(0, len(fields), 2):
+        owner, target = fields[i:i + 2]
+        if not target:
+            pattern = None
+        elif mode == "write" and target == "?":
+            pattern = protected(Path(work), "computed", command)
+        else:
+            pattern = protected(Path(owner or work), "shell", target)
+        if pattern:
+            print("deny:" + pattern)
+        elif target and mode == "delete" and owner and deletion(Path(owner), Path(target)):
+            print("ask")
+        else:
+            print("allow")
 
 
 if __name__ == "__main__":
@@ -159,9 +184,9 @@ if __name__ == "__main__":
             if matches(POLICY["locks"][name], command):
                 print(name)
                 break
-    elif mode == "deletion":
-        deletion(Path(args[0]), Path(args[1]))
-    elif mode in ("file", "shell", "computed"):
-        protected(Path(args[0]), mode, sys.stdin.read())
+    elif mode in ("delete", "write"):
+        batch(mode, args[0])
+    elif mode == "file":
+        print(protected(Path(args[0]), mode, sys.stdin.read()) or "")
     else:
         raise ValueError(mode)

@@ -2,19 +2,20 @@
 # PreToolUse: Edit|Write|NotebookEdit
 # Блокирует правку защищённых путей. exit 2 = запрет, агент получает причину.
 set -uo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
-read_hook_input
+source "$(dirname "${BASH_SOURCE[0]}")/_common.sh" || exit 2
+read_hook_input || exit 2
 
-FILE_PATH=$(jq_get tool_input.file_path)
+FILE_PATH=$(guard_get tool_input.file_path) || exit 2
 [ -z "$FILE_PATH" ] && exit 0
 FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители Windows
 
 # Список берём у проекта, которому принадлежит файл; если определить не
 # вышло — у рабочей директории. Порядок именно такой: правила на файл
 # накладывает его проект, а не тот, из которого запущена сессия.
-OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys.argv[1:])))' "$(work_dir)" "$FILE_PATH")
+WORK=$(work_dir guard) || exit 2
+OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys.argv[1:])))' "$WORK" "$FILE_PATH") || exit 2
 [ -n "$OWNER_PATH" ] || exit 2
-WORK=$(owner_dir "$OWNER_PATH") || WORK=$(work_dir)
+if OWNER=$(owner_dir "$OWNER_PATH"); then WORK=$OWNER; fi
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
 SKIP=$(guard_skips "$WORK") || exit 2
 guard_enabled file || exit 0
