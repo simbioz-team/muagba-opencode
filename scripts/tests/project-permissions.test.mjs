@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { parse, stringify } from "yaml"
 import * as launch from "../../src/permissions/launch-profile.ts"
 import { PLUGIN_ROOT } from "../../src/config.ts"
 import { createPermissionHooks } from "../../src/permission-hooks.ts"
@@ -383,6 +384,81 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
   await assert.rejects(before("night-child", "fixture alpha && fixture unknown"), /до утра/)
   await assert.rejects(before("day-root", "fixture alpha && fixture blocked"), /запрещено/)
   assert.equal(prompts.length, 1)
+})
+
+async function projectHooks(root, main, register = registerProjectPermissions) {
+  const hooks = { prompts: [] }
+  const hook = (name, fn) => { hooks[name] = fn }
+  await register({
+    session: { hook, get: () => ({location:{directory:root}}) }, shell: {hook}, tool: {hook},
+    permission: { hook, assert: event => hooks.prompts.push(...event.resources) },
+  }, {root, main, pluginRoot: PLUGIN_ROOT, policy, night: () => false, defer: () => {}})
+  hooks.run = (tool, input = {}) => hooks["execute.before"]({tool, input, sessionID:"test"})
+  return hooks
+}
+
+test("V2 enforces worktree guards and protects each checkout's settings", async t => {
+  const {root, other} = fixture(t)
+  const linked = await projectHooks(root, other)
+  const main = await projectHooks(root, root)
+  await main.run("execute")
+  assert.deepEqual(main.prompts, [])
+  await main.run("unknown")
+  assert.deepEqual(main.prompts, ["unknown"])
+  for (const tool of ["opencode_session_move", "opencode_worktree_create"])
+    await assert.rejects(linked.run(tool), /координатор/)
+  const remove = "opencode_worktree_remove"
+  await assert.rejects(main.run(remove, {directory:root}), /своё дерево/)
+  await assert.rejects(linked.run(remove, {directory:other}), /своё дерево/)
+  await assert.rejects(linked.run(remove, {directory:root, force:true}), /своё дерево/)
+  await linked.run(remove, {directory:root})
+  assert.deepEqual(linked.prompts, [])
+  await assert.rejects(linked.run("write", {path:".git"}), /владелец/)
+  await assert.rejects(main.run("edit", {path:".git/config"}), /владелец/)
+  await assert.rejects(main.run("edit", {path:".muagba/defaults/permissions/base.yaml"}), /владелец/)
+  await main.run("edit", {path:"opencode.json.backup"})
+})
+
+test("V2 reads validated delivery rules, not checkout overrides, in both hooks and sandbox", async t => {
+  const {root, other} = fixture(t)
+  const src = join(other, "src")
+  cpSync(join(PLUGIN_ROOT, "src"), src, {recursive:true})
+  symlinkSync(join(PLUGIN_ROOT, "node_modules"), join(other, "node_modules"))
+  const file = join(src, "permissions/defaults/project.yaml")
+  writeFileSync(join(root, "extra.jsonc"), "{}")
+  const config = parse(readFileSync(file, "utf8"))
+  config.fallback.local = "ask"
+  config.fallback.routineDay = "ask"
+  config.fallback.ownLinkedTreeWithoutForce = "ask"
+  config.managedSettings.files.push("extra.jsonc")
+  config.tools.coordinatorOnly.push("fixture_lookup")
+  writeFileSync(file, stringify(config))
+  const copy = await import(join(src, "project-permission-hooks.ts"))
+  const linked = await projectHooks(root, other, copy.registerProjectPermissions)
+  await linked.run("opencode_worktree_remove", {directory:root})
+  assert.deepEqual(linked.prompts, ["opencode_worktree_remove"])
+  await assert.rejects(linked.run("opencode_worktree_remove", {directory:root,force:true}), /своё дерево/)
+  const hooks = await projectHooks(root, root, copy.registerProjectPermissions)
+  await assert.rejects(hooks.run("fixture_lookup"), /координатор/)
+  await assert.rejects(hooks.run("edit", {path:"extra.jsonc"}), /владелец/)
+  await assert.rejects(hooks.prompt({sessionID:"test", prompt:{text:"Разрешаю изменить: extra.jsonc"}}), /владелец/)
+  const env = {}
+  await hooks["create.before"]({env, cwd:root, shell:"/bin/bash"})
+  assert.ok(JSON.parse(env.MUAGBA_SANDBOX_PROTECTED).includes(join(root,"extra.jsonc")))
+  for (const [action, input, resource] of [["read",{path:"file"},"read"], ["shell",{command:"node --test smoke.mjs"},"node --test smoke.mjs"]]) {
+    await hooks.run(action, input)
+    assert.equal(hooks.prompts.pop(), resource)
+    const event = {action, resources:[resource], effect:"allow", sessionID:"test"}
+    await hooks.evaluate(event)
+    assert.equal(event.effect, "ask")
+  }
+  config.managedSettings.files.push("../outside")
+  writeFileSync(file, stringify(config))
+  await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?invalid"), /project.yaml/)
+  config.managedSettings.files.pop()
+  config.tools.local.push("read")
+  writeFileSync(file, stringify(config))
+  await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?conflict"), /conflicting/)
 })
 
 test("routine shell defaults are daytime fallbacks for single commands", async t => {

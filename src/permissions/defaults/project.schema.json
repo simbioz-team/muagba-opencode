@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "tools", "fallback", "managedSettings"],
+  "properties": {
+    "version": {"const": 1},
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reads", "writes", "local", "coordinatorOnly", "ownLinkedTreeWithoutForce"],
+      "properties": {
+        "reads": {"$ref": "#/$defs/tools"},
+        "writes": {"$ref": "#/$defs/tools"},
+        "local": {"$ref": "#/$defs/tools"},
+        "coordinatorOnly": {"$ref": "#/$defs/tools"},
+        "ownLinkedTreeWithoutForce": {"$ref": "#/$defs/tools"}
+      }
+    },
+    "fallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unmatched", "local", "routineDay", "ownLinkedTreeWithoutForce"],
+      "properties": {
+        "unmatched": {"$ref": "#/$defs/effect"},
+        "local": {"$ref": "#/$defs/effect"},
+        "routineDay": {"$ref": "#/$defs/effect"},
+        "ownLinkedTreeWithoutForce": {"$ref": "#/$defs/effect"}
+      }
+    },
+    "managedSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "mainFiles", "linkedFiles", "directories"],
+      "properties": {
+        "files": {"$ref": "#/$defs/paths"},
+        "mainFiles": {"$ref": "#/$defs/paths"},
+        "linkedFiles": {"$ref": "#/$defs/paths"},
+        "directories": {"$ref": "#/$defs/paths"}
+      }
+    }
+  },
+  "$defs": {
+    "effect": {"enum": ["allow", "ask"]},
+    "tools": {
+      "type": "array", "uniqueItems": true, "minItems": 1,
+      "items": {"type": "string", "pattern": "^[a-zA-Z0-9_-]+$"}
+    },
+    "paths": {
+      "type": "array", "uniqueItems": true, "minItems": 1,
+      "items": {"type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001f]+(?:/[^/\\\\\\u0000-\\u001f]+)*$"}
+    }
+  }
+}

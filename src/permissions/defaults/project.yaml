@@ -1,0 +1,25 @@
+version: 1
+# Только поставка. Проект не может переопределять границы своих полномочий.
+tools:
+  reads: [read, glob, grep]
+  writes: [edit, write, patch]
+  local: [execute]
+  coordinatorOnly: [opencode_session_move, opencode_worktree_create]
+  ownLinkedTreeWithoutForce: [opencode_worktree_remove]
+fallback:
+  unmatched: ask
+  local: allow
+  ownLinkedTreeWithoutForce: allow
+  routineDay: allow
+managedSettings:
+  files:
+    - opencode.json
+    - opencode.jsonc
+    - .opencode/opencode.json
+    - .opencode/opencode.jsonc
+    - .opencode/claude-night
+    - .opencode/opencode-night
+    - .opencode/night/settings.json
+  mainFiles: [.git/config, .git/config.worktree]
+  linkedFiles: [.git]
+  directories: [.opencode/plugins, .git/hooks, .muagba/local]
