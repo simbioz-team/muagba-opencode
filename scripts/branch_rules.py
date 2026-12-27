@@ -191,13 +191,15 @@ def publication_policy() -> dict:
 
 def validate_task_routes(policy: dict, branches: dict[str, str]) -> None:
     """Проект может не использовать все виды, но задача не может стать обычной веткой."""
-    templates = {policy["taskPrefix"] + branches[k] + "/<task>"
-                 for k in policy["targetKinds"] if k in branches}
+    parents = {policy["taskPrefix"] + branches[k] for k in policy["targetKinds"] if k in branches}
     for kind, template in branches.items():
         task = kind in policy["taskKinds"]
         if task != ("<task>" in template):
             raise RulesError(f"{PUBLICATION}: taskKinds не согласованы с branches.{kind}")
-        if task and template not in templates:
+        # Как в task_parent, отделяем последний сегмент целиком: его формат
+        # (например, unit-<task>) проверяет match_branch по шаблону проекта.
+        parent, _, leaf = template.rpartition("/")
+        if task and (parent not in parents or "<task>" not in leaf):
             raise RulesError(f"{PUBLICATION}: нет приёмника для branches.{kind}")
 
 

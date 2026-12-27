@@ -109,6 +109,13 @@ for (const name of ["task/fix/demo/t010","task/feature/other/t010","task/feature
   assert.throws(() => dispatch(name), BranchRulesError)
 }
 
+const decorated = structuredClone(fallback.rules)
+decorated.branches.taskFeature = "task/feature/<key>/unit-<task>-local"
+writeFileSync(join(project, ".opencode/branch-rules.json"), JSON.stringify(decorated))
+assert.equal(dispatch("task/feature/demo/unit-t010-local").base, git("rev-parse","HEAD"))
+assert.throws(() => dispatch("task/feature/other/unit-t010-local"), BranchRulesError)
+assert.throws(() => dispatch("task/feature/demo/unit-t010"), BranchRulesError)
+
 const customRoot = join(empty, "plugin")
 mkdirSync(join(customRoot, "scripts"), { recursive: true })
 mkdirSync(join(customRoot, "template/.opencode"), { recursive: true })

@@ -138,6 +138,23 @@ test ! -f bad
         self.assertEqual(self.cmd("git", "rev-parse", "HEAD") + "\trefs/heads/" + self.target,
                          self.cmd("git", "ls-remote", "--heads", "origin"))
 
+    def test_project_task_leaf_is_defined_by_its_template(self):
+        config = self.path / ".opencode/branch-rules.json"
+        data = json.loads(config.read_text())
+        data["branches"]["taskFeature"] = "task/feature/<key>/unit-<task>"
+        config.write_text(json.dumps(data))
+        self.cmd("git", "commit", "-qam", "custom task template")
+        self.cmd("git", "branch", "task/feature/missing/unit-t001", fail=True)
+        self.cmd("git", "branch", "task/feature/demo/t001", fail=True)
+        branch = "task/feature/demo/unit-t001"
+        self.cmd("git", "branch", branch, "develop", fail=True)
+        self.cmd("git", "switch", "-qc", branch)
+        self.cmd("git", "commit", "--allow-empty", "-qm", "task")
+        reviewed = self.cmd("git", "rev-parse", "HEAD")
+        self.cmd("git", "switch", "-q", self.target)
+        self.cmd("./.opencode/land", self.target, f"{branch}@{reviewed}")
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD^2"), reviewed)
+
     def test_installed_hook_cannot_skip_parent_on_bad_task_kind(self):
         installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
         policy = json.loads(installed.read_text())
