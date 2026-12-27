@@ -9,9 +9,30 @@
 
 | Прежнее место | Источник правила | Доказательство в `scripts/tests/` |
 |---|---|---|
+| `permissions.ts`, `permission-hooks.ts`, `location-policy.ts`, `policy.ts` | `legacy/policy.yaml`, `legacy/shell.yaml`, `legacy/routine.yaml`: роли, команды, дневные исключения, имена секретов, аргументы Git и Python | `legacy-shell-config.test.mjs`, `legacy-permissions.test.mjs`: снимки прав, замена настроек, некорректные группы и выражения |
+| `permission-hooks.ts`: ночное интерактивное действие | `defaults/project.yaml`, `deferAtNight` для V1 и V2 | `project-permissions.test.mjs`: добавление инструмента на копии, в обоих случаях он откладывается до утра |
 | `project-permission-hooks.ts`, `project-permissions.ts` | `defaults/project.yaml`: группы инструментов, выбор действия без совпадений, ограничения рабочих деревьев и дополнительные настройки владельца | `project-permissions.test.mjs`: оба обработчика, дневные команды, чужое и своё дерево, принудительное удаление, защита файла и изоляция shell |
 | `managed.ts`, `orchestration.ts` | `defaults/delegation.yaml`: прямой запуск, дополнительные запреты исполнителя, исключение родительских разрешений | `permission-delegation.test.mjs`: смена инструментов и наследования, запрет исключения `ask` и `deny`; `orchestrator.test.mjs`: связанная и независимая сессии |
 | `connection-rules.ts`, `update.ts`, прежний `permission-sources.ts` | `defaults/connections.yaml`: `trustedFallback` при отсутствии профиля и совпадений, `requireConfirmation` для обязательного вопроса | `permission-delegation.test.mjs`: замена базового `allow` на `deny`, приоритет проектного совпадения и независимый вопрос; `permission-connections-grouped.test.mjs`: замена и отключение сервера |
+| `guard-bash.sh`, `cmd_danger.py`, `rm_danger.py`, `worktree_danger.py`, `heavy_guard.py`, `protect-paths.sh` | `defaults/bash-policy.json`: условия блокировки, исключения для артефактов, проверка тяжёлых операций и защищённых путей | `test_bash_policy.py`: изолированная поставка, изменение правил, отказ при повреждении данных |
+| `branch_policy.py`, `branch_rules.py`, `delivery.py`, `task_pairs.py`, `push-branch` | `scripts/git-publication.json` от корня репозитория и проектный `.opencode/branch-rules.json`: эффекты проверок, маршруты, типы и имена веток | `scripts/test_branch_policy.py`, `scripts/tests/test_delivery.py` от корня репозитория, проверка синхронизации шаблонов |
+
+### Подтверждение Bash
+
+При `permissionDecision: ask` обработчик запрашивает разовое согласие
+на команду в конкретном рабочем каталоге. У запроса `save: []`.
+Ночью действие откладывается. Ошибка запуска, тайм-аут, некорректный
+непустой ответ или отказ пользователя блокируют выполнение.
+
+`scripts/tests/bash-approval.test.mjs` проверяет ответы до запуска обработчика,
+смену вызова и каталога, отказ, ночь и повреждённый ответ. Сквозная проверка
+`tests/e2e/permission-questions.test.mjs` запускает OpenCode с временным
+проектом и локальной моделью-заглушкой. Для `rmdir probe.data` обычный
+файл служит безопасной целью. До исправления команда выполнялась без вопроса.
+После исправления проверяются «Один раз», повторная попытка, отказ и случай,
+когда OpenCode сам запрашивает подтверждение после проверки Bash.
+Если OpenCode не передал данные о нестандартном рабочем каталоге, совпадение
+не доказано и вопрос может повториться.
 
 Недоступность, неоднозначное имя и подмена сервера проверяются до выдачи
 доверия. Определение принадлежности дерева, канонизация путей и контроль

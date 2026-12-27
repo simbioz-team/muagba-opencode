@@ -7,7 +7,7 @@ import { loadRules } from "./branches.ts"
 import { agentDir, guardsOff } from "./config.ts"
 import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
-import { deferAtNight } from "./permissions/project-defaults.ts"
+import { deferAtNight, tools } from "./permissions/project-defaults.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
@@ -78,7 +78,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     const input = event.input ?? {}
     if (profile) {
       const { tool } = event
-      const action = ["edit", "write", "patch"].includes(tool) ? "edit" : tool
+      const action = tools.writes.includes(tool) ? "edit" : tool
       const command = tool === "shell" && typeof input.command === "string" ? input.command : undefined
       const path = input.path ?? input.filePath
       const resources = command === undefined ? (typeof path === "string" ? [path] : [tool])
@@ -96,7 +96,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       if (move) await provisionSibling(main,resolve(root,move[2]))
     }
 
-    if (event.tool === "edit" || event.tool === "write" || event.tool === "patch") {
+    if (tools.writes.includes(event.tool)) {
       const payload = claudeToolInput(event.tool, input)
       const paths: string[] =
         event.tool === "patch" && payload.tool_input.patch_paths?.length
@@ -209,7 +209,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       for (const tree of trees()) if (!before.has(tree)) await provisionSibling(main,tree)
     }
     if (guardsOff(root)) return
-    if (!["edit", "write", "patch", "shell"].includes(event.tool)) return
+    if (event.tool !== "shell" && !tools.writes.includes(event.tool)) return
     const payload = claudeToolInput(event.tool, event.input ?? {})
     const result = await runScript(join(pluginRoot, "scripts", "frame_lock.py"), {
       cwd: root,

@@ -432,6 +432,7 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   config.fallback.ownLinkedTreeWithoutForce = "ask"
   config.managedSettings.files.push("extra.jsonc")
   config.tools.coordinatorOnly.push("fixture_lookup")
+  config.tools.writes.push("fixture_write")
   config.deferAtNight.push("fixture_interactive")
   writeFileSync(file, stringify(config))
   const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
@@ -443,6 +444,19 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
     assert.deepEqual(deferred,["fixture_interactive"])
   }
   const copy = await import(join(src, "project-permission-hooks.ts"))
+  const {createMonitor} = await import(join(src,"permissions/monitor.ts"))
+  const {policyForLaunch} = await import(join(src,"permissions/decision.ts"))
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\ndeny: [{edit: blocked.txt}]\n")
+  const monitor = createMonitor({root,main:root,mode:"day",night:()=>false,projectMode:true,
+    ...policyForLaunch(root,"day"),metadata:()=>({}),write:()=>{}})
+  const checked = monitor.before(async () => {})
+  for (const tool of ["write","fixture_write"]) {
+    const run = path => checked({tool,sessionID:"test",input:{path}})
+    await assert.rejects(run("blocked.txt"),/запрещено/)
+    await assert.rejects(run(".muagba/permissions/base.yaml"),/владелец/)
+    await run("allowed.txt")
+  }
   const linked = await projectHooks(root, other, copy.registerProjectPermissions)
   await linked.run("opencode_worktree_remove", {directory:root})
   assert.deepEqual(linked.prompts, ["opencode_worktree_remove"])

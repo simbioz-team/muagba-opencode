@@ -4,6 +4,7 @@ import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { loadLayers } from "./layers.ts"
+import { tools } from "./project-defaults.ts"
 
 export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
@@ -43,7 +44,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
 export function toolSubjects(root: string, main: string, event: any) {
   const {tool, input = {}} = event
   if (tool === "shell") return {action: tool, resources: [String(input.command ?? "")]}
-  if (["edit", "write", "patch"].includes(tool)) {
+  if (tools.writes.includes(tool)) {
     const resources = fileOperations(tool, input).flatMap(op => op.to ? [op.path, op.to] : [op.path])
       .map(path => {
         const absolute = resolve(root, path)
