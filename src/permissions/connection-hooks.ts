@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { readIntegrationPermissionLayers } from "../permissions-config.ts"
+import { inheritWorktreeMcp } from "./worktree-mcp.ts"
 import type { Rule } from "../permissions.ts"
 import { connectionPermissions, matchingRule, unverifiedMcp, type ConnectionDecision, type McpDefinition } from "./connection-rules.ts"
 
@@ -33,6 +34,7 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
     root: string, main: string, template: readonly Rule[]) {
   let definitions = new Map<string, McpDefinition>()
   await ctx.mcp.transform(editor => {
+    inheritWorktreeMcp(editor,root,main)
     definitions = new Map(editor.list())
   })
 

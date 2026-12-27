@@ -4,7 +4,9 @@ import type { Rule } from "../permissions.ts"
 import { changed, ruleRows, type PickRows } from "./update-rows.ts"
 
 // 0.7.0: contents between the brackets, or the two emitted blocks joined by LF.
-const original = "1b6d38e83c4ce5235e29e6cc8a455a4de37a73a79ea62766850959b91feb2675"
+const previous = "1b6d38e83c4ce5235e29e6cc8a455a4de37a73a79ea62766850959b91feb2675"
+const original = "1ec02110e4e931b2a33424c927214ae8fad52e9560a87fdc7739b70572165553"
+const diagnosticsCompiled = "10d4d8e0a1b5bd4bbec2fa44847bc49a305cbb466910fdf583454f088d0a5af3"
 const compiled = "a217b6e1b77c15848c55b89d7f62a643f75bc22499c5df4245f913f72fe91067"
 // v0.6.1 has the same generated prefix and six additional push vetoes.
 const legacySuffix = "673e440da2788aa9d23a5e4dc45394d40dd86023a273ea482bc6d97abea0aa46"
@@ -60,7 +62,7 @@ function plan(text: string, template: string, known?: string, inspectOnly=false)
   if (target.markers.length) return conflict()
   const {array, markers, comments, content} = current
   if (!markers.length) {
-    if (!inspectOnly && (known === undefined ? legacyHash(content) !== original : hash(content) !== known)) return conflict()
+    if (!inspectOnly && (known === undefined ? ![original,previous].includes(legacyHash(content)) : hash(content) !== known)) return conflict()
     const eol = content.includes("\r\n") ? "\r\n" : "\n"
     const body = target.content.replace(/\r?\n/g, eol)
     const diff = changes(current.rules, target.rules, "permissions")
@@ -100,8 +102,9 @@ function plan(text: string, template: string, known?: string, inspectOnly=false)
   // renderPermissions omits defaults already supplied by local rules. Only
   // reconstruct such a baseline from a verified copy of the old distribution.
   const verified = known === undefined
-    ? [compiled,legacyCompiled].includes(legacyHash(prior)) ||
-      (legacyHash(target.content) === original && prefix === next.prefix &&
+    ? [compiled,legacyCompiled,diagnosticsCompiled].includes(legacyHash(prior)) ||
+      ([original,previous].includes(legacyHash(target.content)) &&
+        (prefix === next.prefix || previousPrefix(target.content,overrides,eol) === prefix) &&
         (suffix === next.suffix || legacyHash(suffix) === legacySuffix))
     : hash(prior) === known
   if (!verified && !inspectOnly) return conflict()
@@ -117,6 +120,14 @@ function plan(text: string, template: string, known?: string, inspectOnly=false)
   const sections = [{start:start.index+start[0].length,end:cut,name:"База"},
     {start:tail.index+tail[0].length,end:line(last.index),name:"Границы"}]
   return {sections,currentHash:hash(prior),installed:[...fragment(prefix),...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff}
+}
+
+// 0.7–0.8.0 omitted rules already provided by the project. Reconstruct the
+// previous distribution only after verifying its entire original JSONC body.
+function previousPrefix(content:string, overrides:Rule[], eol:string) {
+  const old = content.replace(/    \/\/ Диагностика ресурсов и служб\.[\s\S]*?(?=    \{ "action": "shell", "resource": "cd \*")/,"")
+    .replace(/^    \{ "action": "shell", "resource": "git (?:ls-tree|check-ignore) \*".*\r?\n/gm,"")
+  if (legacyHash(old) === previous) return permissionBlocks(fragment(old),overrides,[],eol).prefix
 }
 
 // Keep project rules, integration cache and markers outside all editable

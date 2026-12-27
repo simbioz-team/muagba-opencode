@@ -2,9 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "common", "writes"],
+  "required": ["version", "common", "writes", "diagnostics", "serviceQueries", "serviceProperties"],
   "properties": {
     "version": { "const": 1 },
+    "diagnostics": { "$ref": "#/$defs/commands" },
+    "serviceQueries": { "$ref": "#/$defs/commands" },
+    "serviceProperties": { "$ref": "#/$defs/commands" },
     "common": { "$ref": "#/$defs/commands", "description": "Общие команды V1/V2" },
     "writes": { "$ref": "#/$defs/commands", "description": "Дополнительные команды при writable" }
   },
