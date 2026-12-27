@@ -16,11 +16,13 @@ if [ -e .opencode/branch-rules.json ] || [ -L .opencode/branch-rules.json ]; the
 fi
 [ $# -eq 0 ] || exit 2
 # Автономная копия без плагина. Строку ниже собирает template_sync.py.
-REMOTE=origin; PROTECTED=(main master develop)
+REMOTE=origin; PROTECTED=(main master develop); REQUIRE_HEAD=0
 BR=$(git branch --show-current) || exit 2
 [ -n "$BR" ] || exit 2
-DEF=$(git symbolic-ref -q "refs/remotes/$REMOTE/HEAD" 2>/dev/null)
-for name in "${PROTECTED[@]}" "${DEF#refs/remotes/$REMOTE/}"; do
+DEF=$(git symbolic-ref -q "refs/remotes/$REMOTE/HEAD" 2>/dev/null) || DEF=
+if (( REQUIRE_HEAD )) && [[ "$DEF" != "refs/remotes/$REMOTE/"* ]]; then exit 2; fi
+[[ "$DEF" != "refs/remotes/$REMOTE/$BR" ]] || exit 2
+for name in "${PROTECTED[@]}"; do
   [ "$BR" != "$name" ] || { echo "push-branch: $BR — общая ветка" >&2; exit 2; }
 done
-exec git push -u "$REMOTE" "refs/heads/$BR:refs/heads/$BR"
+exec git push --no-follow-tags -u "$REMOTE" "refs/heads/$BR:refs/heads/$BR"

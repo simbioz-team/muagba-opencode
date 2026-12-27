@@ -173,11 +173,11 @@ def check_merge(args: list[str], cwd: str | None, opts: dict, rules: Rules) -> d
                           "baseRefName,headRefName,headRefOid,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"], cwd)
         if pr["baseRefName"] != delivery["base"] or not is_work_branch(pr["headRefName"], rules):
             return decision(rejected, "ветки PR не соответствуют delivery.base и branches")
-        if pr["isDraft"] or pr["headRefOid"] != sha:
+        if pr["isDraft"] is not rules.publication["mergeDraft"] or pr["headRefOid"] != sha:
             return decision(rejected, "PR — черновик или SHA головы изменился")
         approved = pr["reviewDecision"] == "APPROVED"
         no_review = pr["reviewDecision"] == "" and not rules.publication["requireReviewApproval"]
-        if pr["mergeStateStatus"] != "CLEAN" or not (approved or no_review):
+        if pr["mergeStateStatus"] not in rules.publication["mergeStates"] or not (approved or no_review):
             return decision(rejected, "GitHub ещё не подтвердил готовность PR к слиянию")
         checks = pr["statusCheckRollup"]
         if "workflow" in merge:

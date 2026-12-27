@@ -66,6 +66,15 @@ class LegacyPublication(unittest.TestCase):
         self.assertEqual(set(schema["properties"]["probeFlags"]["items"]["enum"]), branch_rules.PROBE_SAFE_FLAGS)
         local = self.repo / "policy.json"
         with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for change in ({"mergeDraft": True}, {"mergeDraft": 0}, {"mergeStates": ["BLOCKED"]},
+                           {"prePush": {**policy["prePush"], "otherRefs": "allow"}},
+                           {"prePush": {**policy["prePush"], "branchPrefix": "refs/tags/"}},
+                           {"requireKnownRemoteHead": 1}):
+                with self.subTest(change=change), self.assertRaises(branch_rules.RulesError):
+                    local.write_text(json.dumps({**policy, **change}))
+                    branch_rules.publication_policy()
+            local.write_text(json.dumps({**policy, "mergeStates": [], "requireKnownRemoteHead": True}))
+            self.assertEqual(branch_rules.publication_policy()["mergeStates"], [])
             for flag in ("--mirror", "--all", "--force", "--no-verify", "--repo=other", "--delete"):
                 with self.subTest(flag=flag), self.assertRaises(branch_rules.RulesError):
                     local.write_text(json.dumps({**policy, "probeFlags": [flag]}))
@@ -258,6 +267,14 @@ class GhPrMerge(BranchPolicyTest):
     def test_feature_into_develop_allowed(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("develop", "feat/x")):
             self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "allow")
+            with mock.patch.dict(bp.project_policy(self.repo).publication, mergeStates=[]):
+                self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
+
+    def test_merge_requires_confirmed_non_draft_and_clean(self):
+        pr = json.loads(fake_pr("develop", "feat/x").stdout)
+        for change in ({"isDraft": True}, {"isDraft": None}, {"mergeStateStatus": "BLOCKED"}):
+            with self.subTest(change=change), mock.patch.object(bp, "github_json", return_value={**pr, **change}):
+                self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
 
     def test_develop_into_main_asks(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("main", "develop")):

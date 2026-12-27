@@ -1,11 +1,12 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "urn:muagba:git-publication:1",
+  "$id": "urn:muagba:git-publication:2",
   "title": "Внутренняя политика Git-публикации MUAGBA",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schemaVersion", "defaultRemote", "pushEveryTasks", "landProtected", "additionalPushProtected",
+    "requireKnownRemoteHead", "prePush", "mergeDraft", "mergeStates",
     "targetKinds", "taskKinds", "taskPrefix", "guardWithoutProject", "requireReviewApproval",
     "blockedCommands", "probeFlags", "effects"
   ],
@@ -23,7 +24,22 @@
     "verified": {"enum": ["allow", "ask", "deny"]}
   },
   "properties": {
-    "schemaVersion": {"description": "Версия контракта поставки", "const": 1, "default": 1},
+    "schemaVersion": {"description": "Версия контракта поставки", "const": 2, "default": 2},
+    "requireKnownRemoteHead": {
+      "description": "При публикации рабочей ветки требовать локальный symbolic-ref remote/HEAD. Известная основная ветка всегда защищена.",
+      "type": "boolean", "default": false
+    },
+    "prePush": {
+      "description": "Только для установленного delivery-хука: публикация приёмника; теги и прочие refs не входят в агентскую доставку.",
+      "type": "object", "additionalProperties": false, "required": ["branchPrefix", "otherRefs"],
+      "properties": {"branchPrefix": {"const": "refs/heads/"}, "otherRefs": {"const": "deny"}},
+      "default": {"branchPrefix": "refs/heads/", "otherRefs": "deny"}
+    },
+    "mergeDraft": {"description": "Допустимое значение isDraft для слияния", "const": false, "default": false},
+    "mergeStates": {
+      "description": "Допустимые mergeStateStatus; пустой список отключает слияние.",
+      "type": "array", "uniqueItems": true, "items": {"const": "CLEAN"}, "default": ["CLEAN"]
+    },
     "defaultRemote": {
       "description": "Remote прежнего маршрута и проверки push без явного delivery.remote",
       "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", "default": "origin"

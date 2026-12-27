@@ -1,5 +1,9 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "requireKnownRemoteHead": false,
+  "prePush": {"branchPrefix": "refs/heads/", "otherRefs": "deny"},
+  "mergeDraft": false,
+  "mergeStates": ["CLEAN"],
   "defaultRemote": "origin",
   "pushEveryTasks": 5,
   "landProtected": ["main", "master"],

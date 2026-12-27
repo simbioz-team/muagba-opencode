@@ -128,10 +128,14 @@ for (const [field, rule] of Object.entries(schema.properties)) {
   assert.deepEqual(publication[field], rule.default, field)
 }
 for (const change of [
-  {schemaVersion: 2}, {unknown: true}, {probeFlags: ["--mirror"]}, {probeFlags: ["--force"]},
+  {schemaVersion: 1}, {unknown: true}, {probeFlags: ["--mirror"]}, {probeFlags: ["--force"]},
+  {mergeDraft: true}, {mergeStates: ["BLOCKED"]}, {requireKnownRemoteHead: "false"},
+  {prePush: {...publication.prePush, branchPrefix: "refs/tags/"}},
+  {prePush: {...publication.prePush, otherRefs: "allow"}},
   {taskKinds: []}, {pushEveryTasks: 0}, {effects: {...publication.effects, unverifiedPush: "allow"}},
 ]) assert.equal(validatePublication({...publication, ...change}), false)
 assert.ok(validatePublication({...publication, probeFlags: ["--quiet"]}))
+assert.ok(validatePublication({...publication, mergeStates: [], requireKnownRemoteHead: true}))
 const custom = structuredClone(fallback.rules)
 custom.branches = { receiver: "feature/<key>", local: "local-work/feature/<key>/<task>" }
 custom.worktrees.task.push("local-work-*")

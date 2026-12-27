@@ -147,13 +147,14 @@ export async function registerProjectPermissions(ctx: any, options: {
     const resource = command ?? tool
     const base = layer?.effect === "allow" ? "allow" : defaultEffect(tool, [resource], isNight)
     const resolved = await resolveEffect(tool, [resource], base, isNight)
-    const effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
+    let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     if (command !== undefined && cwd !== undefined && isPublicationCommand(command)) {
       // Check the whole shell input before the call can be prompted or admitted.
-      // This guard only vetoes; a checker allow cannot grant native access.
+      // Combine restrictions before prompting; checker allow cannot grant access.
       const branch = await evaluateBranchPolicy(branchChecker, [command], { cwd, command })
       if (branch?.decision === "deny") deny(`branch_policy: ${branch.reason}`)
+      if (branch?.decision === "ask") effect = "ask"
     }
     const prompt = nativeKey(sessionID, event, tool, input)
     const alreadyPrompted = nativePrompts.get(prompt) ?? 0

@@ -77,7 +77,8 @@ def build(repo: Path, write: bool) -> list[str]:
             names = policy["landProtected"] + policy["additionalPushProtected"]
             lines = content.decode().splitlines(keepends=True)
             index, = (i for i, line in enumerate(lines) if line.startswith("REMOTE="))
-            lines[index] = f'REMOTE={shlex.quote(policy["defaultRemote"])}; PROTECTED=({shlex.join(names)})\n'
+            lines[index] = (f'REMOTE={shlex.quote(policy["defaultRemote"])}; PROTECTED=({shlex.join(names)}); '
+                            f'REQUIRE_HEAD={int(policy["requireKnownRemoteHead"])}\n')
             content = want[src] = "".join(lines).encode()
         want[SYNC / "files" / f["path"]] = content
         hs = set()

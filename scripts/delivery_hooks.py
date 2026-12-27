@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-from branch_rules import (HOOK_BRANCHES, PUBLICATION, default_file, delivery_target,
+from branch_rules import (HOOK_BRANCHES, PUBLICATION, check_remote_head, default_file, delivery_target,
                           load, match_branch, project_file, RulesError, task_parent)
 
 
@@ -66,15 +66,19 @@ def main(args):
             if base.returncode or base.stdout.strip() != new:
                 raise RulesError(f"создай задачу от текущего SHA {parent}")
     elif args[0] == "pre-push":
+        scope = rules.publication["prePush"]
         for line in sys.stdin:
             local, sha, ref, old = line.split()
-            if not ref.startswith("refs/heads/"):
-                continue
-            name = ref[len("refs/heads/"):]
+            if not ref.startswith(scope["branchPrefix"]):
+                if scope["otherRefs"] == "deny":
+                    raise RulesError(f"delivery: запрещена публикация {ref} вне веток приёмника")
+                raise RulesError("неизвестное правило prePush.otherRefs")
+            name = ref.removeprefix(scope["branchPrefix"])
             if (args[1] != rules.delivery.get("remote") or
                     not delivery_target(rules, name) or
                     os.environ.get("MUAGBA_PUBLISH") != f"{ref}@{sha}"):
                 raise RulesError("публикация только из land или push-branch")
+            check_remote_head(rules, args[1], name)
 
 
 if __name__ == "__main__":

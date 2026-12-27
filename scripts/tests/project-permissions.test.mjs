@@ -522,6 +522,9 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   const hooks = {}
   const prompts = []
   const ready = "gh pr create --head fix/ready --base stable"
+  const missing = "gh pr create --head feature/demo --base develop"
+  let atNight = false
+  const deferred = []
   await registerProjectPermissions({
     session: { hook: async () => {} }, shell: { hook: async () => {} },
     tool: { hook: async (name, fn) => { hooks[name] = fn } },
@@ -531,9 +534,9 @@ test("V2 shell admission keeps the branch deny even when native approval would s
     },
   }, {
     root, main: root, pluginRoot: PLUGIN_ROOT,
-    night: () => false, defer: () => {},
+    night: () => atNight, defer: (_, resources) => deferred.push(...resources),
     policy: parseProjectPermissions({
-      version: 2, allow: ["git push origin stable", ready, "echo reviewed"], ask: [], deny: ["node forbidden.js"],
+      version: 2, allow: ["git push origin stable", ready, missing, "echo reviewed"], ask: [], deny: ["node forbidden.js"],
     }),
   })
   let id = 0
@@ -566,6 +569,20 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   assert.deepEqual(prompts, [allowed, allowed, allowed], "checker veto applies before any confirmation")
   await assert.rejects(shell("node forbidden.js"), /запрещено проектным правилом/)
   await assert.rejects(shell(allowed, other), /outside/)
+  writeFileSync(join(checkout, ".opencode/branch-rules.json"), JSON.stringify({
+    protected: ["develop"], branches: { feature: "feature/<key>" }, key: "[a-z]+",
+    worktrees: { agent: [], task: [], legacy: [] },
+  }))
+  prompts.length = 0
+  assert.equal(await shell(missing, checkout, "allow"), "allow")
+  assert.deepEqual(prompts, [missing])
+  const both = missing.replace("demo", "another")
+  assert.equal(await shell(both, checkout, "allow"), "allow")
+  assert.deepEqual(prompts, [missing, both], "two MUAGBA asks prompt only once per call")
+  atNight = true
+  await assert.rejects(shell(missing, checkout, "allow"), /до утра/)
+  assert.deepEqual(deferred, [missing])
+  assert.deepEqual(prompts, [missing, both])
 })
 
 test("the shell cannot write protected files or see the neighboring directory", t => {

@@ -45,6 +45,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,13 +150,17 @@ def publication_policy() -> dict:
     lists = {"landProtected", "additionalPushProtected", "targetKinds", "taskKinds",
              "blockedCommands", "probeFlags"}
     required = lists | {"schemaVersion", "defaultRemote", "pushEveryTasks", "taskPrefix", "effects",
-                        "guardWithoutProject", "requireReviewApproval"}
+                        "guardWithoutProject", "requireReviewApproval", "requireKnownRemoteHead",
+                        "mergeDraft", "mergeStates", "prePush"}
     if not isinstance(p, dict) or set(p) != required:
         raise RulesError(f"{PUBLICATION}: неверный набор полей")
     for key in lists:
         if not _is_str_list(p[key]) or not p[key] or len(set(p[key])) != len(p[key]):
             raise RulesError(f"{PUBLICATION}: {key}: нужен непустой список без повторов")
-    if (type(p["schemaVersion"]) is not int or p["schemaVersion"] != 1 or
+    if (type(p["schemaVersion"]) is not int or p["schemaVersion"] != 2 or
+            type(p["requireKnownRemoteHead"]) is not bool or
+            p["prePush"] != {"branchPrefix": "refs/heads/", "otherRefs": "deny"} or
+            p["mergeDraft"] is not False or p["mergeStates"] not in ([], ["CLEAN"]) or
             p["guardWithoutProject"] not in ("skip", "template") or
             type(p["requireReviewApproval"]) is not bool or
             type(p["pushEveryTasks"]) is not int or p["pushEveryTasks"] < 1 or
@@ -201,6 +206,17 @@ def validate_task_routes(policy: dict, branches: dict[str, str], *, distribution
         # сегмент — например unit-<key>. Реальное имя проверяет task_parent.
         if distribution and task and (parent not in parents or not leaf):
             raise RulesError(f"{PUBLICATION}: нет приёмника для branches.{kind}")
+
+
+def check_remote_head(rules: Rules, remote: str, branch: str) -> None:
+    prefix = f"refs/remotes/{remote}/"
+    default = subprocess.run(["git", "symbolic-ref", "-q", prefix + "HEAD"],
+                             text=True, capture_output=True)
+    ref = default.stdout.strip()
+    if rules.publication["requireKnownRemoteHead"] and (default.returncode or not ref.startswith(prefix)):
+        raise RulesError(f"не определена основная ветка {remote}")
+    if ref == prefix + branch:
+        raise RulesError(f"push-branch: {branch} — основная ветка {remote}")
 
 
 def push_protected(rules: Rules) -> set[str]:

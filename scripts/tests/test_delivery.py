@@ -54,6 +54,34 @@ test ! -f bad
         self.cmd("git", "switch", "-q", self.target)
         return name + "@" + sha
 
+    def test_delivery_does_not_publish_other_refs(self):
+        self.cmd("git", "tag", "v1.0.0")
+        self.cmd("git", "push", "origin", "refs/tags/v1.0.0", fail=True)
+        self.cmd("git", "push", "origin", "HEAD:refs/notes/test", fail=True)
+        self.assertFalse(self.cmd("git", "ls-remote", "origin"))
+        # A non-delivery project still has the owner's ordinary release path.
+        rules = self.path / ".opencode/branch-rules.json"
+        data = json.loads(rules.read_text())
+        del data["delivery"]
+        rules.write_text(json.dumps(data))
+        self.cmd("git", "push", "origin", "refs/tags/v1.0.0")
+
+    def test_delivery_protects_remote_head(self):
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + self.target)
+        self.cmd("./.opencode/push-branch", "--final", fail=True)
+        self.assertFalse(self.cmd("git", "ls-remote", "origin"))
+
+    def test_stricter_installed_hook_requires_known_head(self):
+        installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
+        policy = json.loads(installed.read_text())
+        installed.write_text(json.dumps({**policy, "requireKnownRemoteHead": True}))
+        task = self.task(1)
+        self.cmd("./.opencode/land", self.target, task, "--final", fail=True)
+        self.assertFalse(self.cmd("git", "ls-remote", "origin"))
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        self.cmd("./.opencode/push-branch", "--final")
+        self.assertIn("refs/heads/" + self.target, self.cmd("git", "ls-remote", "origin"))
+
     def test_batch_and_final(self):
         group = [self.task(i) for i in range(1, 6)]
         land = ("./.opencode/land", self.target)
@@ -92,7 +120,10 @@ test ! -f bad
         self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic")
         self.cmd("./.opencode/push-branch", fail=True)
         self.cmd("git", "switch", "-qc", "other")
+        self.cmd("git", "config", "push.followTags", "true")
+        self.cmd("git", "tag", "-am", "release", "v1.0.0")
         self.cmd("./.opencode/push-branch")
+        self.assertFalse(self.cmd("git", "ls-remote", "--tags", "origin"))
         self.assertIn("refs/heads/other", self.cmd("git", "ls-remote", "origin"))
 
     def test_legacy_land_distinguishes_integration_and_release(self):
@@ -119,7 +150,13 @@ test ! -f bad
         standalone = self.path / "pb"
         shutil.copy(ROOT / "sync/files/.opencode/push-branch", standalone)
         self.cmd("bash", "./pb", "--force", fail=True)
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + self.target)
+        self.cmd("bash", "./pb", fail=True)
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.cmd("git", "config", "push.followTags", "true")
+        self.cmd("git", "tag", "-am", "release", "v1.0.0")
         self.cmd("bash", "./pb")
+        self.assertFalse(self.cmd("git", "ls-remote", "--tags", "origin"))
         self.assertIn("refs/heads/" + self.target, self.cmd("git", "ls-remote", "origin"))
         self.cmd("git", "switch", "-q", "develop")
         self.cmd("bash", "./pb", fail=True)

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from branch_rules import delivery_target, load, push_protected, RulesError, RulesNotFound, task_parent
+from branch_rules import check_remote_head, delivery_target, load, push_protected, RulesError, RulesNotFound, task_parent
 
 
 def git(*args, cwd=None):
@@ -112,6 +112,7 @@ def deliver(rules, target, branches, final, dry):
             remote = None
         else:
             require(remote in remotes, f"нет remote {remote}")
+            check_remote_head(rules, remote, target)
             require(git("remote", "get-url", "--push", "--all", remote).count("\n") == 0,
                     "ожидался один push URL")
     limit = config.get("pushEveryTasks", rules.publication["pushEveryTasks"])
@@ -187,13 +188,11 @@ def deliver(rules, target, branches, final, dry):
 def legacy_push(rules):
     remote = rules.publication["defaultRemote"]
     branch = git("branch", "--show-current")
-    default = subprocess.run(["git", "symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD"],
-                             text=True, capture_output=True)
-    require(branch and branch not in push_protected(rules) and
-            default.stdout.strip() != f"refs/remotes/{remote}/{branch}",
+    check_remote_head(rules, remote, branch)
+    require(branch and branch not in push_protected(rules),
             f"push-branch: {branch} — нужна рабочая ветка")
     ref = "refs/heads/" + branch
-    subprocess.run(["git", "push", "-u", remote, f"{ref}:{ref}"], check=True)
+    subprocess.run(["git", "push", "--no-follow-tags", "-u", remote, f"{ref}:{ref}"], check=True)
 
 
 def main():
