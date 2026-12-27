@@ -155,6 +155,17 @@ test ! -f bad
         self.cmd("./.opencode/land", self.target, f"{branch}@{reviewed}")
         self.assertEqual(self.cmd("git", "rev-parse", "HEAD^2"), reviewed)
 
+    def test_task_leaf_does_not_require_a_task_placeholder(self):
+        config = self.path / ".opencode/branch-rules.json"
+        data = json.loads(config.read_text())
+        data["branches"]["taskFeature"] = "task/feature/<key>/unit-<key>"
+        config.write_text(json.dumps(data))
+        self.cmd("git", "commit", "-qam", "task leaf with key")
+        self.cmd("git", "branch", "task/feature/missing/unit-docs", fail=True)
+        branch = "task/feature/demo/unit-docs"
+        self.cmd("git", "branch", branch, "develop", fail=True)
+        self.cmd("git", "branch", branch)
+
     def test_installed_hook_cannot_skip_parent_on_bad_task_kind(self):
         installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
         policy = json.loads(installed.read_text())

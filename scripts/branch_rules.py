@@ -176,7 +176,7 @@ def publication_policy() -> dict:
         raise RulesError(f"{schema}: неверные branches")
     if not set(p["targetKinds"] + p["taskKinds"]) <= branches.keys():
         raise RulesError(f"{PUBLICATION}: неизвестный вид ветки в targetKinds или taskKinds")
-    validate_task_routes(p, branches)
+    validate_task_routes(p, branches, distribution=True)
     # Конфигурация может ужесточить решение, но не разрешить непроверенный маршрут.
     verified = {"verifiedPush", "verifiedCreate", "verifiedMerge"}
     unresolved = {"unverifiedPush", "missingBase", "unverifiedCreate"}
@@ -189,17 +189,17 @@ def publication_policy() -> dict:
     return p
 
 
-def validate_task_routes(policy: dict, branches: dict[str, str]) -> None:
+def validate_task_routes(policy: dict, branches: dict[str, str], *, distribution=False) -> None:
     """Проект может не использовать все виды, но задача не может стать обычной веткой."""
     parents = {policy["taskPrefix"] + branches[k] for k in policy["targetKinds"] if k in branches}
     for kind, template in branches.items():
         task = kind in policy["taskKinds"]
-        if task != ("<task>" in template):
-            raise RulesError(f"{PUBLICATION}: taskKinds не согласованы с branches.{kind}")
-        # Как в task_parent, отделяем последний сегмент целиком: его формат
-        # (например, unit-<task>) проверяет match_branch по шаблону проекта.
         parent, _, leaf = template.rpartition("/")
-        if task and (parent not in parents or "<task>" not in leaf):
+        if not task and ("<task>" in template or parent in parents):
+            raise RulesError(f"{PUBLICATION}: taskKinds не согласованы с branches.{kind}")
+        # У проекта шаблон может быть уже шаблона приёмника, а последний
+        # сегмент — например unit-<key>. Реальное имя проверяет task_parent.
+        if distribution and task and (parent not in parents or not leaf):
             raise RulesError(f"{PUBLICATION}: нет приёмника для branches.{kind}")
 
 
