@@ -8,6 +8,10 @@
 #   timeout: 90
 #
 
+# На GitHub Actions полный набор этого репозитория превышал лимит 120 с.
+python-tests:
+  timeout: 180
+
 # При изменении doc-config.json проверка хуков запускает night-preflight,
 # который загружает зависимости Node.js из этого проекта.
 shell-and-hooks:
