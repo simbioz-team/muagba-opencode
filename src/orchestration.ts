@@ -211,7 +211,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         !["checking", "blocked", "failed"].includes(receipt.status) || typeof receipt.gate !== "string" ||
         typeof receipt.ended !== "number" || !Number.isSafeInteger(receipt.ended) ||
         (receipt.status === "checking" && (!receipt.head || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(receipt.head) ||
-          !["pass", "no-check"].includes(receipt.gate)))) return false
+          receipt.gate !== "pass"))) return false
     delete w.attempt.gateClaim
     const {status, gate, head, gateFailure, ended} = receipt
     Object.assign(w.attempt, {status, gate, head, gateFailure, ended})

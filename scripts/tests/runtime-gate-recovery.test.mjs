@@ -108,6 +108,17 @@ async function stoppedWriter(t, f, sessionID) {
   return {child, closed}
 }
 
+test("managed writer without a check cannot advance to checking",async t=>{
+  const f = await fixture(t,()=>assert.fail("missing gate must not run"))
+  git(f.worker,"rm","-q",".opencode/check.sh")
+  git(f.worker,"-c","user.name=test","-c","user.email=t@example.org","commit","-qm","remove script")
+  const sessionID="missing-check"
+  await f.plugin.complete(sessionID,f.start(sessionID))
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(attempt.status,"blocked")
+  assert.equal(attempt.gate,"no-check")
+})
+
 test("completed gate is recoverable after a live common lock outlasts publication retries", {timeout: 16_000}, async t => {
   let signalGate
   const gateStarted = new Promise(resolve => { signalGate = resolve })

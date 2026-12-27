@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { agentDir } from "./config.ts"
 import { checkReportDirectory } from "./shared/runtime-paths.ts"
 import { runScript } from "./adapter.ts"
@@ -14,6 +14,7 @@ export function shouldGateSession(meta: {parentID?: string; agent?: string}) {
 
 export interface GateResult {
   ok: boolean
+  skipped?: boolean
   output: string
   durationMs: number
   timedOut: boolean
@@ -27,7 +28,6 @@ export interface GateFailure {
 }
 
 export interface TreeState {
-  key: string
   head: string
   dirty: boolean
 }
@@ -45,50 +45,12 @@ function git(root: string, ...args: string[]): string {
 
 export function treeState(root: string): TreeState {
   const head = git(root, "rev-parse", "HEAD").trim()
-  const status = git(root, "status", "--porcelain=v1", "-z")
-  const key = createHash("sha256").update(head).update("\0").update(status).digest("hex")
-  return { key, head, dirty: status.length > 0 }
-}
-
-function greenFile(root: string): string | null {
-  const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").trim()
-  return common ? join(common, "muagba-gate-green.json") : null
-}
-
-export function greenKeys(root: string): Record<string, number> {
-  const file = greenFile(root)
-  if (!file || !existsSync(file)) return {}
   try {
-    const value = JSON.parse(readFileSync(file, "utf8"))
-    return value && typeof value === "object" ? value : {}
+    const status = execFileSync("git", ["-C", root, "status", "--porcelain=v1", "-z",
+      "--untracked-files=normal", "--ignore-submodules=none"], {stdio:["ignore","pipe","ignore"]})
+    return {head, dirty: !head || status.length > 0}
   } catch {
-    return {}
-  }
-}
-
-export function markGreen(root: string, key: string): void {
-  const file = greenFile(root)
-  if (!file) return
-  const keys = greenKeys(root)
-  keys[key] = Date.now()
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(keys))
-  } catch {
-    // Cache is best-effort.
-  }
-}
-
-export function unmarkGreen(root: string, key: string): void {
-  const file = greenFile(root)
-  if (!file) return
-  const keys = greenKeys(root)
-  if (!(key in keys)) return
-  delete keys[key]
-  try {
-    writeFileSync(file, JSON.stringify(keys))
-  } catch {
-    // Cache is best-effort.
+    return {head, dirty: true}
   }
 }
 
@@ -102,7 +64,7 @@ export async function runGate(
   const started = Date.now()
   const check = join(agentDir(root), "check.sh")
   if (!existsSync(check)) {
-    return { ok: true, output: "", durationMs: 0, timedOut: false, code: 0 }
+    return { ok: false, skipped: true, output: "Нет скрипта проверки", durationMs: 0, timedOut: false, code: 0 }
   }
   const before = event === "SubagentStop" && existsSync(join(agentDir(root), "branch-rules.json")) &&
     isDeliveryTask(root, git(root, "branch", "--show-current").trim()) ? treeState(root) : undefined
@@ -115,13 +77,15 @@ export async function runGate(
     },
   })
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim()
+  const skipped = result.code === 0 && !result.timedOut &&
+    /^check\.sh: проверка кода ещё не настроена .*гейта нет\.\s*$/m.test(output)
   if (before?.head && !before.dirty) {
     const after = treeState(root)
     const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").trim()
     if (common) {
       const dir = join(common, "muagba-delivery", "quick")
       const path = join(dir, before.head)
-      if (!after.dirty && after.head === before.head && result.code === 0 && !result.timedOut) {
+      if (!after.dirty && after.head === before.head && result.code === 0 && !result.timedOut && !skipped) {
         mkdirSync(dir, {recursive: true})
         writeFileSync(path, "SubagentStop\n")
       } else {
@@ -130,7 +94,8 @@ export async function runGate(
     }
   }
   return {
-    ok: result.code === 0 && !result.timedOut,
+    ok: result.code === 0 && !result.timedOut && !skipped,
+    skipped,
     output,
     durationMs: Date.now() - started,
     timedOut: result.timedOut,

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync } from "node:fs"
+import {agentDir} from "./config.ts"
 import { join } from "node:path"
 import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -323,10 +324,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       throw error
     }
     const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
-    const passed = result.ok && !before.dirty && !after.dirty && after.head === before.head &&
+    const passed = result.ok && existsSync(join(agentDir(location), "check.sh")) &&
+      !before.dirty && !after.dirty && after.head === before.head &&
       branch === claim.attempt.branch && after.head !== claim.attempt.base
-    const gate = result.timedOut ? "timeout" : !result.ok ? "block" : !passed ? "tree-or-commit" :
-      existsSync(join(location, ".opencode", "check.sh")) ? "pass" : "no-check"
+    const gate = result.timedOut ? "timeout" : result.skipped ? "no-check" :
+      !result.ok ? "block" : !passed ? "tree-or-commit" : "pass"
     await publish({status: passed ? "checking" : "blocked", gate, head: after.head, gateFailure: failure})
     return true
   }
