@@ -1,5 +1,147 @@
 # T-2614. Где принимаются решения о доступе
 
+## Повторная проверка после CF-82, 27 декабря 2026
+
+**Критерий единого источника правил не выполнен.** Проверен PR #48,
+`ad625a8c859e4b600678481fbd33412fdc3e4a14`. Порядок шести файлов исправлен,
+но за пределами этого расчёта остались предметные решения. Например, после
+файлового `allow` обработчик V1 может запретить чтение по имени файла,
+а V2 при отсутствии совпадения может пропустить локальный инструмент без
+дополнительного вопроса MUAGBA.
+
+### Что осталось в коде
+
+Проверены исполняемые пути `src/`, `scripts/`, скрытые каталоги шаблона,
+поставляемые копии и точки входа. Для классификации проверялось, откуда
+берутся **объект, условие и результат** проверки. Например, если список
+ролей хранится в YAML, но для этих ролей TypeScript самостоятельно
+запрещает `edit`, правило всё ещё продублировано. Наличие литерала `deny`
+в реализации сравнения приоритетов само по себе дефектом не считается.
+
+| Где смотреть в `ad625a8` | Предметное решение | Когда действует |
+|---|---|---|
+| `src/permission-hooks.ts:389–401` | Запрет чтения `.env` и `.env.*` с исключением `.env.example` | Прежний обработчик при активной защите. Повторяет часть шаблона JSONC. |
+| `src/permission-hooks.ts:310,408–426`, `src/location-policy.ts:172–176` | Читателям запрещено редактирование; `general`, `explore`, `plan` получают дополнительные права shell. При проверке Location есть отдельное распознавание ролей. | V1. `legacy/policy.yaml` уже содержит `readers`, `readerRules` и базовые команды. |
+| `src/permission-hooks.ts:265–320,334–357`, `src/permissions.ts:339–465,653–729` | Особый допуск проверенного Python, повторные вопросы для обёрток и аргументов Git, Docker, `rg`, команды диагностики, публикация от `build` | V1, с условиями по режиму, каталогу, профилю и состоянию JSONC. Некоторые проверки только журналируются при `auditShellRechecks`. |
+| `src/project-permission-hooks.ts:17–19,113–117,142–147,198–201` | Статический список локальных инструментов, разрешение дневных штатных команд по умолчанию, ограничения перемещения, создания и удаления деревьев | V2. При отсутствии совпадения `monitor.ts:108` пропускает решение без истории совпадений, после чего действует выбор обработчика. |
+| `src/project-permission-hooks.ts:51–57,100–105,130–138` | Встроенный перечень настроек, которые меняет только владелец, наряду с проектным списком защищённых путей | V2. Разделить перечень объектов и обязательную техническую защиту от самостоятельной выдачи прав. |
+| `src/managed.ts:199–200`, `src/orchestration.ts:201–207`, `src/server.ts:438–441` | Запреты `subagent`, `muagba_run`, `muagba_dispatch` для управляемого исполнителя; отдельное ограничение прямого делегирования | Управляемый прогон. Не переносить вывод на всех дочерних агентов. |
+| `src/permissions/connection-rules.ts:178–216,244–263` | Подключённый идентифицированный MCP без правил может получить `allow` при отсутствии файлового совпадения. Отключённый получает `deny`, недоказанное доверие требует вопроса. | Список обязательных подтверждений уже в `defaults/connections.yaml`. Отделить выбор базового допуска от проверки идентичности. |
+| `scripts/branch_policy.py:76–116,157–192,291–339`, `scripts/branch_rules.py:430–432` | Запрет составной публикации, вопрос без `delivery.base`, допуск проверенного маршрута, запрет прямых операций с refs в строгом режиме | Маршрут и ветки читаются из конфигурации. V2 использует только запрет проверяющего скрипта, прежний путь учитывает также `ask` и `allow`. |
+| `scripts/guard-bash.sh:46–89,188–205,222–248`, `scripts/cmd_danger.py:63–88`, `scripts/worktree_danger.py:78–102` | Опасные удаления, `chmod`, force push, reset, clean; перечень каталогов и расширений, исключённых из вопроса об удалении | Вне V2, если защита включена. Список тяжёлых команд уже берётся из настроек. |
+| `template/.opencode/push-branch:12–26`, `scripts/delivery.py:105–109`, `scripts/task_pairs.py:261,316–331`, `scripts/delivery_hooks.py:29–32` | Повтор имён защищённых веток и допустимых типов, ограничения публикации | Обёртки поставки, прежний маршрут и отдельно устанавливаемые Git-хуки. Копии `sync/` не считать новыми независимыми правилами. |
+
+**Отдельный дефект передачи вопроса.** `guard-bash.sh:30–39` выводит JSON
+`permissionDecision: ask` с кодом 0. `src/permission-hooks.ts:131–145`
+обрабатывает только код 2 и не передаёт этот вопрос дальше. В отличие от него,
+`scripts/preflight.py:190–202` читает JSON. Воспроизведено на игнорируемом Git
+файле: Bash выдал `ask`, обработчик `before` завершился без вопроса, файл
+остался на месте. Это не доказывает, что другой обработчик или OpenCode
+разрешит удаление. Проверять отдельно от повторных запросов.
+
+**Граница переноса.** Оставить в коде проверку реального пути и SHA,
+распознавание ресурсов, проверку привязки сервера и достоверности данных,
+объединение результатов разных ресурсов и изоляцию процесса. Настраиваемые
+списки, обязательные запреты и условия допусков перенести в их собственные
+источники с защитой от изменения агентом. Для каждой строки проверить
+разрешённый и запрещённый случай, смену конфигурации без правки кода
+и совпадение объяснения с фактическим результатом. До этого T-2614 не принимать.
+
+### Результаты контрольных примеров
+
+| Сценарий | Расчёт файлов | Результат обработчика |
+|---|---|---|
+| V1, `build`, чтение `.env.local` / `.env.example` | `allow` для обоих | `deny` / `allow` |
+| V1, редактирование `sample.txt`, `reviewer` / `build` | `allow` для обоих | `deny` / `allow` |
+| V2, `execute` / неизвестный инструмент | Нет совпадений, исходный `ask` | 0 / 1 дополнительный вопрос MUAGBA |
+| V2, `opencode_session_move` | `allow` | Отказ до вызова инструмента |
+
+При повторной проверке прошли также 76 тестов Node.js (разрешения,
+ветки, ночь, оркестрация), 30 тестов `scripts.test_branch_policy`,
+10 тестов `scripts.tests.test_template_permissions` и проверка синхронизации.
+Тесты существующего поведения не доказывают отсутствие предметных правил:
+например, `scripts/tests/project-permissions.test.mjs:154–181` прямо
+проверяет дополнительные запреты V1.
+
+### Воспроизведение без выполнения инструментов
+
+Запустить блок из корня проверяемого коммита через `node --input-type=module`
+с установленными зависимостями проекта. Используются настоящие обработчики
+с подставными событиями и временной политикой. Команды, чтение `.env`,
+редактирование и перемещение сессии не выполняются. `allow` здесь означает
+отсутствие препятствия со стороны проверенного обработчика. Внешний
+OpenCode может принять другое решение.
+
+```js
+import assert from "node:assert/strict"
+import {existsSync, mkdirSync, mkdtempSync, writeFileSync} from "node:fs"
+import {execFileSync} from "node:child_process"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {createPermissionHooks} from "./src/permission-hooks.ts"
+import {registerProjectPermissions} from "./src/project-permission-hooks.ts"
+import {policyForLaunch,resolveOperation} from "./src/permissions/decision.ts"
+import {createMonitor} from "./src/permissions/monitor.ts"
+
+const root=mkdtempSync(join(tmpdir(),"t2614-a14-"))
+const dir=join(root,".muagba/permissions")
+mkdirSync(dir,{recursive:true})
+writeFileSync(join(dir,"base.yaml"),`version: 1
+allow: [{read: '*'}, {edit: '*'}, {tool: opencode_session_move}]
+`)
+const policy=policyForLaunch(root,"day")
+assert.ok(policy.layers)
+const opts={root,main:root,pluginRoot:process.cwd(),night:()=>false,mode:"day",
+  metadata:()=>({}),write:()=>{},defer:()=>assert.fail("unexpected defer")}
+const v1=createPermissionHooks({}, {...opts,projectMode:false,permissions:{version:1,profiles:[]},
+  templatePermissions:[],compiledPermissions:()=>false,invalidPolicy:()=>false,
+  nightMode:opts.night,sessionAgent:()=>undefined,noteMorning:opts.defer,logEvent:()=>{}})
+const check=createMonitor({...opts,...policy,projectMode:false}).evaluate(v1.evaluate)
+for(const [agent,action,path,expected] of [
+  ["build","read",".env.local","deny"],["build","read",".env.example","allow"],
+  ["reviewer","edit","sample.txt","deny"],["build","edit","sample.txt","allow"]
+]){
+  const file=await resolveOperation(policy.layers,action,[path],agent)
+  assert.equal(file.effect,"allow")
+  const event={agent,action,resources:[path],sessionID:"test",effect:"allow"}
+  await check(event)
+  assert.equal(event.effect,expected)
+  console.log("V1",agent,action,path,file.effect,event.effect)
+}
+const hooks={}
+const hook=(name,fn)=>{hooks[name]=fn}
+let questions=0
+await registerProjectPermissions({session:{hook},tool:{hook},shell:{hook},
+  permission:{hook,assert:()=>questions++}}, {...opts,
+  monitor:createMonitor({...opts,...policy,projectMode:true}),
+  policy:{version:2,allow:[],ask:[],deny:[]}})
+for(const [tool,expected] of [["execute",0],["fixture_unknown",1],["opencode_session_move","deny"]]){
+  const file=await resolveOperation(policy.layers,tool,["*"],"build")
+  assert.equal(file.effect,expected==="deny"?"allow":"ask")
+  const before=()=>hooks["execute.before"]({tool,sessionID:"test",agent:"build",input:{}})
+  questions=0
+  if(expected==="deny") await assert.rejects(before(),/меняет координатор/)
+  else {await before();assert.equal(questions,expected)}
+  console.log("V2",tool,file.effect,expected==="deny"?"deny":`questions=${questions}`)
+}
+
+// Синтетическая команда передаётся только как строка на анализ.
+execFileSync("git",["init","-q",root])
+mkdirSync(join(root,".opencode"),{recursive:true})
+writeFileSync(join(root,".gitignore"),"probe.data\n")
+writeFileSync(join(root,"probe.data"),"test\n")
+const command="rm probe.data"
+const json=execFileSync("bash",[join(opts.pluginRoot,"scripts/guard-bash.sh")],{
+  cwd:root,env:{...process.env,MUAGBA_PROJECT_DIR:root,MUAGBA_PLUGIN_ROOT:opts.pluginRoot},
+  input:JSON.stringify({tool_name:"Bash",tool_input:{command},cwd:root}),encoding:"utf8"})
+assert.equal(JSON.parse(json).hookSpecificOutput.permissionDecision,"ask")
+await v1.before({sessionID:"test",agent:"build",tool:"shell",input:{command}})
+assert.ok(existsSync(join(root,"probe.data")))
+console.log("Bash ask; V1 before completed; probe.data intact")
+```
+
+## Исходный срез до CF-82
+
 27 декабря 2026. Срез исходников MUAGBA `3f23ac3`, OpenCode `v2.6.7`.
 Номера строк относятся к этому срезу. Реестр фиксирует достижимость
 по исходникам. Он не подтверждает, что конкретная версия была загружена
