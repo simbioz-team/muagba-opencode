@@ -8,6 +8,7 @@ import { runtimePaths } from "./shared/runtime-paths.ts"
 import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
+import { withChecksSetup } from "./checks/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
 import { projectRoot, loadPolicy } from "./permissions"
@@ -319,7 +320,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
-      editor.add(configurationSetupTool(root, orchestrationDefinitions))
+      editor.add(configurationSetupTool(root, orchestrationDefinitions, withChecksSetup))
       editor.add({
         name: "muagba_models",
         description:

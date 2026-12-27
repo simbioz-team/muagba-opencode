@@ -25,12 +25,23 @@ def _project_path(root, relative):
     return path
 
 
-def read_project_manifest(project):
-    root = Path(project).resolve()
-    path = _project_path(root, ".muagba/manifest.json")
-    if not path.exists():
+def read_configuration_file(project, relative):
+    path = _project_path(Path(project).resolve(), relative)
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
         return None
-    value = json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_project_manifest(project, *, read_file=None):
+    root = Path(project).resolve()
+    read = read_file or (lambda path: read_configuration_file(root, path))
+    name = ".muagba/manifest.json"
+    content = read(name)
+    if content is None:
+        return None
+    path = root / name
+    value = json.loads(content.decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError(f"{path}: неверная структура манифеста")
     installed = value.get("muagbaVersion")
@@ -46,13 +57,14 @@ def read_project_manifest(project):
             r"[a-f0-9]{64}", checksum
         ):
             raise ValueError(f"{path}: недопустимая запись {filename}")
-        file = _project_path(root, f".muagba/{filename}")
-        if hashlib.sha256(file.read_bytes()).hexdigest() != checksum:
-            raise ValueError(f"{file}: базовые настройки изменены, восстановите их из Git")
+        name = f".muagba/{filename}"
+        data = read(name)
+        if data is None or hashlib.sha256(data).hexdigest() != checksum:
+            raise ValueError(f"{root / name}: базовые настройки изменены или отсутствуют, восстановите их из Git")
     return value
 
 
-def require_configuration_schema(manifest, file, installed_version, supported_versions):
+def require_compatible_version(manifest, file, installed_version):
     def parse_version(value):
         return tuple(map(int, value.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", value) else None
 
@@ -62,22 +74,33 @@ def require_configuration_schema(manifest, file, installed_version, supported_ve
         if (not current or not configured or current[0] != configured[0] or current < configured
                 or (current[0] == 0 and current[1] != configured[1])):
             raise ValueError(f"{file}: MUAGBA {installed_version} несовместима с конфигурацией {version}")
+
+
+def require_configuration_schema(manifest, file, installed_version, supported_versions):
+    require_compatible_version(manifest, file, installed_version)
     schema_version = manifest["schemaVersions"].get(file)
     if schema_version not in supported_versions:
         raise ValueError(f"{file}: версия схемы {schema_version} не поддерживается")
 
 
-def read_project_configuration(project, file, installed_version, supported_versions, schema, *, manifest=None):
+def read_project_configuration(
+    project, file, installed_version, supported_versions, schema, *, manifest=None, read_file=None,
+):
     root = Path(project).resolve()
+    read = read_file or (lambda path: read_configuration_file(root, path))
     if manifest is None:
-        manifest = read_project_manifest(root)
+        manifest = read_project_manifest(root, read_file=read)
     if manifest is None:
         return None
     require_configuration_schema(manifest, file, installed_version, supported_versions)
 
     def layer(name, optional=False):
-        path = _project_path(root, f".muagba/{name}")
-        values = {} if optional and not path.exists() else parse_configuration(path.read_text(encoding="utf-8"), path)
+        relative = f".muagba/{name}"
+        path = root / relative
+        data = read(relative)
+        if data is None and not optional:
+            raise FileNotFoundError(f"{path}: базовые настройки отсутствуют")
+        values = {} if data is None else parse_configuration(data.decode("utf-8"), path)
         return {"file": str(path), "values": values}
 
     return resolve_configuration(schema, layer(f"defaults/{file}"), layer(file, optional=True))

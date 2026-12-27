@@ -13,7 +13,11 @@ if [ -n "${MUAGBA_PLUGIN_ROOT:-}" ] && [ -f "$MUAGBA_PLUGIN_ROOT/scripts/night_s
   exit 0
 fi
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ "${1:-}" = --project ] && [ -n "${2:-}" ]; then
+  ROOT=$2
+else
+  ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+fi
 for recorded in "$ROOT/.opencode/muagba-root" "$ROOT/.claude/muagba-root"; do
   [ -s "$recorded" ] || continue
   found=$(head -n 1 "$recorded")

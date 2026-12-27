@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync,
+} from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import type { AnySchema } from "ajv/dist/2020.js"
 import { parseConfiguration, resolveConfiguration, validateConfiguration } from "./reader.ts"
@@ -12,6 +14,8 @@ export type ConfigurationDefinition = {
   schemaVersion: number
   schema: AnySchema
 }
+
+export type ConfigurationEntryPoint = { path: string; text: string; mode: number }
 
 type Manifest = {
   muagbaVersion: string
@@ -46,9 +50,18 @@ function directoryPath(root: string, name: string) {
   return path
 }
 
-function writeNewFile(file: string, content: string) {
+function writeNewFile(file: string, content: string, mode?: number) {
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, content, { flag: "wx" })
+  const draft = join(dirname(file), `.muagba-install-${randomUUID()}.tmp`)
+  const fd = openSync(draft, "wx", mode)
+  try {
+    writeFileSync(fd, content)
+    fsyncSync(fd)
+    linkSync(draft, file)
+  } finally {
+    closeSync(fd)
+    unlinkSync(draft)
+  }
 }
 
 function hasRequiredIgnoreRules(text: string) {
@@ -108,6 +121,7 @@ export function initializeProjectConfiguration(
   project: string,
   muagbaVersion: string,
   definitions: readonly ConfigurationDefinition[],
+  entryPoints: readonly ConfigurationEntryPoint[] = [],
 ) {
   const root = resolve(project)
   const manifestPath = directoryPath(root, `.muagba/${manifestName}`)
@@ -150,15 +164,23 @@ export function initializeProjectConfiguration(
     schemaVersions: Object.fromEntries(definitions.map(entry => [entry.path, entry.schemaVersion])),
     managedFiles: Object.fromEntries(defaults.map(entry => [entry.defaultName, checksum(entry.definition.defaults)])),
   }
-  const pending = defaults.flatMap(entry => [
+  const pending: {file: string; text: string; mode?: number}[] = []
+  for (const { path, text, mode } of entryPoints) {
+    const file = directoryPath(root, path)
+    if (!existsSync(file)) pending.push({ file, text, mode })
+    else if (readFileSync(file, "utf8") !== text || !(lstatSync(file).mode & 0o100)) {
+      throw new Error(`${file}: существующая точка входа; требуется явный переход`)
+    }
+  }
+  pending.push(...defaults.flatMap(entry => [
     { file: entry.file, text: entry.definition.defaults },
     { file: entry.user, text: userFile(entry.definition) },
-  ]).filter(entry => !existsSync(entry.file))
+  ]).filter(entry => !existsSync(entry.file)))
   if (!ignoreExists) pending.unshift({ file: ignorePath, text: projectIgnore })
   const created: typeof pending = []
   try {
     for (const entry of pending) {
-      writeNewFile(entry.file, entry.text)
+      writeNewFile(entry.file, entry.text, entry.mode)
       created.push(entry)
     }
     writeNewFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n")
