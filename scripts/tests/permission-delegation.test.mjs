@@ -69,7 +69,7 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
     policy.workerPermissions(parent, true).map((rule) => rule.action),
     ["shell", "shell", "shell", "fixture", "run"],
   );
-  set("connections", "requireConfirmation: [owner]\ntrustedFallback: deny");
+  set("connections", "requireConfirmation: [owner]\ntrustedFallback: deny\ngroupedFallback: deny");
   const { connectionPermissions } = await load("connection-rules");
   const names = ["docs", "owner"];
   const state = connectionPermissions(
@@ -95,6 +95,13 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
   );
   assert.equal(legacy[0].rules[0].effect, decision.effect);
   assert.equal(state.decision("owner_read", ["*"]).effect, "ask");
+  const docs = state.connections.find(c => c.name === "docs");
+  mkdirSync(join(root, ".muagba/permissions/mcp"), {recursive:true});
+  writeFileSync(docs.file, `version: 1\nidentity: ${docs.identity}\nask: [{tool: docs_write}]\n`);
+  const grouped = connectionPermissions(root, [], [{name:"docs",status:{status:"connected"}}],
+    new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]));
+  assert.equal(grouped.decision("docs_read", ["*"]).effect, "deny");
+  assert.equal(grouped.decision("docs_write", ["*"]).effect, "ask");
   const { loadLayers } = await load("layers");
   mkdirSync(join(root, ".muagba/permissions"), { recursive: true });
   writeFileSync(
@@ -114,6 +121,6 @@ test("invalid defaults cannot suppress inherited restrictions or invent MCP effe
     "directDispatch: [fixture]\nworkerOnlyDeny: [run]\nomitParentEffects: [deny]",
   );
   await assert.rejects(load("delegation"), /omitParentEffects/);
-  set("connections", "requireConfirmation: [owner]\ntrustedFallback: invalid");
+  set("connections", "requireConfirmation: [owner]\ntrustedFallback: invalid\ngroupedFallback: ask");
   await assert.rejects(load("connection-rules"), /trustedFallback/);
 });

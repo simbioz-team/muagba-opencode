@@ -17,6 +17,22 @@
 | `guard-bash.sh`, `cmd_danger.py`, `rm_danger.py`, `worktree_danger.py`, `heavy_guard.py`, `protect-paths.sh` | `defaults/bash-policy.json`: условия блокировки, исключения для артефактов, проверка тяжёлых операций и защищённых путей | `test_bash_policy.py`: изолированная поставка, изменение правил, отказ при повреждении данных |
 | `branch_policy.py`, `branch_rules.py`, `delivery.py`, `task_pairs.py`, `push-branch` | `scripts/git-publication.json` от корня репозитория и проектный `.opencode/branch-rules.json`: эффекты проверок, маршруты, типы и имена веток | `scripts/test_branch_policy.py`, `scripts/tests/test_delivery.py` от корня репозитория, проверка синхронизации шаблонов |
 
+### Повторная проверка A22
+
+На `ba31d65` запрет `docs_write` в группе MCP превращал `docs_read`
+из разрешённого действия в вопрос. В `connection-rules.ts` несовпадение
+групп теперь сохраняет решение других файлов. Когда ни один файл не
+совпал, `defaults/connections.yaml` задаёт `groupedFallback`.
+`permission-connections-grouped.test.mjs` проверяет три эффекта базы,
+личный файл, запрет поставки, недоступность сервера и старый `rules: []`;
+`permission-delegation.test.mjs` заменяет вопрос запретом на копии.
+
+Удаление `write` из `defaults/project.yaml` снимало проверку пути
+`opencode.jsonc`. Схема `defaults/project.schema.json` требует включать
+в `tools.writes` все встроенные операции записи. В
+`project-permissions.test.mjs` проверены отказ при исключении каждой
+операции и поддержка дополнительного инструмента.
+
 ### Подтверждение Bash
 
 При `permissionDecision: ask` обработчик запрашивает разовое согласие

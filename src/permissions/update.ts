@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { parseConfiguration, validateConfiguration } from "../configuration/index.ts"
-import { installedPolicyDir, connectionPolicyDir, trustedFallback } from "./connection-rules.ts"
+import { installedPolicyDir, connectionPolicyDir, trustedFallback, groupedFallback } from "./connection-rules.ts"
 import { loadLayers } from "./layers.ts"
 import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
@@ -161,7 +161,8 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       if (!(inert(old) && inert(value)) && JSON.stringify(old) !== JSON.stringify(value)) compatible = false
       const fallback = supply.fallbacks.get(key)
       const pinOnly = value && Object.keys(value).every(k=>k === "version" || k === "identity")
-      const target = fallback === "deny" ? "deny" : pinOnly ? trustedFallback : "ask"
+      const target = fallback === "deny" ? "deny" : pinOnly ? trustedFallback :
+        value && (value.ask || value.deny) ? groupedFallback : "ask"
       const effect = key.startsWith("mcp/") ?
         `Решение MCP по умолчанию: ${fallback ?? "неизвестно"} → ${target}; явные проектные правила сохраняются.` :
         key.startsWith("plugins/") ? "Плагин: без выдачи доверия; действуют только ограничения." :

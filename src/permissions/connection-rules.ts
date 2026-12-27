@@ -42,6 +42,7 @@ const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank
 const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
 const requireConfirmation = new Set(defaults.requireConfirmation as string[])
 export const trustedFallback = defaults.trustedFallback as Effect
+export const groupedFallback = defaults.groupedFallback as "ask" | "deny"
 export const connectionPolicyDir = ".muagba/permissions"
 export const installedPolicyDir = ".muagba/defaults/permissions"
 export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
@@ -232,6 +233,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         source += `: ${error instanceof Error ? error.message : String(error)}`
       }
     }
+    if (grouped && canAllow && !legacy.length) fallback = groupedFallback
     return {name, identity, file, prefix, rules, lower, grouped, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
   })
 

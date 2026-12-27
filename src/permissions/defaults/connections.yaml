@@ -1,6 +1,8 @@
 version: 1
 # Только для подключённого, идентифицированного MCP без профиля и совпадений.
 trustedFallback: allow
+# Группы профиля есть, но ни в одном файле нет совпадения.
+groupedFallback: ask
 # Даже при явном allow эти MCP требуют подтверждения владельца.
 requireConfirmation:
   - narta
