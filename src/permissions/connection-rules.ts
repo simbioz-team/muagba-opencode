@@ -76,7 +76,7 @@ function portablePath(root: string, path: string) {
     ? `./${rel.split(sep).join("/")}` : path
 }
 
-function mcpIdentity(root: string, definition: McpDefinition | undefined) {
+export function mcpIdentity(root: string, definition: McpDefinition | undefined) {
   if (definition?.type === "local" && definition.command?.length) {
     const cwd = resolve(root, definition.cwd ?? ".")
     const command = definition.command.map(arg => isAbsolute(arg) ? portablePath(root, arg) : arg)

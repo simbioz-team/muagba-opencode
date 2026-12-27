@@ -147,11 +147,11 @@ def serve(project, env):
     auth = base64.b64encode(f"opencode:{password}".encode()).decode()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def api(path, body=None):
+    def api(path, body=None, *, method=None):
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/{path}",
             headers={"Authorization": f"Basic {auth}", "Content-Type": "application/json"},
-            data=None if body is None else json.dumps(body).encode())
+            data=None if body is None else json.dumps(body).encode(), method=method)
         try:
             with opener.open(request, timeout=30) as response:
                 value = json.loads(response.read() or "null")
