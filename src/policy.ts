@@ -1,3 +1,4 @@
+import { rx, locationRules } from "./permissions/legacy/settings.ts"
 import { execFileSync, spawn } from "node:child_process"
 import { existsSync, lstatSync, realpathSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
@@ -48,7 +49,7 @@ type Effect = PolicyDecision["decision"]
 type Rule = {action:string; resource:string; effect:Effect}
 
 export function timeoutCommand(cmd:string): string | undefined {
-  const m = /^timeout +(?:(?:--foreground|--preserve-status|--verbose|-v|(?:-k *|--kill-after=)\d+(?:\.\d+)?[smhd]?|(?:-s *|--signal=)[A-Z0-9]+) +)*(?:-- +)?\d+(?:\.\d+)?[smhd]? +([^ -].*)$/.exec(cmd)
+  const m = rx.timeout.exec(cmd)
   return m && !/^timeout\b/.test(m[1]) ? m[1] : undefined
 }
 
@@ -78,11 +79,15 @@ export function inheritsShell(raw:string, inner:string, rules:Rule[]) {
   return rule?.action === "shell" && rule.effect === "allow"
 }
 
+export function fallbackOffset(rules: Rule[]) {
+  const first = rules[0]
+  return first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
+}
+
 // For a literal Python command, require the initial MUAGBA fallback to be
 // the last match. Consider OpenCode's single-character wildcards as well.
 export function onlyShellFallback(cmd:string, rules:Rule[]) {
-  const first = rules[0]
-  const offset = first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
+  const offset = fallbackOffset(rules)
   const fallback = rules[offset]
   if (fallback?.action !== "*" || fallback.resource !== "*" || fallback.effect !== "ask") return false
   return !rules.slice(offset+1).some(r => shellMatches(cmd,r))
@@ -101,8 +106,8 @@ export function registeredPushWorktree(root:string, cwd:string) {
     if (git(cwd,"rev-parse","--path-format=absolute","--git-common-dir").trimEnd() !== join(root,".git"))
       return false
     if (git(root,"config","--null","--list") !== git(cwd,"config","--null","--list")) return false
-    const origin = git(root,"remote","get-url","--push","--all","origin")
-    return /^[^\r\n]+\n$/.test(origin) && git(cwd,"remote","get-url","--push","--all","origin") === origin
+    const url = git(root,"remote","get-url","--push","--all",locationRules.pushRemote)
+    return /^[^\r\n]+\n$/.test(url) && git(cwd,"remote","get-url","--push","--all",locationRules.pushRemote) === url
   } catch { return false }
 }
 
@@ -112,8 +117,8 @@ export function inheritedPushWorktree(root:string, cwd:string) {
   try {
     for (let dir = cwd; relative(root,dir); dir = dirname(dir)) {
       for (const local of [dir,join(dir,".opencode")])
-        if (["opencode.json","opencode.jsonc"].some(file=>lstatSync(join(local,file),{throwIfNoEntry:false}))) return false
-      if (["agents","agent"].some(name=>lstatSync(join(dir,".opencode",name),{throwIfNoEntry:false}))) return false
+        if (locationRules.configs.some(file=>lstatSync(join(local,file),{throwIfNoEntry:false}))) return false
+      if (locationRules.agents.some(name=>lstatSync(join(dir,".opencode",name),{throwIfNoEntry:false}))) return false
     }
     return registeredPushWorktree(root,cwd)
   } catch { return false }
@@ -128,14 +133,14 @@ export function branchStage(cmd:string, branch:Effect | undefined, rules:Rule[],
   if (!coordinator) return "ask"
   // The trusted branch hook delegates publication to build; a project
   // override still wins over the base fallback.
-  const remote = /^(git push|gh pr create|gh pr merge)(?: |$)/.exec(cmd)?.[1]
+  const remote = rx.remote.exec(cmd)?.[1]
   if (remote && branch === "allow" && (rule?.effect === "allow" ||
       rule?.resource === remote+" *" && rule.action === "shell" ||
       useBasePublication && onlyShellFallback(cmd,rules))) {
     return "allow"
   }
-  if (rule?.effect === "allow" && (/^git add (?:-- )?(?:\.|[\w][\w./-]*)$/.test(cmd) ||
-      /^git commit -m (?:'[^']+'|"[^"$`\\]+"|[\w.-]+)$/.test(cmd))) return "allow"
+  if (rule?.effect === "allow" && (rx.stageAdd.test(cmd) ||
+      rx.stageCommit.test(cmd))) return "allow"
   return "ask"
 }
 type Options = {
@@ -173,7 +178,7 @@ function runPolicy(script: string, input: string, cwd: string,
 }
 
 export function isPublicationCommand(command: string): boolean {
-  return /\b(?:push|pr\s+(?:merge|create))\b/.test(command)
+  return rx.publication.test(command)
 }
 
 // The live hook passes the whole shell command to the single validator.

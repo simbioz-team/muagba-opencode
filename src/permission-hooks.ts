@@ -1,3 +1,4 @@
+import { daytime, rx, settings, secretRead } from "./permissions/legacy/settings.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
@@ -9,7 +10,7 @@ import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
-  verifyInvocation, type Policy, type Rule,
+  verifyInvocation, hasAccess, owner, launcher, readerDenials, type Policy, type Rule,
 } from "./permissions.ts"
 import {
   branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand,
@@ -33,6 +34,8 @@ function bashQuestion(stdout: string): string | undefined {
     throw new Error("muagba: неизвестный ответ guard-bash")
   return output.permissionDecisionReason
 }
+
+const projectCommand = (command: string) => settings.projectCommands.some(name => command.startsWith(name+" "))
 
 type Options = {
   root: string
@@ -126,7 +129,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       const checked = timeoutCommand(command) ?? command
       if (permissions) verifyInvocation(permissions,checked,root,workdir)
       if (permissions && permissions.profiles.some(p => p.checks?.includes(checked) ||
-          (p.checkArgs && checked.startsWith("./.opencode/check.sh ")))) {
+          (p.checkArgs && checked.startsWith(launcher+" ")))) {
         const role = event.agent ?? (await ctx.session.get({sessionID:event.sessionID})).agent
         if (!role || !checkCommand(permissions, role, checked, root, workdir))
           throw new Error("muagba: не совпала роль, каталог или содержимое запускателя")
@@ -137,7 +140,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
             { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
         } catch { /* каталог вне Git */ }
       }
-      if (/(?:^|[\s;&|])\S*\.opencode\/(?:push-branch|land)(?:\s|$)/.test(command) &&
+      if (rx.delivery.test(command) &&
           existsSync(join(workdir, ".opencode", "branch-rules.json")) &&
           loadRules(workdir).rules.delivery && (await ctx.session.get({sessionID: event.sessionID})).parentID)
         throw new Error("Публикацией и интеграцией управляет координатор")
@@ -187,8 +190,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
           approved?.()
         }
       }
-      if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {
-        if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
+      if (event.id && event.messageID && (permissions || isPublicationCommand(command) || rx.trackWrapper.test(command))) {
+        if (permissions && rx.createTree.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
         if (calls.size >= 512) calls.delete(calls.keys().next().value!)
         calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
       }
@@ -292,14 +295,14 @@ export function createPermissionHooks(ctx: any, options: Options) {
       })
     }
     const publication = isPublicationCommand(call?.command ?? raw.join(" "))
-    const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
+    const wrapped = !!permissions && event.action === "shell" && raw.some(r => rx.wrapped.test(r))
     const parts = call ? shellParts(call.command) : null
     const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
       parts.length === raw.length && parts.every((p,i) => p === raw[i]))
     const original = aligned ? parts : raw
     const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
     const granted = original.map(cmd=>!!permissions && ownerAllows(permissions,role,cmd,night))
-    if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && /^git (?:worktree add|add) /.test(cmd)) &&
+    if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && rx.singleGit.test(cmd)) &&
         (!aligned || call?.cwd !== root || original.length !== 1)) recheck("git_context")
     const directories = inner.map((r,i) => {
       if (!wrapped || !r.startsWith("git -C ")) return
@@ -312,21 +315,21 @@ export function createPermissionHooks(ctx: any, options: Options) {
     const scoped = !!permissions && event.action === "shell" && publication &&
       (existsSync(join(agentDir(root),"branch-rules.json")) ||
         existsSync(join(agentDir(main),"branch-rules.json")))
-    const python = !night && initial === "ask" && permissions && call && raw.length === 1 &&
+    const python = daytime("python",night) && initial === "ask" && permissions && call && raw.length === 1 &&
       raw[0] === call.command && projectPython(permissions,role,call.command,main,call.cwd)
     const rules = (scoped || wrapped || python) && permissions && role
       ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
     // Only replace MUAGBA's own initial fallback, never a project override.
     const verifiedPython = python && inheritsShell(raw[0],python,rules)
     if (verifiedPython) event.effect = "allow"
-    const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
-      original.length === 1 && /^git push(?: |$)/.test(original[0]) &&
-      branchStage(original[0],"allow",rules,false,true,true) === "allow" &&
+    const worktreePush = scoped && aligned && call && daytime("worktreePush",night) && hasAccess("publication",role) && root === main &&
+      original.length === 1 && rx.push.test(original[0]) &&
+      branchStage(original[0],"allow",rules,false,true,daytime("publicationFallback",night)) === "allow" &&
       (inheritedPushWorktree(root,call.cwd) ||
         dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd) &&
         await matchingSiblingPolicy(root,call.cwd))
     const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean) || worktreePush) && rules.length &&
-      original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
+      original.every(cmd => !rx.wrapper.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
       inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
         !needsApproval(permissions!,role,resources[i],directories[i]!.dir,
           night || !resources[i].startsWith("git add ")))))))
@@ -344,15 +347,15 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
     if (permissions || night) {
-      if (readers.has(role) && event.action === "edit") event.effect = "deny"
+      if (readers.has(role) && readerDenials.includes(event.action)) event.effect = "deny"
       if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
           !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
       // A validated, single daytime test invocation already passed both rule checks.
       if (!verifiedPython && event.action === "shell" && event.effect === "allow" &&
           (night || !compiledPermissions()) && (!resources.length || resources.some((cmd,i) =>
-            !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
+            !granted[i] && (projectCommand(cmd) && (!call || projectRoot(call.cwd) !== main) ||
               needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
-                directories[i]?.dir ?? (cmd.startsWith("ruff ") ? call?.cwd : undefined) ?? root,night))))) {
+                directories[i]?.dir ?? (projectCommand(cmd) ? call?.cwd : undefined) ?? root,night))))) {
         recheck("arguments")
       }
     }
@@ -374,7 +377,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
         path, resources,
         { cwd: call?.cwd ?? root, command:call?.command ?? raw.join(" && "),
           local: scoped && trusted ? (cmd,branch) => {
-            const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build",!night)
+            const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),
+              hasAccess("publication",role),daytime("publicationFallback",night))
             if (decision === "ask") pending.push(cmd)
             return decision
           } : undefined },
@@ -388,7 +392,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
           return
         }
       } else if (policy && ((scoped && trusted) || policy.decision !== "allow" || event.effect === "allow" ||
-          (!permissions && !night && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
+          (!permissions && daytime("unscopedPublication",night) && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
         event.effect = policy.decision
         if (night && !restriction && !bindingRequiresConfirmation && policy.decision === "ask" && pending.length &&
             nightAllowed("shell",pending,process.env.MUAGBA_NIGHT_APPROVED || "",role)) event.effect = "allow"
@@ -423,17 +427,11 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
 
-    // Base deny: .env is a secret, .env.example is the file to fill in.
     if (event.action === "read") {
-      const isSecret = (event.resources ?? []).some((resource: string) => {
-        const value = String(resource).replace(/\\/g, "/")
-        if (value.endsWith(".env.example")) return false
-        return /(^|\/)\.env(\.|$)/.test(value)
-      })
+      const isSecret = raw.some(resource => secretRead(resource.replace(/\\/g, "/")))
       if (isSecret) {
         event.effect = "deny"
-        event.message =
-          "muagba: .env — секрет. Читай .env.example или попроси человека открыть нужное значение."
+        event.message = settings.secretMessage
       }
     }
 
@@ -444,11 +442,11 @@ export function createPermissionHooks(ctx: any, options: Options) {
 
   const applyBuiltinRoles = (editor: any, registeredRoles: ReadonlyMap<string, unknown>) => {
     if (!permissions) return
-    editor.update("build", (agent: any) => {
-      agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
+    editor.update(owner, (agent: any) => {
+      agent.permissions = mergeRules(permissions,owner,root,agent.permissions)
     })
     const grants = [...baseShell, ...routineShell(false)].map(resource=>({action:"shell",resource,effect:"allow"}))
-    for (const id of ["general","explore","plan"]) {
+    for (const id of settings.builtinReaders) {
       if (registeredRoles.has(id)) continue
       editor.update(id,(agent:any)=>{
         agent.permissions = [...grants, ...(agent.permissions ?? [])]

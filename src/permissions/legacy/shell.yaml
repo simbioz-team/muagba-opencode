@@ -1,0 +1,115 @@
+version: 1
+# Исключения можно отключать по отдельности. Ночью они никогда не действуют.
+dayExceptions: [routine, ownerShell, gitAdd, worktreeAdd, rg, python, worktreePush, publicationFallback, unscopedPublication, audit]
+builtinReaders: ["general","explore","plan"]
+location:
+  configs: [opencode.json, opencode.jsonc]
+  agents: [agents, agent]
+  siblingConflicts: [permissions.json, policies.json]
+  provision: [protected-paths.txt, branch-rules.json, invariants.md]
+  pushRemote: origin
+secretName: .env
+secretExceptions: [".env.example"]
+secretMessage: "muagba: .env — секрет. Читай .env.example или попроси человека открыть нужное значение."
+delegatedLauncher: ".claude/check.sh"
+temporaryRoot: "/tmp/"
+dataDirectory: ".local/share/opencode"
+projectCommands: ["ruff"]
+pytestPairs: ["-p no:cacheprovider","-c /dev/null","-o addopts=","-o addopts=''"]
+pytestFlags: ["--noconftest"]
+
+# Полные команды без дополнительной проверки файлов или роли.
+diagnostics:
+  - {"source":"^(?:free(?: -[hmgkw]+)*|vmstat(?: [1-9]\\d? [1-9]\\d?)?|swapon --show|zramctl|pstree -p \\d+)$"}
+  - {"source":"^systemd-cgtop -b -n [1-9]\\d?(?: --depth=\\d+)?(?: --order=(?:memory|cpu|tasks|io))?$"}
+  - {"source":"^docker image ls --format '\\{\\{\\.Repository\\}\\}:\\{\\{\\.Tag\\}\\}' --filter 'reference=[\\w./:*-]+'$"}
+  - {"source":"^(?:ruff|python3) (?:--version|--help|-V)$"}
+  - {"source":"^which(?: [a-zA-Z][\\w.-]*)+$"}
+  - {"source":"^git rev-parse (?:--verify )?'(?:HEAD|[\\da-f]{7,64})\\^\\{(?:tree|commit|object)\\}'$"}
+  - {"source":"^git (?:branch (?:-a|-r|--list)|tag (?:-l|--list))(?: '(?!-)[\\w*./-]+')*$"}
+  - {"source":"^(?:set -o noclobber|umask 077|uniq(?: -[cdu]+)?|cut -d'[^']' -f\\d+(?:-\\d*)?)$"}
+  - {"source":"^git rev-parse --(?:absolute-git-dir|git-dir|git-common-dir|show-prefix|show-superproject-working-tree)$"}
+  - {"source":"^gh run watch \\d+(?: --exit-status)?(?: --interval [1-9]\\d*)?$"}
+  - {"source":"^gh (?:pr|run) (?:view(?: \\d+)?|list(?: --branch [\\w][\\w./-]*)?(?: --limit \\d+)?) --json(?: |=)[a-zA-Z]\\w*(?:,[a-zA-Z]\\w*)*$"}
+  - {"source":"^gh pr checks \\d+ --watch(?: --interval [1-9]\\d*)?(?: --fail-fast)?$"}
+  - {"source":"^docker image inspect [\\w./:-]+ --format '\\{\\{(?:json )?\\.Config\\.(?:WorkingDir|Entrypoint|User)\\}\\}(?: \\{\\{(?:json )?\\.Config\\.(?:WorkingDir|Entrypoint|User)\\}\\})*'$"}
+  - {"source":"^gh run list --commit [\\da-f]{7,64}(?: --limit \\d+)?$","flags":"i"}
+  - {"source":"^docker ps --format '\\{\\{\\.(?:Names|Image|Status|ID)\\}\\}(?: \\{\\{\\.(?:Names|Image|Status|ID)\\}\\})*'$"}
+  - {"source":"^cut -[cb]\\d+(?:-\\d*)?$"}
+  - {"source":"^gh run view (?:\\d+ --log-failed|--log-failed \\d+)(?: --attempt [1-9]\\d*)?$"}
+  - {"source":"^sed -n (?:-e )?(?:'\\d+(?:,\\d+)?p(?:; *\\d+(?:,\\d+)?p)*'|\\d+(?:,\\d+)?p)(?: -)?$"}
+
+# Именованные проверки. Группы захвата передают аргументы техническому разбору.
+patterns:
+  metadataMarker: {"source":"(?:\\.venv|node_modules)"}
+  gitReview: {"source":"^git (status|show|diff|log|ls-files|ls-tree)(?: (.*))?$"}
+  chmod: {"source":"^chmod +(?:-[Rvcf]+ +)*(?:-- +)?(?:[0-7]{3,4}|[ugoa]*[+=-][rwxXstugo]+(?:,[ugoa]*[+=-][rwxXstugo]+)*)(?: +--)? +(.+)$"}
+  treeOptions: {"source":"^(?:-[drtlz]+|--(?:long|name-only|name-status|object-only|(?:no-)?full-(?:name|tree)|no-abbrev|abbrev(?:=\\d+)?))$"}
+  statusOptions: {"source":"^(?:-[sbvzu]+(?:no|normal|all)?|--(?:ignored(?:=matching|=traditional|=no)?|ahead-behind|no-ahead-behind|show-stash|no-renames|renames|verbose|long|null|untracked-files|ignore-submodules(?:=all|=none|=dirty|=untracked)?))$"}
+  gitOptions: {"source":"^(?:--(?:branch|stat|short|cached|staged|name-only|name-status|oneline|check|porcelain(?:=v[12])?|quiet|exit-code|no-patch|no-color|graph|all|decorate|untracked-files=(?:all|normal|no)|unified=\\d+)|-uno|-[sbpt]|-n\\d*|-\\d+|-U\\d+)$"}
+  logOptions: {"source":"^(?:--(?:ancestry-path|first-parent|no-merges|merges|reverse|no-decorate|follow|author-date-order|date-order|topo-order|patch|numstat|summary|left-right|cherry-pick|max-count=\\d+|skip=\\d+|date=[\\w-]+|since=[\\w:.-]+|until=[\\w:.-]+)|-[pU]\\d*)$"}
+  gitFormat: {"source":"^--(?:pretty|format)=(?:fuller|short|medium|full|oneline|[\\w%:,.@/-]*|'[\\w%:,.@ /()-]*')$"}
+  protectedPath: {"source":"\\.(?:env|ssh|aws|git)(?:[./]|$)"}
+  searchOptions: {"source":"^(?:-[EFivnxwlo]+|-m\\d+|--max-count=\\d+)$"}
+  contextOptions: {"source":"^(?:-[EFivnxw]*[ABC]\\d+|--(?:after-context|before-context|context)=\\d+)$"}
+  contextArgument: {"source":"^(?:-[EFivnxw]*[ABC]|--(?:after-context|before-context|context))$"}
+  metadataList: {"source":"^ls -(?:ld|dl|d) ([\\w./{},-]+(?: [\\w./{},-]+)*)$"}
+  metadataPath: {"source":"^(?:[\\w-]+\\/)*(?:node_modules|\\.venv(?:\\/bin\\/python[\\d.]*)?)$"}
+  processField: {"source":"^(?:pid|ppid|pgid|user|uid|stat|etimes|rss|vsz|comm|pcpu|pmem|time|nlwp)=?$"}
+  ruffFile: {"source":"^[\\w/-]+(?:\\.[\\w-]+)*\\.pyi?$"}
+  dockerStats: {"source":"^docker stats(?: (?:--no-stream|--no-trunc|--all|-a|--format(?: |=)(?:json|'[\\w.{}% :/-]+'|\"[\\w.{}% :/-]+\")))*(?: [\\w][\\w.-]*)*$"}
+  ruff: {"source":"^ruff (format|check)( --check| --fix)? (.+)$"}
+  opencode: {"source":"^opencode (?:(?:[a-z][\\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\\w-]+)?)$"}
+  opencodeOwner: {"source":"^opencode api get \\/(?:openapi\\.json|api\\/(?:info|agent|plugin|mcp|location|debug\\/location))$"}
+  gitGrep: {"source":"^git grep (?:-[nliEFw]+ )*(?:[\\w.]+|'(?!-)[^'\\r\\n]+')(?: [\\w][\\w./-]*)?(?: --(?: (?:[\\w.][\\w./-]*|'[\\w][\\w./*()[\\]-]*'))+)?$"}
+  gitFiles: {"source":"^git ls-files(?: '[\\w.*-]+')+$"}
+  mergeTree: {"source":"^git merge-tree --write-tree --name-only (?:HEAD|[\\da-f]{7,64}) (?:[\\da-f]{7,64}|(?:feature|fix)\\/[\\w.-]+)$"}
+  pytestEnvironment: {"source":"^env (?:PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 )?PYTHONDONTWRITEBYTECODE=1 (python3|\\/[\\w./-]+\\/\\.venv\\/bin\\/python) -m pytest (.+)$"}
+  printenv: {"source":"^printenv(?: (?:UV_PROJECT_ENVIRONMENT|UV_CACHE_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|VIRTUAL_ENV|PYTHONPATH|PYTHONHOME|PATH|HOME|PWD|SHELL|LANG|LC_ALL|TMPDIR|XDG_(?:CACHE|DATA|CONFIG)_HOME))+$"}
+  uv: {"source":"^uv (?:--version|version|python (?:find|list)|cache dir|pip list|pip check)$"}
+  uvRun: {"source":"^uv run (?:--(?:no-sync|locked)(?: --directory ([\\w./-]+))?|--directory ([\\w./-]+) --(?:no-sync|locked)) ((?:python3? (?:-B )?-m )?pytest|ruff check|mypy)(?: (.+))?$"}
+  mypyOptions: {"source":"^--(?:no-incremental|show-traceback|show-error-codes|pretty|strict)$"}
+  coverage: {"source":"^--(?:cov=[\\w.]+|cov-report=term(?:-missing)?)$"}
+  testOptions: {"source":"^(?:-[qsvx]+|--(?:no-cache|no-cov|disable-warnings|collect-only|tb=[a-z]+|maxfail=\\d+))$"}
+  inputFile: {"source":"^(?:cat (?:-- )?|docker exec (.+?) +< *)(?:'([^']+)'|([\\p{L}\\p{N}_./@+-]+))$","flags":"u"}
+  logList: {"source":"^ls (?:-[alhdtrS]+ )?([~\\w./-]+)$"}
+  stat: {"source":"^stat (?:-c '[%a-zA-Z0-9 .:_/-]+' )?(?:-- )?([\\w./-]+(?: [\\w./-]+)*)$"}
+  date: {"source":"^date(?: +(?:-[uR]+|-I(?:s|date|hours|minutes|seconds|ns)?|--(?:utc|universal|rfc-2822|iso-8601(?:=\\w+)?|rfc-3339=(?:date|seconds|ns))|(?:-d +|--date=)(?:'[\\w .:+/-]+'|[\\w.:@+/-]+)))*(?: +(?:'\\+[^']*'|\"\\+[^\"$`\\\\]*\"|\\+[\\w%:.,+/-]+))?$"}
+  streamArgument: {"source":"^(?:-[nc]|--(?:lines|bytes))$"}
+  streamOptions: {"source":"^(?:-|--|-[fqvF]+|-(?:[nc])?[+-]?\\d+[kMG]?|--(?:lines|bytes)=[+-]?\\d+[kMG]?|--(?:follow|quiet|verbose))$"}
+  sedRead: {"source":"^sed -n (?:-e )?(?:'\\d+(?:,\\d+)?p(?:; *\\d+(?:,\\d+)?p)*'|\\d+(?:,\\d+)?p) (?:-- )?(?:'([\\w./()[\\]-]+)'|([\\w./-]+))$"}
+  gitConfig: {"source":"^git (?:-c +(?:(?:core\\.quotepath|color\\.ui|log\\.showSignature|diff\\.renames|status\\.showUntrackedFiles|advice\\.[a-z]+|fetch\\.writeCommitGraph)=(?:true|false|auto|always|never|no|normal|all|0|1)|protocol\\.version=[012]|core\\.pager=cat|pager\\.(?:log|show|diff|status)=false) +)+([a-z][a-z-]*(?: .*)?)$","flags":"i"}
+  sibling: {"source":"^(?:worktree list(?: --porcelain)?|status(?: -sb| --short(?: --branch)?)?|diff (?:--stat|--check|[\\w-]+(?:\\/[\\w-]+)*\\.[\\w-]+)|(?:grep|ls-files|tag --list|ls-remote) .+)$"}
+  review: {"source":"^(?:show|diff|log|status|grep|ls-files|ls-tree|rev-parse)(?: |$)"}
+  special: {"source":"^(?:opencode|which|git grep)\\b"}
+  diagnosticOnly: {"source":"^(?:uv|env|printenv|docker image inspect|git merge-tree|free|vmstat|ps|pstree|systemd-cgtop|uniq)\\b"}
+  unsafeInspection: {"source":"[\\n\\r\\\\`$;&<>]|\\.ssh|\\.aws"}
+  lsRemote: {"source":"^git ls-remote(?: (?:--(?:heads|branches|tags|refs|quiet|exit-code|symref|sort=-?[\\w:.-]+)|-[htq]+))*(?: ([\\w][\\w.-]*)(?: (?:[\\w][\\w./-]*|'[\\w./*-]+'))*)?$"}
+  sed: {"source":"^sed -n (['\"]?)\\d+(?:,\\d+)?p\\1 ([\\w./-]+)$"}
+  test: {"source":"^\\[ -[df] [\\w./-]+ \\]$"}
+  refs: {"source":"^git (?:branch --show-current|(?:branch|tag) --list(?: [\\w][\\w./-]*)?|branch (?:-a )?--contains [\\w./]+)$"}
+  gitArgument: {"source":"^(?:--|--(?:stat|short|cached|staged|name-only|name-status|oneline|check|porcelain|show-toplevel|abbrev-ref|verify|quiet|no-patch|no-color|is-ancestor|graph|all)|-[sbpt]|-n\\d*|-\\d+|[\\w.][\\w./-]*)$"}
+  serviceArgument: {"source":"^(?:--(?:limit|json|services|images|help|all)|-a|[\\w.][\\w.-]*)$"}
+  inspectionOption: {"source":"^(?:-[nulgahdr]+|-\\d+|-name|-type|-maxdepth|-print|-v)$"}
+  relativeRead: {"source":"(?:^|[|;&]\\s*)(?:sed -n|rg) .*?\\.\\.\\/"}
+  python: {"source":"^(?:PYTHONDONTWRITEBYTECODE=1 )?(?:PYTHONPATH=([\\w/-]+) )?(?:([A-Z][A-Z0-9_]*_TESTS=1) )?(python3? .+)$"}
+  unittest: {"source":"^python3? -m unittest (?:-[qv] )?([\\w.]+(?: [\\w.]+)*)(?: -[qv])?$"}
+  inline: {"source":"^python3? -c '[^']+'$"}
+  testModule: {"source":"^((?:[A-Za-z_]\\w*\\.)*?test_\\w+)(?:\\.[A-Za-z_]\\w*){0,2}$"}
+  gitAdd: {"source":"^git add (?:-- )?[\\w][\\w./-]*(?: [\\w][\\w./-]*)*$"}
+  worktreeAdd: {"source":"^git worktree add (?:-b (?:feature|fix|docs|chore|hotfix|task)\\/[\\w][\\w./-]* |--detach )?((?:\\.\\.\\/|\\.opencode\\/worktrees\\/)?[\\w][\\w.-]*)(?: [\\w][\\w./-]*)?$"}
+  unsafeRg: {"source":"[\\n\\r\\0]|--pre|--hostname-bin|--search-zip|--follow|\\.env\\b|\\.ssh\\b|\\.aws\\b"}
+  unsafeRgOption: {"source":"['\"$`\\\\;&|<>]|(?:^|\\s)-[a-zA-Z]*[zL]"}
+  timeout: {"source":"^timeout +(?:(?:--foreground|--preserve-status|--verbose|-v|(?:-k *|--kill-after=)\\d+(?:\\.\\d+)?[smhd]?|(?:-s *|--signal=)[A-Z0-9]+) +)*(?:-- +)?\\d+(?:\\.\\d+)?[smhd]? +([^ -].*)$"}
+  remote: {"source":"^(git push|gh pr create|gh pr merge)(?: |$)"}
+  stageAdd: {"source":"^git add (?:-- )?(?:\\.|[\\w][\\w./-]*)$"}
+  stageCommit: {"source":"^git commit -m (?:'[^']+'|\"[^\"$`\\\\]+\"|[\\w.-]+)$"}
+  publication: {"source":"\\b(?:push|pr\\s+(?:merge|create))\\b"}
+  plugin: {"source":"^(git\\+https:\\/\\/github\\.com\\/|github:)simbioz-team\\/muagba-opencode(?:\\.git)?(?:#[\\w./-]+)?$"}
+  delivery: {"source":"(?:^|[\\s;&|])\\S*\\.opencode\\/(?:push-branch|land)(?:\\s|$)"}
+  trackWrapper: {"source":"\\btimeout\\b|git -[cC] "}
+  createTree: {"source":"\\bworktree\\s+add\\b"}
+  wrapped: {"source":"(?:^|[;&|\\n])\\s*(?:timeout|git -[cC]) "}
+  singleGit: {"source":"^git (?:worktree add|add) "}
+  push: {"source":"^git push(?: |$)"}
+  wrapper: {"source":"^(?:timeout|git -[cC]) "}

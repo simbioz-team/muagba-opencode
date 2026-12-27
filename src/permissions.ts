@@ -1,3 +1,5 @@
+import { daytime, rx, settings, simpleDiagnostic, secretArgument } from "./permissions/legacy/settings.ts"
+import { fallbackOffset } from "./policy.ts"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
@@ -11,20 +13,38 @@ import { isRoutineShell, routineShell } from "./routine-shell.ts"
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
 const legacy = readConfiguration(join(import.meta.dirname, "permissions/legacy/policy.yaml"), schema) as {
   readers: string[]; writers: string[]; owner: string; reviewers: string[]
+  access: Record<string, "owner" | "writers" | "reviewers" | "none">
   fallback: Rule; writerRules: Rule[]; readerRules: Rule[]
   baseShell: string[]; commonActions: string[]; ownerShell: string[]; ownerActions: string[]
   checks: string[]; dockerRead: string[]; dockerWrite: string[]; chmod: string; launcher: string
   dates: string[]; pipefail: string[]; inspection: string[]
 }
-export const readers = new Set(legacy.readers)
-export const writers = new Set(legacy.writers)
+export const readers = new Set(legacy.readers.flatMap(id => id === "$reviewers" ? legacy.reviewers : [id]))
+export const writers = new Set([legacy.owner, ...legacy.writers])
+export const {owner, launcher, baseShell} = legacy
+if ([...readers].some(id => writers.has(id)) || legacy.reviewers.some(id => !readers.has(id)) ||
+    settings.builtinReaders.some(id => readers.has(id) || writers.has(id)) ||
+    legacy.dockerRead.some(op => legacy.dockerWrite.includes(op)))
+  throw new Error("legacy/policy.yaml: inconsistent role or Docker groups")
+
+export function hasAccess(operation: keyof typeof schema.properties.access.properties, role: string) {
+  switch (legacy.access[operation]) {
+    case "writers": return writers.has(role)
+    case "owner": return role === owner
+    case "reviewers": return legacy.reviewers.includes(role)
+    default: return false
+  }
+}
+export const readerDenials = legacy.readerRules
+  .filter(rule => rule.resource === "*" && rule.effect === "deny").map(rule => rule.action)
 export function legacyReadOnlyRules() {
   return [
     ...legacy.commonActions.map(action => ({action, resource:"*", effect:"allow" as const})),
     ...legacy.readerRules.map(rule => ({...rule})),
   ]
 }
-export const { baseShell, inspection } = legacy
+export const inspection = legacy.inspection.flatMap(pattern =>
+  pattern === "$checks" ? legacy.checks : pattern === "$pipefail" ? legacy.pipefail : [pattern])
 const dockerOps = [...legacy.dockerRead, ...legacy.dockerWrite]
 type Profile = {
   unittestRoots?: string[]
@@ -42,8 +62,8 @@ function digest(root: string, executable: string): string | undefined {
     if (!file.startsWith(root + "/") || realpathSync(file) !== file) return
     const bytes = readFileSync(file)
     const hash = createHash("sha256").update(bytes)
-    if (executable === legacy.launcher && bytes.includes(".claude/check.sh")) {
-      const delegated = digest(root,"./.claude/check.sh")
+    if (executable === legacy.launcher && bytes.includes(settings.delegatedLauncher)) {
+      const delegated = digest(root,"./"+settings.delegatedLauncher)
       if (!delegated) return
       hash.update(delegated)
     }
@@ -156,7 +176,7 @@ function assignedFile(policy: Policy, role: string, root: string, path: string, 
 // Only direct invocations with literal paths. Validate all targets against
 // registered checkouts, not the directory containing the checkouts.
 function projectChmod(root: string, command: string, cwd: string) {
-  const match = /^chmod +(?:-[Rvcf]+ +)*(?:-- +)?(?:[0-7]{3,4}|[ugoa]*[+=-][rwxXstugo]+(?:,[ugoa]*[+=-][rwxXstugo]+)*)(?: +--)? +(.+)$/.exec(command)
+  const match = rx.chmod.exec(command)
   if (!match || /[\r\n]/.test(command)) return false
   const words = match[1].match(/'[\p{L}\p{N}_. /@+-]+'|"[\p{L}\p{N}_. /@+-]+"|[\p{L}\p{N}_./@+-]+/gu)
   if (!words || words.join(" ") !== match[1]) return false
@@ -185,8 +205,8 @@ function projectChmod(root: string, command: string, cwd: string) {
 // Revision syntax is not filesystem traversal. Only accept ranges between
 // simple refs and explicitly enumerate read-only options, never Git globals.
 function gitReview(cmd: string): boolean {
-  const m = /^git (status|show|diff|log|ls-files|ls-tree)(?: (.+))?$/.exec(cmd)
-  if (!m) return false
+  const m = rx.gitReview.exec(cmd)
+  if (!m || m[2] === "") return false
   const args = m[2] ?? ""
   const tree = m[1] === "ls-tree"
   const tokens = args.match(tree ? /(?:--format=)?(?:'[^']*'|"[^"]*")|[^ '"]+/g :
@@ -208,17 +228,17 @@ function gitReview(cmd: string): boolean {
       if (tree) {
         // ls-tree only inspects an object. Accept its documented traversal and
         // formatting switches, including short flag bundles and literal formats.
-        if (/^(?:-[drtlz]+|--(?:long|name-only|name-status|object-only|(?:no-)?full-(?:name|tree)|no-abbrev|abbrev(?:=\d+)?))$/.test(word))
+        if (rx.treeOptions.test(word))
           continue
         const format = word === "--format" ? tokens[++i] :
           word.startsWith("--format=") ? word.slice("--format=".length) : undefined
         if (format && /^(?:'[^']*'|"[^"]*"|[\w%:,.@/-]+)$/.test(format)) continue
         return false
       }
-      if (m[1] === "status" && /^(?:-[sbvzu]+(?:no|normal|all)?|--(?:ignored(?:=matching|=traditional|=no)?|ahead-behind|no-ahead-behind|show-stash|no-renames|renames|verbose|long|null|untracked-files|ignore-submodules(?:=all|=none|=dirty|=untracked)?))$/.test(word)) continue
-      if (/^(?:--(?:branch|stat|short|cached|staged|name-only|name-status|oneline|check|porcelain(?:=v[12])?|quiet|exit-code|no-patch|no-color|graph|all|decorate|untracked-files=(?:all|normal|no)|unified=\d+)|-uno|-[sbpt]|-n\d*|-\d+|-U\d+)$/.test(word)) continue
-      if (m[1] === "log" && /^(?:--(?:ancestry-path|first-parent|no-merges|merges|reverse|no-decorate|follow|author-date-order|date-order|topo-order|patch|numstat|summary|left-right|cherry-pick|max-count=\d+|skip=\d+|date=[\w-]+|since=[\w:.-]+|until=[\w:.-]+)|-[pU]\d*)$/.test(word)) continue
-      if (!/^--(?:pretty|format)=(?:fuller|short|medium|full|oneline|[\w%:,.@/-]*|'[\w%:,.@ /()-]*')$/.test(word)) return false
+      if (m[1] === "status" && rx.statusOptions.test(word)) continue
+      if (rx.gitOptions.test(word)) continue
+      if (m[1] === "log" && rx.logOptions.test(word)) continue
+      if (!rx.gitFormat.test(word)) return false
     } else if (!ref.test(word) && !file(word)) {
       const parts = word.split(":")
       if ((!tree && m[1] !== "show") || parts.length !== 2 || !ref.test(parts[0]) || !file(parts[1])) return false
@@ -228,8 +248,8 @@ function gitReview(cmd: string): boolean {
 }
 
 function tmpFile(policy:Policy, role:string, path:string, metadata = false) {
-  if (!writers.has(role) || !path.startsWith("/tmp/") || !/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(path) ||
-      /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path) ||
+  if (!hasAccess("temporaryFiles",role) || !path.startsWith(settings.temporaryRoot) || !/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(path) ||
+      rx.protectedPath.test(path) ||
       (!metadata && !policy.profiles.some(p=>p.roles.includes(role) && p.tmpFiles))) return false
   try {
     if (realpathSync.native(path) !== path) return false
@@ -241,8 +261,8 @@ function tmpFile(policy:Policy, role:string, path:string, metadata = false) {
 // Context options may precede the pattern or follow a path. Keep quotes
 // until after option classification: a quoted "--pre" is still an option.
 function openCodePath(role:string, path:string, logs:boolean) {
-  if (role !== legacy.owner) return false
-  const base = join(homedir(),".local/share/opencode")
+  if (!hasAccess("logs",role)) return false
+  const base = join(homedir(),settings.dataDirectory)
   const file = path.replace(/^~\//,homedir()+"/")
   if (file !== base+"/log" && !(logs ? /^\/log\/[\w.-]+\.log(?:\.\d+)?$/.test(file.slice(base.length)) &&
       file.startsWith(base+"/log/") : file === base)) return false
@@ -256,9 +276,9 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
   let pattern = false
   for (let i=1;i<words.length;i++) {
     const word = words[i]
-    if (/^(?:-[EFivnxwlo]+|-m\d+|--max-count=\d+)$/.test(word)) continue
-    if (/^(?:-[EFivnxw]*[ABC]\d+|--(?:after-context|before-context|context)=\d+)$/.test(word)) continue
-    if (/^(?:-[EFivnxw]*[ABC]|--(?:after-context|before-context|context))$/.test(word)) {
+    if (rx.searchOptions.test(word)) continue
+    if (rx.contextOptions.test(word)) continue
+    if (rx.contextArgument.test(word)) {
       if (!/^\d+$/.test(words[++i] ?? "")) return false
       continue
     }
@@ -270,7 +290,7 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
     if (!value || value.startsWith("-")) return false
     if (!pattern) { pattern = true; continue }
     if (rg && !word.startsWith("'") && !word.startsWith('"') && openCodePath(role,value,true)) continue
-    if (!/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(value) || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(value)) return false
+    if (!/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(value) || rx.protectedPath.test(value)) return false
     if (value.split("/").includes("..") || !inside(root,value)) {
       if (!tmpFile(policy,role,value) && !assignedFile(policy,role,root,value,rg)) return false
     }
@@ -281,8 +301,8 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
 // ls -d reports the entry itself, including a Python symlink. Restrict
 // brace expansion to literal venv names under registered Git roots.
 function venvMetadata(root:string, stage:string) {
-  const m = /^ls -(?:ld|dl|d) ([\w./{},-]+(?: [\w./{},-]+)*)$/.exec(stage)
-  if (!m || !/(?:\.venv|node_modules)/.test(stage)) return false
+  const m = rx.metadataList.exec(stage)
+  if (!m || !rx.metadataMarker.test(stage)) return false
   try {
     const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
       {encoding:"utf8",timeout:3000}).split("\0\0")
@@ -295,7 +315,7 @@ function venvMetadata(root:string, stage:string) {
       return paths.every(value => {
         const target = resolve(root,value)
         if (!roots.some(dir=>target.startsWith(dir+"/") &&
-            /^(?:[\w-]+\/)*(?:node_modules|\.venv(?:\/bin\/python[\d.]*)?)$/.test(target.slice(dir.length+1)))) return false
+            rx.metadataPath.test(target.slice(dir.length+1)))) return false
         let parent = dirname(target)
         while (!existsSync(parent)) parent = dirname(parent)
         return realpathSync.native(parent) === parent
@@ -306,11 +326,9 @@ function venvMetadata(root:string, stage:string) {
 
 // Resource counters only, never process environments or full argv.
 function counters(cmd:string) {
-  if (/^(?:free(?: -[hmgkw]+)*|vmstat(?: [1-9]\d? [1-9]\d?)?|swapon --show|zramctl|pstree -p \d+)$/.test(cmd)) return true
-  if (/^systemd-cgtop -b -n [1-9]\d?(?: --depth=\d+)?(?: --order=(?:memory|cpu|tasks|io))?$/.test(cmd)) return true
   const ps = /^ps -eo ([a-z=,]+)(?: --sort=-?([a-z]+))?$/.exec(cmd)
   return !!ps && [...ps[1].split(","),ps[2] ?? "pid"].every(field =>
-    /^(?:pid|ppid|pgid|user|uid|stat|etimes|rss|vsz|comm|pcpu|pmem|time|nlwp)=?$/.test(field))
+    rx.processField.test(field))
 }
 
 function ruffFiles(root:string, paths:string[]) {
@@ -325,7 +343,7 @@ function ruffFiles(root:string, paths:string[]) {
         paths.push(path.replace(group[0],item))
       }
     } else {
-      if (!/^[\w/-]+(?:\.[\w-]+)*\.pyi?$/.test(path)) return false
+      if (!rx.ruffFile.test(path)) return false
       try {
         const file = resolve(root,path)
         if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return false
@@ -339,84 +357,70 @@ function ruffFiles(root:string, paths:string[]) {
 function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
   const stage = cmd.replace(/ +2>&1$/, "").replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
+  if (simpleDiagnostic(stage)) return true
   if (/^docker stats(?: |$)/.test(stage))
-    return /^docker stats(?: (?:--no-stream|--no-trunc|--all|-a|--format(?: |=)(?:json|'[\w.{}% :/-]+'|"[\w.{}% :/-]+")))*(?: [\w][\w.-]*)*$/.test(stage)
-  if (/^docker image ls --format '\{\{\.Repository\}\}:\{\{\.Tag\}\}' --filter 'reference=[\w./:*-]+'$/.test(stage)) return true
-  if (/^(?:ruff|python3) (?:--version|--help|-V)$/.test(stage)) return true
+    return rx.dockerStats.test(stage)
   if (stage.startsWith("ruff ")) {
-    const m = /^ruff (format|check)( --check| --fix)? (.+)$/.exec(stage)
-    return !!m && (writers.has(role) || (m[1] === "format" ? m[2] === " --check" : !m[2])) &&
+    const m = rx.ruff.exec(stage)
+    return !!m && (hasAccess("ruffWrite",role) || (m[1] === "format" ? m[2] === " --check" : !m[2])) &&
       ruffFiles(root,m[3].split(" "))
   }
-  if (/^which(?: [a-zA-Z][\w.-]*)+$/.test(stage)) return true
   if (/^opencode(?: |$)/.test(stage)) {
-    if (/^opencode (?:(?:[a-z][\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\w-]+)?)$/.test(stage)) return true
-    return role === legacy.owner && /^opencode api get \/(?:openapi\.json|api\/(?:info|agent|plugin|mcp|location|debug\/location))$/.test(stage)
+    if (rx.opencode.test(stage)) return true
+    return hasAccess("api",role) && rx.opencodeOwner.test(stage)
   }
   if (/^git grep /.test(stage)) {
-    const m = /^git grep (?:-[nliEFw]+ )*(?:[\w.]+|'(?!-)[^'\r\n]+')(?: [\w][\w./-]*)?(?: --(?: (?:[\w.][\w./-]*|'[\w][\w./*()[\]-]*'))+)?$/.test(stage)
-    return m && !stage.includes("..") && !/\.(?:env|ssh|aws|git)(?:[./ ]|$)/.test(stage)
+    const m = rx.gitGrep.test(stage)
+    return m && !stage.includes("..") && !stage.split(" ").some(word => rx.protectedPath.test(word))
   }
-  if (/^git ls-files(?: '[\w.*-]+')+$/.test(stage)) return !stage.includes("..")
+  if (rx.gitFiles.test(stage)) return !stage.includes("..")
   if (counters(stage)) return true
-  if (/^git rev-parse (?:--verify )?'(?:HEAD|[\da-f]{7,64})\^\{(?:tree|commit|object)\}'$/.test(stage)) return true
-  if (/^git merge-tree --write-tree --name-only (?:HEAD|[\da-f]{7,64}) (?:[\da-f]{7,64}|(?:feature|fix)\/[\w.-]+)$/.test(stage))
-    return writers.has(role)
-  if (/^git (?:branch (?:-a|-r|--list)|tag (?:-l|--list))(?: '(?!-)[\w*./-]+')*$/.test(stage)) return true
-  if (/^(?:set -o noclobber|umask 077|uniq(?: -[cdu]+)?|cut -d'[^']' -f\d+(?:-\d*)?)$/.test(stage)) return true
+  if (rx.mergeTree.test(stage))
+    return hasAccess("mergeTree",role)
   if (stage.startsWith("env ")) {
-    const env = /^env (?:PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 )?PYTHONDONTWRITEBYTECODE=1 (python3|\/[\w./-]+\/\.venv\/bin\/python) -m pytest (.+)$/.exec(stage)
+    const env = rx.pytestEnvironment.exec(stage)
     if (!env || (env[1] !== "python3" && env[1] !== join(projectRoot(root),".venv/bin/python"))) return false
     return diagnosticStage(policy,role,"uv run --no-sync pytest "+env[2],root)
   }
   if (stage.startsWith("ls ") && venvMetadata(root,stage)) return true
-  if (/^git rev-parse --(?:absolute-git-dir|git-dir|git-common-dir|show-prefix|show-superproject-working-tree)$/.test(stage)) return true
-  if (/^gh run watch \d+(?: --exit-status)?(?: --interval [1-9]\d*)?$/.test(stage)) return true
   if (/^printenv(?: |$)/.test(stage))
-    return /^printenv(?: (?:UV_PROJECT_ENVIRONMENT|UV_CACHE_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|VIRTUAL_ENV|PYTHONPATH|PYTHONHOME|PATH|HOME|PWD|SHELL|LANG|LC_ALL|TMPDIR|XDG_(?:CACHE|DATA|CONFIG)_HOME))+$/.test(stage)
+    return rx.printenv.test(stage)
   if (/^uv(?: |$)/.test(stage)) {
-    if (/^uv (?:--version|version|python (?:find|list)|cache dir|pip list|pip check)$/.test(stage)) return true
-    if (stage.includes(" --locked") && !writers.has(role)) return false
-    const run = /^uv run (?:--(?:no-sync|locked)(?: --directory ([\w./-]+))?|--directory ([\w./-]+) --(?:no-sync|locked)) ((?:python3? (?:-B )?-m )?pytest|ruff check|mypy)(?: (.+))?$/.exec(stage)
+    if (rx.uv.test(stage)) return true
+    if (stage.includes(" --locked") && !hasAccess("locked",role)) return false
+    const run = rx.uvRun.exec(stage)
     if (!run) return false
     const dir = run[1] ?? run[2] ?? "."
     if (dir.startsWith("-") || dir.includes("..") || !inside(root,dir)) return false
     const args = run[4]?.split(" ") ?? []
     for (let i=0;i<args.length;i++) {
       const arg = args[i]
-      if (run[3] === "mypy" && /^--(?:no-incremental|show-traceback|show-error-codes|pretty|strict)$/.test(arg)) continue
+      if (run[3] === "mypy" && rx.mypyOptions.test(arg)) continue
       if (run[3].endsWith("pytest")) {
-        if (arg === "-p" && args[i+1] === "no:cacheprovider" ||
-            arg === "-c" && args[i+1] === "/dev/null" ||
-            arg === "-o" && ["addopts=","addopts=''"].includes(args[i+1])) { i++; continue }
-        if (arg === "--noconftest") continue
-        if (writers.has(role) && /^--(?:cov=[\w.]+|cov-report=term(?:-missing)?)$/.test(arg)) continue
+        if (i+1 < args.length && settings.pytestPairs.includes(`${arg} ${args[i+1]}`)) { i++; continue }
+        if (settings.pytestFlags.includes(arg)) continue
+        if (hasAccess("coverage",role) && rx.coverage.test(arg)) continue
       }
-      if (/^(?:-[qsvx]+|--(?:no-cache|no-cov|disable-warnings|collect-only|tb=[a-z]+|maxfail=\d+))$/.test(arg)) continue
+      if (rx.testOptions.test(arg)) continue
       if (!/^[\w.][\w./-]*(?:::\w+)*$/.test(arg) || arg.includes("..") ||
           !inside(root,resolve(root,dir,arg.split("::")[0]))) return false
     }
     return true
   }
-  const tmp = /^(?:cat (?:-- )?|docker exec (.+?) +< *)(?:'([^']+)'|([\p{L}\p{N}_./@+-]+))$/u.exec(stage)
+  const tmp = rx.inputFile.exec(stage)
   if (tmp && tmpFile(policy,role,tmp[2] ?? tmp[3])) {
     if (!tmp[1]) return true
     if (!/^(?:-i|--interactive) /.test(tmp[1]) || tmp[1].includes("<")) return false
     return diagnosticStage(policy,role,"docker exec "+tmp[1],root)
   }
   if (legacy.pipefail.includes(stage)) return true
-  if (/^gh (?:pr|run) (?:view(?: \d+)?|list(?: --branch [\w][\w./-]*)?(?: --limit \d+)?) --json(?: |=)[a-zA-Z]\w*(?:,[a-zA-Z]\w*)*$/.test(stage)) return true
-  const list = /^ls (?:-[alhdtrS]+ )?([~\w./-]+)$/.exec(stage)
+  const list = rx.logList.exec(stage)
   if (list && openCodePath(role,list[1],false)) return true
-  if (/^gh pr checks \d+ --watch(?: --interval [1-9]\d*)?(?: --fail-fast)?$/.test(stage)) return true
-  if (/^docker image inspect [\w./:-]+ --format '\{\{(?:json )?\.Config\.(?:WorkingDir|Entrypoint|User)\}\}(?: \{\{(?:json )?\.Config\.(?:WorkingDir|Entrypoint|User)\}\})*'$/.test(stage)) return true
-  if (/^gh run list --commit [\da-f]{7,64}(?: --limit \d+)?$/i.test(stage)) return true
-  if (/^docker ps --format '\{\{\.(?:Names|Image|Status|ID)\}\}(?: \{\{\.(?:Names|Image|Status|ID)\}\})*'$/.test(stage)) return true
   if (stage.startsWith("stat ")) {
-    const m = /^stat (?:-c '[%a-zA-Z0-9 .:_/-]+' )?(?:-- )?([\w./-]+(?: [\w./-]+)*)$/.exec(stage)
+    const m = rx.stat.exec(stage)
     if (!m) return false
     return m[1].split(" ").every(path => {
-      if (path.startsWith("-") || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path)) return false
+      if (path.startsWith("-") || rx.protectedPath.test(path)) return false
       if (!path.split("/").includes("..") && inside(root,path)) return true
       if (assignedFile(policy,role,root,path,true)) return true
       return tmpFile(policy,role,path,true)
@@ -424,47 +428,44 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   }
   if (/^date(?: |$)/.test(stage)) {
     // Plain numeric positional arguments to date can set the system clock.
-    return /^date(?: +(?:-[uR]+|-I(?:s|date|hours|minutes|seconds|ns)?|--(?:utc|universal|rfc-2822|iso-8601(?:=\w+)?|rfc-3339=(?:date|seconds|ns))|(?:-d +|--date=)(?:'[\w .:+/-]+'|[\w.:@+/-]+)))*(?: +(?:'\+[^']*'|"\+[^"$`\\]*"|\+[\w%:.,+/-]+))?$/.test(stage)
+    return rx.date.test(stage)
   }
   if (/^(head|tail)(?: |$)/.test(stage)) {
     const words = stage.match(/'[^']+'|"[^"$`\\]+"|[^ ]+/g)
     if (!words || words.join(" ") !== stage) return false
     for (let i=1;i<words.length;i++) {
       const word = words[i]
-      if (/^(?:-[nc]|--(?:lines|bytes))$/.test(word)) {
+      if (rx.streamArgument.test(word)) {
         if (!/^[+-]?\d+[kMG]?$/.test(words[++i] ?? "")) return false
-      } else if (!/^(?:-|--|-[fqvF]+|-(?:[nc])?[+-]?\d+[kMG]?|--(?:lines|bytes)=[+-]?\d+[kMG]?|--(?:follow|quiet|verbose))$/.test(word)) {
+      } else if (!rx.streamOptions.test(word)) {
         const path = word.replace(/^['"]|['"]$/g,"")
         if (!/^[\p{L}\p{N}_. /@+-]+$/u.test(path) || path.startsWith("-") ||
-            /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(path) ||
+            rx.protectedPath.test(path) ||
             (!inside(root,path) && !tmpFile(policy,role,path) && !assignedFile(policy,role,root,path))) return false
       }
     }
     return true
   }
-  if (stage.startsWith("chmod ")) return writers.has(role) &&
+  if (stage.startsWith("chmod ")) return hasAccess("chmod",role) &&
     policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
-  const docker = /^docker (logs|exec) (.+)$/.exec(stage.trimEnd())
-  if (docker) {
-    if (legacy.dockerWrite.includes(docker[1]) && !writers.has(role)) return false
+  const docker = /^docker (\S+) (.+)$/.exec(stage.trimEnd())
+  if (docker && dockerOps.includes(docker[1])) {
+    if (legacy.dockerWrite.includes(docker[1]) && !hasAccess("dockerWrite",role)) return false
     return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
       /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
   }
   if (/^(?:grep|rg) /.test(stage)) return searchStage(policy,role,root,stage)
-  if (/^cut -[cb]\d+(?:-\d*)?$/.test(stage)) return true
-  if (/^gh run view (?:\d+ --log-failed|--log-failed \d+)(?: --attempt [1-9]\d*)?$/.test(stage)) return true
-  if (/^sed -n (?:-e )?(?:'\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*'|\d+(?:,\d+)?p)(?: -)?$/.test(stage)) return true
-  const read = /^sed -n (?:-e )?(?:'\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*'|\d+(?:,\d+)?p) (?:-- )?(?:'([\w./()[\]-]+)'|([\w./-]+))$/.exec(stage)
+  const read = rx.sedRead.exec(stage)
   if (read) {
     const file = read[1] ?? read[2]
-    if (file.startsWith("-") || /\.(?:env|ssh|aws|git)(?:[./]|$)/.test(file)) return false
+    if (file.startsWith("-") || rx.protectedPath.test(file)) return false
     return (!file.split("/").includes("..") && inside(root,file)) || tmpFile(policy,role,file) || assignedFile(policy,role,root,file)
   }
   return inspectionCommand(stage,root)
 }
 
 export function gitConfigured(cmd: string) {
-  const m = /^git (?:-c +(?:(?:core\.quotepath|color\.ui|log\.showSignature|diff\.renames|status\.showUntrackedFiles|advice\.[a-z]+|fetch\.writeCommitGraph)=(?:true|false|auto|always|never|no|normal|all|0|1)|protocol\.version=[012]|core\.pager=cat|pager\.(?:log|show|diff|status)=false) +)+([a-z][a-z-]*(?: .*)?)$/i.exec(cmd)
+  const m = rx.gitConfig.exec(cmd)
   return m ? "git "+m[1] : undefined
 }
 
@@ -477,8 +478,8 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
     if (dir !== resolve(root,path)) return
     const main = projectRoot(root)
     if (projectRoot(dir) !== main) {
-      if (role !== legacy.owner || dirname(dir) !== dirname(main) || !existsSync(join(dir,".git")) ||
-          !/^(?:worktree list(?: --porcelain)?|status(?: -sb| --short(?: --branch)?)?|diff (?:--stat|--check|[\w-]+(?:\/[\w-]+)*\.[\w-]+)|(?:grep|ls-files|tag --list|ls-remote) .+)$/.test(match[3])) return
+      if (!hasAccess("sibling",role) || dirname(dir) !== dirname(main) || !existsSync(join(dir,".git")) ||
+          !rx.sibling.test(match[3])) return
       // Only a sibling checkout, with a second check of the actual subcommand.
       if (execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
           {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).trimEnd() !== dir ||
@@ -492,8 +493,8 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
       const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
         {encoding:"utf8",timeout:3000}).split("\0\0")
       if (!records.some(r => r.startsWith(`worktree ${tree}\0`) && !r.includes("\0prunable") &&
-           (role === legacy.owner || (legacy.reviewers.includes(role) &&
-              /^(?:show|diff|log|status|grep|ls-files|ls-tree|rev-parse)(?: |$)/.test(match[3]) &&
+           (hasAccess("worktree",role) || (hasAccess("reviewTree",role) &&
+              rx.review.test(match[3]) &&
              diagnosticStage(policy,role,"git "+match[3],dir)) ||
              branches.some(b=>r.split("\0").includes(`branch refs/heads/${b}`))))) return
     }
@@ -502,10 +503,10 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
 }
 
 export function inspectionCommand(raw: string, root: string): boolean {
-  if (/^(?:opencode|which|git grep)\b/.test(raw)) return false
-  if (/^(?:uv|env|printenv|docker image inspect|git merge-tree|free|vmstat|ps|pstree|systemd-cgtop|uniq)\b/.test(raw)) return false
+  if (rx.special.test(raw)) return false
+  if (rx.diagnosticOnly.test(raw)) return false
   if (/^timeout\b/.test(raw)) return false // evaluated only after unwrapping
-  if (/[\n\r\\`$;&<>]|\.env(?!\.example(?: |$))|\.ssh|\.aws/.test(raw)) return false
+  if (rx.unsafeInspection.test(raw) || secretArgument(raw)) return false
   let cmd = gitConfigured(raw) ?? raw
   if (cmd.startsWith("git -c ")) return false
   const at = /^git -C ([\w./-]+) (.+)$/.exec(raw)
@@ -513,9 +514,9 @@ export function inspectionCommand(raw: string, root: string): boolean {
     if (!inside(root, at[1])) return false
     cmd = "git " + at[2]
   }
-  if (/^git (status|show|diff|log|ls-files|ls-tree)( |$)/.test(cmd)) return gitReview(cmd)
+  if (rx.gitReview.test(cmd)) return gitReview(cmd)
   if (/^git ls-remote(?: |$)/.test(cmd)) {
-    const m = /^git ls-remote(?: (?:--(?:heads|branches|tags|refs|quiet|exit-code|symref|sort=-?[\w:.-]+)|-[htq]+))*(?: ([\w][\w.-]*)(?: (?:[\w][\w./-]*|'[\w./*-]+'))*)?$/.exec(cmd)
+    const m = rx.lsRemote.exec(cmd)
     if (!m) return false
     try {
       const remotes = execFileSync("git",["-C",root,"remote"],{encoding:"utf8",timeout:3000}).split("\n")
@@ -525,19 +526,19 @@ export function inspectionCommand(raw: string, root: string): boolean {
   if (/[|~]|\.\./.test(cmd)) return false
   if (legacy.dates.includes(cmd)) return true
   if (cmd.startsWith("sed ")) {
-    const m = /^sed -n (['"]?)\d+(?:,\d+)?p\1 ([\w./-]+)$/.exec(cmd)
+    const m = rx.sed.exec(cmd)
     return !!m && !m[2].startsWith("-") && inside(root,m[2])
   }
   if (!/^[\w./:@= +,[\]-]+$/.test(cmd) || !inspection.some(p => matches(p,cmd))) return false
-  if (cmd.startsWith("[ ")) return /^\[ -[df] [\w./-]+ \]$/.test(cmd)
+  if (cmd.startsWith("[ ")) return rx.test.test(cmd)
   if (/^git (branch|tag) /.test(cmd))
-    return /^git (?:branch --show-current|(?:branch|tag) --list(?: [\w][\w./-]*)?|branch (?:-a )?--contains [\w./]+)$/.test(cmd)
+    return rx.refs.test(cmd)
   if (/^git /.test(cmd))
-    return cmd.split(" ").slice(2).every(word => /^(?:--|--(?:stat|short|cached|staged|name-only|name-status|oneline|check|porcelain|show-toplevel|abbrev-ref|verify|quiet|no-patch|no-color|is-ancestor|graph|all)|-[sbpt]|-n\d*|-\d+|[\w.][\w./-]*)$/.test(word))
+    return cmd.split(" ").slice(2).every(word => rx.gitArgument.test(word))
   if (/^(gh|docker) /.test(cmd))
-    return cmd.split(" ").slice(2).every(word => /^(?:--(?:limit|json|services|images|help|all)|-a|[\w.][\w.-]*)$/.test(word))
+    return cmd.split(" ").slice(2).every(word => rx.serviceArgument.test(word))
   return cmd.split(" ").slice(1).every(word => {
-    if (word.startsWith("-")) return /^(?:-[nulgahdr]+|-\d+|-name|-type|-maxdepth|-print|-v)$/.test(word)
+    if (word.startsWith("-")) return rx.inspectionOption.test(word)
     if (existsSync(resolve(root,word))) return inside(root,word)
     return /^[\w.-]+$/.test(word)
   })
@@ -548,7 +549,7 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   const allow = (action: string, resource: string) => rules.push({action,resource,effect:"allow"})
   rules.push({...legacy.fallback})
   for (const cmd of baseShell) allow("shell",cmd)
-  for (const cmd of routineShell(writers.has(id))) allow("shell",cmd)
+  for (const cmd of routineShell(hasAccess("routineWrites",id))) allow("shell",cmd)
   for (const action of legacy.commonActions) allow(action,"*")
   if (writers.has(id)) for (const rule of legacy.writerRules) rules.push({...rule})
   if (id === legacy.owner) {
@@ -565,10 +566,11 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
     allow("shell", `git -C . ${cmd.slice(4)}`)
   }
   for (const p of policy.profiles.filter(p => p.roles.includes(id))) {
-    if (id === legacy.owner) for (const cmd of p.ownerShell ?? []) allow("shell",cmd)
-    if (p.chmod && writers.has(id)) allow("shell",legacy.chmod)
+    if (daytime("ownerShell",false) && hasAccess("ownerShell",id))
+      for (const cmd of p.ownerShell ?? []) allow("shell",cmd)
+    if (p.chmod && hasAccess("chmod",id)) allow("shell",legacy.chmod)
     if (p.checkArgs && p.checks?.includes(legacy.launcher)) allow("shell",`${legacy.launcher} *`)
-    for (const op of p.docker ?? []) if (legacy.dockerRead.includes(op) || writers.has(id)) allow("shell",`docker ${op} *`)
+    for (const op of p.docker ?? []) if (legacy.dockerRead.includes(op) || hasAccess("dockerWrite",id)) allow("shell",`docker ${op} *`)
     for (const name of p.skills ?? []) allow("skill",name)
     for (const name of p.tools ?? []) allow(name,"*")
     for (const cmd of p.checks ?? []) allow("shell",cmd)
@@ -609,7 +611,7 @@ export function verifyInvocation(policy: Policy, command: string, root: string, 
       !projectChmod(root,command,cwd))
     throw new Error("muagba: запускайте chmod отдельно для обычных файлов и каталогов зарегистрированного дерева проекта")
   if (cwd !== root && policy.profiles.some(p => p.readBranches?.length) &&
-      /(?:^|[|;&]\s*)(?:sed -n|rg) .*?\.\.\//.test(command))
+      rx.relativeRead.test(command))
     throw new Error("muagba: для чтения соседнего дерева используйте путь от корня Location")
   for (const executable of Object.keys(policy.launchers ?? {})) {
     if (!command.includes(executable)) continue
@@ -620,15 +622,14 @@ export function verifyInvocation(policy: Policy, command: string, root: string, 
 
 export function mergeRules(policy: Policy, role: string, root: string, existing: Rule[] = []) {
   // Only replace the initial built-in fallback. Keep all exceptions in order.
-  const first = existing[0]
-  const offset = first?.action === "*" && first.resource === "*" && first.effect === "allow" ? 1 : 0
+  const offset = fallbackOffset(existing)
   return [...existing.slice(0,offset), ...roleRules(policy,role,root), ...existing.slice(offset)]
 }
 
 export function inheritsToolFallback(policy: Policy, role: string, root: string, action: string,
     agent: Rule[], session: Rule[]) {
   const generated = roleRules(policy, role, root)
-  const offset = agent[0]?.action === "*" && agent[0].resource === "*" && agent[0].effect === "allow" ? 1 : 0
+  const offset = fallbackOffset(agent)
   const ownsFallback = generated.every(({action, resource, effect}, index) => {
     const actual = agent[offset + index]
     return actual?.action === action && actual.resource === resource && actual.effect === effect
@@ -644,21 +645,21 @@ export function inheritsToolFallback(policy: Policy, role: string, root: string,
 export function shellRecheck(policy:Policy | undefined, night:boolean, initial:string, current:string,
                              reason:string, record:(reason:string)=>void) {
   if (current === "deny" || initial === "deny") return "deny"
-  if (night || !policy?.auditShellRechecks || initial !== "allow" || current !== "allow") return "ask"
+  if (!daytime("audit",night) || !policy?.auditShellRechecks || initial !== "allow" || current !== "allow") return "ask"
   record(reason)
   return "allow"
 }
 
 // Return the unwrapped command for a second rules check, never for execution.
 export function projectPython(policy:Policy, role:string, command:string, main:string, cwd:string) {
-  const review = legacy.reviewers.includes(role)
-  if ((!writers.has(role) && !review) || /[\r\n\0]/.test(command)) return
-  const m = /^(?:PYTHONDONTWRITEBYTECODE=1 )?(?:PYTHONPATH=([\w/-]+) )?(?:([A-Z][A-Z0-9_]*_TESTS=1) )?(python3? .+)$/.exec(command)
+  const review = hasAccess("unitOnly",role)
+  if ((!hasAccess("python",role) && !review) || /[\r\n\0]/.test(command)) return
+  const m = rx.python.exec(command)
   if (!m) return
   const [,source,flag,inner] = m
-  const unit = /^python3? -m unittest (?:-[qv] )?([\w.]+(?: [\w.]+)*)(?: -[qv])?$/.exec(inner)
+  const unit = rx.unittest.exec(inner)
   if (review && !unit) return
-  const inline = /^python3? -c '[^']+'$/.test(inner)
+  const inline = rx.inline.test(inner)
   if (!source && !(flag && unit)) return
   const roots = policy.profiles.filter(p => p.roles.includes(role) &&
     (unit ? !flag || p.unittestFlags?.includes(flag) : inline && !flag && p.inheritPython))
@@ -677,7 +678,7 @@ export function projectPython(policy:Policy, role:string, command:string, main:s
         realpathSync.native(checkout) === checkout)
     })) return
     for (const target of unit?.[1].split(" ") ?? []) {
-      const module = /^((?:[A-Za-z_]\w*\.)*?test_\w+)(?:\.[A-Za-z_]\w*){0,2}$/.exec(target)
+      const module = rx.testModule.exec(target)
       if (!module) return
       const file = join(root,module[1].replaceAll(".","/")+".py")
       if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return
@@ -687,16 +688,17 @@ export function projectPython(policy:Policy, role:string, command:string, main:s
 }
 
 export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolean) {
-  return !night && role === legacy.owner && policy.profiles.some(p=>p.roles.includes(role) &&
+  return daytime("ownerShell",night) && hasAccess("ownerShell",role) && policy.profiles.some(p=>p.roles.includes(role) &&
     p.ownerShell?.some(pattern=>matches(pattern,cmd)))
 }
 
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
-  if (isRoutineShell(cmd, writers.has(role))) return night && !diagnosticStage(policy,role,cmd,root)
+  if (isRoutineShell(cmd, hasAccess("routineWrites",role)))
+    return !daytime("routine",night) && !diagnosticStage(policy,role,cmd,root)
   if (baseShell.some(pattern=>matches(pattern,cmd))) return !diagnosticStage(policy,role,cmd,root)
   if (ownerAllows(policy,role,cmd,night)) return false
   if (/^git add\b/.test(cmd)) {
-    if (night || role !== legacy.owner || !/^git add (?:-- )?[\w][\w./-]*(?: [\w][\w./-]*)*$/.test(cmd)) return true
+    if (!daytime("gitAdd",night) || !hasAccess("gitAdd",role) || !rx.gitAdd.test(cmd)) return true
     return cmd.slice(8).replace(/^-- /,"").split(" ").some(file => {
       try {
         const path = resolve(root,file)
@@ -706,8 +708,8 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
     })
   }
   if (/^git worktree add\b/.test(cmd)) {
-    if (night || role !== legacy.owner) return true
-    const add = /^git worktree add (?:-b (?:feature|fix|docs|chore|hotfix|task)\/[\w][\w./-]* |--detach )?((?:\.\.\/|\.opencode\/worktrees\/)?[\w][\w.-]*)(?: [\w][\w./-]*)?$/.exec(cmd)
+    if (!daytime("worktreeAdd",night) || !hasAccess("worktreeAdd",role)) return true
+    const add = rx.worktreeAdd.exec(cmd)
     if (!add || cmd.slice(17).replace("../","").includes("..")) return true
     const target = resolve(root,add[1])
     try {
@@ -718,12 +720,12 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   // OpenCode already evaluated this individual resource and the project's
   // exceptions. Don't turn its daytime rg allow back into ask for new flags,
   // path globs, brace expansion or regex syntax. Keep executable options out.
-  if (!night && role === legacy.owner && cmd.startsWith("rg ") &&
-      !/[\n\r\0]|--pre|--hostname-bin|--search-zip|--follow|\.env\b|\.ssh\b|\.aws\b/.test(cmd)) {
+  if (daytime("rg",night) && hasAccess("rg",role) && cmd.startsWith("rg ") &&
+      !rx.unsafeRg.test(cmd)) {
     const literal = cmd.replace(/'[^']*'|"[^"$`\\]*"/g,"")
-    if (!/['"$`\\;&|<>]|(?:^|\s)-[a-zA-Z]*[zL]/.test(literal)) return false
+    if (!rx.unsafeRgOption.test(literal)) return false
   }
-  const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || /^docker (logs|exec) /.test(cmd) ||
+  const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || dockerOps.some(op => cmd.startsWith(`docker ${op} `)) ||
     inspection.some(p => p.endsWith(" *") && cmd.startsWith(p.slice(0,-1)))
   return (night || readers.has(role) || fromBase || cmd.startsWith("./")) &&
     !diagnosticStage(policy,role,cmd,root) && !checkCommand(policy,role,cmd,root)

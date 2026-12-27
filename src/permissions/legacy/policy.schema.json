@@ -6,10 +6,39 @@
     "version", "readers", "writers", "owner", "reviewers", "fallback",
     "baseShell", "commonActions", "writerRules", "ownerShell", "ownerActions",
     "readerRules", "checks", "dockerRead", "dockerWrite", "chmod", "launcher",
-    "dates", "pipefail", "inspection"
+    "dates", "pipefail", "inspection", "access"
   ],
   "properties": {
     "version": { "const": 1 },
+    "access": {
+      "type": "object",
+      "required": ["temporaryFiles", "logs", "ruffWrite", "api", "mergeTree", "locked",
+        "coverage", "chmod", "dockerWrite", "sibling", "worktree", "reviewTree", "python",
+        "unitOnly", "routineWrites", "ownerShell", "gitAdd", "worktreeAdd", "rg", "publication"],
+      "additionalProperties": false,
+      "properties": {
+        "temporaryFiles": {"$ref": "#/$defs/group"},
+        "logs": {"$ref": "#/$defs/group"},
+        "ruffWrite": {"$ref": "#/$defs/group"},
+        "api": {"$ref": "#/$defs/group"},
+        "mergeTree": {"$ref": "#/$defs/group"},
+        "locked": {"$ref": "#/$defs/group"},
+        "coverage": {"$ref": "#/$defs/group"},
+        "chmod": {"$ref": "#/$defs/group"},
+        "dockerWrite": {"$ref": "#/$defs/group"},
+        "sibling": {"$ref": "#/$defs/group"},
+        "worktree": {"$ref": "#/$defs/group"},
+        "reviewTree": {"$ref": "#/$defs/group"},
+        "python": {"$ref": "#/$defs/group"},
+        "unitOnly": {"$ref": "#/$defs/group"},
+        "routineWrites": {"$ref": "#/$defs/group"},
+        "ownerShell": {"$ref": "#/$defs/group"},
+        "gitAdd": {"$ref": "#/$defs/group"},
+        "worktreeAdd": {"$ref": "#/$defs/group"},
+        "rg": {"$ref": "#/$defs/group"},
+        "publication": {"$ref": "#/$defs/group"}
+      }
+    },
     "readers": { "$ref": "#/$defs/list" },
     "writers": { "$ref": "#/$defs/list" },
     "owner": { "$ref": "#/$defs/text" },
@@ -31,6 +60,7 @@
     "inspection": { "$ref": "#/$defs/list", "description": "Шаблоны с дополнительным анализом аргументов" }
   },
   "$defs": {
+    "group": {"enum": ["owner", "writers", "reviewers", "none"]},
     "text": { "type": "string", "pattern": "^[^\\r\\n\\u0000]+$" },
     "list": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
     "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },

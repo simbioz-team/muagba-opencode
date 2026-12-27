@@ -1,3 +1,5 @@
+import { rx, locationRules } from "./permissions/legacy/settings.ts"
+import { readerDenials, readers } from "./permissions.ts"
 import { execFile, execFileSync } from "node:child_process"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -44,13 +46,11 @@ function routing(root: string) {
   return effectiveRouting(root, readOrchestrationSettings(root))
 }
 
-const readOnly = /^(architect|researcher(-light)?|reviewer(-deep)?|acceptance)$/
-
 async function siblingConfig(main:string, api:typeof query) {
   const docs = await api("config",main)
-  const config = docs.find((d:any) => d.path === join(main,"opencode.jsonc") || d.path === join(main,"opencode.json"))?.info
+  const config = docs.find((d:any) => locationRules.configs.some(file => d.path === join(main,file)))?.info
   const target = config?.plugins?.find((p:unknown) => typeof p === "string" &&
-    /^(git\+https:\/\/github\.com\/|github:)simbioz-team\/muagba-opencode(?:\.git)?(?:#[\w./-]+)?$/.test(p))
+    rx.plugin.test(p))
   if (!target || config.policies) throw new Error("Cannot inherit project plugin or policies safely")
   const agents:Record<string,unknown> = {}
   for (const [id,agent] of Object.entries<any>(config.agents ?? {})) {
@@ -72,7 +72,7 @@ export async function matchingSiblingPolicy(main:string, dir:string, api = query
     const expected = await siblingConfig(main,api)
     exists(local)
     if (exists(join(dir,"opencode.json")) ||
-        ["opencode.json","opencode.jsonc","agents","agent","permissions.json","policies.json"]
+        [...locationRules.configs,...locationRules.agents,...locationRules.siblingConflicts]
           .some(name => exists(join(local,name)))) return false
     const sourceRules = join(main,".opencode/branch-rules.json")
     const targetRules = join(local,"branch-rules.json")
@@ -92,14 +92,14 @@ export async function provisionSibling(main:string, directory:string, api = quer
       git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git")) return
   const local = join(dir,".opencode")
   exists(local)
-  for (const base of [dir,local]) for (const file of ["opencode.json","opencode.jsonc"])
+  for (const base of [dir,local]) for (const file of locationRules.configs)
     if (exists(join(base,file))) return
   const routes = selected === undefined ? routing(main) : selected
   const config = await siblingConfig(main,api)
   if (realpathSync(dir) !== dir || git(dir,"rev-parse","--path-format=absolute","--git-common-dir") !== join(main,".git"))
     throw new Error("Worktree changed during preparation")
   if (!exists(local)) mkdirSync(local)
-  for (const file of ["protected-paths.txt","branch-rules.json","invariants.md"]) {
+  for (const file of locationRules.provision) {
     const source = join(main,".opencode",file)
     if (exists(source) && !exists(join(local,file)))
       writeFileSync(join(local,file),readFileSync(source),{flag:"wx",mode:0o600})
@@ -146,7 +146,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
         git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir") !== join(main, ".git"))
       throw new Error(`Unexpected worktree: ${directory}`)
     exists(dir)
-    for (const base of [directory, dir]) for (const file of ["opencode.json","opencode.jsonc"]) exists(join(base, file))
+    for (const base of [directory, dir]) for (const file of locationRules.configs) exists(join(base, file))
   }
   checkTree()
   async function snapshot(location: string) {
@@ -169,11 +169,13 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     const role = agents.data.find((r: any) => r.id === agent)
     if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
       throw new Error(`Missing role ${agent} in ${location}`)
-    if (policy.version === 1 && readOnly.test(agent)) {
-      const edit = role.permissions.filter((rule: any) => rule.action === "edit" || rule.action === "*")
-      const deny = edit.findLastIndex((r: any) => r.resource === "*" && r.effect === "deny")
-      if (deny < 0 || edit.slice(deny+1).some((r: any) => r.effect !== "deny"))
-        throw new Error(`Missing edit deny for ${agent}`)
+    if (policy.version === 1 && readers.has(agent)) {
+      for (const action of readerDenials) {
+        const rules = role.permissions.filter((rule: any) => rule.action === action || rule.action === "*")
+        const deny = rules.findLastIndex((r: any) => r.resource === "*" && r.effect === "deny")
+        if (deny < 0 || rules.slice(deny+1).some((r: any) => r.effect !== "deny"))
+          throw new Error(`Missing ${action} deny for ${agent}`)
+      }
     }
     const restrictions = config.flatMap(doc => doc.info?.permissions || doc.info?.policies
       ? [[doc.info.permissions, doc.info.policies]] : [])
@@ -192,7 +194,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   checkTree()
   if (directory !== main) {
     if (relative(main,directory).startsWith("../") &&
-        (exists(join(main,"opencode.jsonc")) || exists(join(main,"opencode.json"))))
+        locationRules.configs.some(file => exists(join(main,file))))
       await provisionSibling(main,directory,api,routes ?? null)
     if (!exists(dir)) mkdirSync(dir)
     if (legacy && !exists(path)) {
@@ -201,10 +203,10 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     // Nested trees inherit main's JSONC. For siblings, never duplicate the
     // whole config (providers, MCP credentials, personal permissions, etc).
     if (relative(main, directory).startsWith("../") &&
-        ![directory, dir].some(base => ["opencode.json","opencode.jsonc"].some(f => exists(join(base,f))))) {
+        ![directory, dir].some(base => locationRules.configs.some(f => exists(join(base,f))))) {
       const target = expected.source.target ?? expected.source.path
       if (typeof target !== "string" || !(isAbsolute(target) ||
-          /^(git\+https:\/\/github\.com\/|github:)simbioz-team\/muagba-opencode(?:\.git)?(?:#[\w./-]+)?$/.test(target)))
+          rx.plugin.test(target)))
         throw new Error("Cannot safely install MUAGBA; configure plugin in target Location")
       const model = modelName(expected.role.model)
       if (model && !modelPattern.test(model)) throw new Error("Invalid role model")
