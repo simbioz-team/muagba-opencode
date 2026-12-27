@@ -15,7 +15,15 @@
       "required": ["reads", "writes", "local", "coordinatorOnly", "ownLinkedTreeWithoutForce"],
       "properties": {
         "reads": {"$ref": "#/$defs/tools"},
-        "writes": {"$ref": "#/$defs/tools"},
+        "writes": {
+          "$ref": "#/$defs/tools",
+          "description": "Встроенные операции записи OpenCode обязательны для проверки защищённых путей.",
+          "allOf": [
+            {"type": "array", "contains": {"const": "edit"}},
+            {"type": "array", "contains": {"const": "write"}},
+            {"type": "array", "contains": {"const": "patch"}}
+          ]
+        },
         "local": {"$ref": "#/$defs/tools"},
         "coordinatorOnly": {"$ref": "#/$defs/tools"},
         "ownLinkedTreeWithoutForce": {"$ref": "#/$defs/tools"}

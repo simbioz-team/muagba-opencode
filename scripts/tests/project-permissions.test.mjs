@@ -479,6 +479,12 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   writeFileSync(file, stringify(config))
   await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?invalid"), /project.yaml/)
   config.managedSettings.files.pop()
+  for (const required of ["write","patch","edit"]) {
+    const changed = structuredClone(config)
+    changed.tools.writes = changed.tools.writes.filter(tool => tool !== required)
+    writeFileSync(file, stringify(changed))
+    await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?missing="+required), /project.yaml/)
+  }
   config.tools.local.push("read")
   writeFileSync(file, stringify(config))
   await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?conflict"), /conflicting/)

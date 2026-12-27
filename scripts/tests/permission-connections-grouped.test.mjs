@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -103,6 +103,32 @@ test("owner confirmation survives explicit grants and leaves agent and deny inde
   assert.equal(decide("narta_get").authoritative, true)
   assert.equal(decide("narta_delete").effect, "deny")
   assert.equal(decide("narta-agent_get").effect, "allow")
+})
+
+test("unrelated MCP groups preserve matched files and independent restrictions", async t => {
+  const {root,write,decide,servers} = fixture(t)
+  write("docs","deny: [{tool: docs_delete}]")
+  const defaults = join(root,".muagba/defaults/permissions/mcp")
+  mkdirSync(defaults,{recursive:true})
+  copyFileSync(join(root,".muagba/permissions/mcp/docs.yaml"),join(defaults,"docs.yaml"))
+  write("docs","deny: [{tool: docs_write}]")
+  assert.equal(decide("docs_delete").layer,"defaults")
+  assert.equal(decide("docs_delete").effect,"deny")
+  const base = join(root,".muagba/permissions/base.yaml")
+  const resolve = async () => (await resolveOperation(loadLayers(root,"day"),"docs_read",["*"],"build",async action=>decide(action))).effect
+  for (const effect of ["allow","ask","deny"]) {
+    writeFileSync(base,`version: 1\n${effect}: [{tool: docs_read}]`)
+    assert.equal(await resolve(),effect)
+  }
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,".muagba/local/permissions.yaml"),"version: 1\nallow: [{tool: docs_read}]")
+  assert.equal(await resolve(),"allow")
+  assert.equal(decide("docs_write").effect,"deny")
+  servers[0].status.status = "failed"
+  assert.equal(await resolve(),"ask")
+  servers[0].status.status = "connected"
+  write("docs","rules: []")
+  assert.equal(await resolve(),"ask")
 })
 
 test("group grants require a live matching MCP identity", t => {

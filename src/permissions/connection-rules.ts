@@ -102,7 +102,7 @@ function installedRules(root: string, kind: "mcp" | "plugins", name: string, ide
   // An identity-only supply pins the server but leaves policy untouched.
   // Explicit rules: [] (including 0.7.2) and mismatches still require ask.
   if (kind === "mcp" && saved.pinOnly) return
-  return {file, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
+  return {file, grouped: saved.pinOnly === false, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
 }
 
 function loadRules(file: string, identity?: string) {
@@ -180,6 +180,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     const file = ruleFile(policyRoot, "mcp", name)
     const prefix = namespace(name)
     let rules: Rule[] | undefined
+    let grouped = false
+    let lower: {file:string; rules:Rule[]} | undefined
     let source = file
     let fallback: Effect = "ask"
     let authoritative = false
@@ -197,6 +199,14 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           source += ": идентичность подключения изменилась"
         } else if (saved?.rules) {
           rules = scopedRules(saved.rules, prefix, name)
+          grouped = saved.pinOnly === false
+          if (grouped) {
+            const installed = installedRules(policyRoot, "mcp", name, identity)
+            if (installed) {
+              lower = {file:installed.file, rules:scopedRules(installed.rules, prefix, name)}
+              grouped = installed.grouped
+            }
+          }
           authoritative = true
         } else if (legacy.length) {
           authoritative = true
@@ -205,6 +215,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           const installed = installedRules(policyRoot, "mcp", name, identity)
           if (installed) {
             rules = scopedRules(installed.rules, prefix, name)
+            grouped = installed.grouped
             authoritative = true
             source = installed.file
           } else {
@@ -214,12 +225,14 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           }
         }
       } catch (error) {
+        rules = lower = undefined
+        grouped = false
         fallback = "deny"
         authoritative = true
         source += `: ${error instanceof Error ? error.message : String(error)}`
       }
     }
-    return {name, identity, file, prefix, rules, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
+    return {name, identity, file, prefix, rules, lower, grouped, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
   })
 
   const pluginRules = plugins.flatMap(plugin => {
@@ -245,8 +258,9 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         return {effect:"deny", authoritative:true, source:`неоднозначное имя инструмента ${action}`}
       const server = candidates[0]
       if (server) {
-        const matches = (resources.length ? resources : ["*"]).map(resource =>
-          server.rules && matchingRule(server.rules, action, [resource]))
+        const subjects = resources.length ? resources : ["*"]
+        const primary = subjects.map(resource => server.rules && matchingRule(server.rules, action, [resource]))
+        const matches = primary.map((rule,i) => rule ?? (server.lower && matchingRule(server.lower.rules,action,[subjects[i]])))
         const effects = matches.map(rule => rule?.effect ?? server.fallback)
         const strongest = effects.reduce((a, b) => rank[a] > rank[b] ? a : b)
         const legacy = server.legacy.flatMap(entry => {
@@ -260,9 +274,12 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         // currently hides it. A later role, mode or local rule can replace it.
         const boundary = legacy ?? (!server.canAllow ? {effect:"ask" as const, source:server.source} : undefined)
         const effect = strongest === "allow" && boundary ? boundary.effect : strongest
-        const layer = matches.every(Boolean) ? server.source === server.file ? "connection" : "defaults"
-          : !server.authoritative ? "fallback" : undefined
-        return {effect, source:server.source, authoritative:server.authoritative, layer, boundary}
+        // A grouped profile has no opinion on unrelated tools. A legacy
+        // rules array (including []) retains its mandatory confirmation.
+        const source = primary.some(Boolean) ? server.source : server.lower?.file ?? server.source
+        const layer = matches.every(Boolean) ? source === server.file ? "connection" : "defaults"
+          : !server.authoritative || (server.grouped && server.canAllow && !server.legacy.length) ? "fallback" : undefined
+        return {effect, source, authoritative:server.authoritative, layer, boundary}
       }
       return pluginRules.reduce<ConnectionDecision | undefined>((strictest, plugin) => {
         const rule = plugin.rules && matchingRule(plugin.rules, action, resources)
