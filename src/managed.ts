@@ -163,7 +163,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (choice.writer && !branch) throw new Error("Writer requires an isolated branch")
     if (branch && (!choice.writer || plan.rules.rules.protected.includes(branch)))
       throw new Error("Expected an unprotected writer branch")
-    if (plan.base && !branch?.startsWith("task/")) throw new Error("Writer requires task/<receiver>/<id>")
+    if (plan.base && !plan.taskParent) throw new Error("Writer requires a configured task branch")
     const baseRef = input.base ?? plan.base
     if (!baseRef) throw new Error("Specify the expected Git base")
     const base = git(root, "rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`)

@@ -6,6 +6,7 @@ import { agentDir } from "./config.ts"
 import { checkReportDirectory } from "./shared/runtime-paths.ts"
 import { runScript } from "./adapter.ts"
 import { requiresWriterIsolation } from "./permissions.ts"
+import { isDeliveryTask } from "./branches.ts"
 
 export function shouldGateSession(meta: {parentID?: string; agent?: string}) {
   return !meta.parentID || requiresWriterIsolation(meta.agent ?? "")
@@ -104,7 +105,7 @@ export async function runGate(
     return { ok: true, output: "", durationMs: 0, timedOut: false, code: 0 }
   }
   const before = event === "SubagentStop" && existsSync(join(agentDir(root), "branch-rules.json")) &&
-    git(root, "branch", "--show-current").startsWith("task/") ? treeState(root) : undefined
+    isDeliveryTask(root, git(root, "branch", "--show-current").trim()) ? treeState(root) : undefined
   const result = await run(check, {
     cwd: root,
     timeoutMs,

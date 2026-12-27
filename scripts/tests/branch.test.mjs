@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import {
   BranchRulesError,
   consistencyErrors,
+  isDeliveryTask,
   loadRules,
   matchBranch,
   matchWorktree,
@@ -147,9 +148,15 @@ const policy = {...publication, taskKinds: ["local"], targetKinds: ["receiver"],
 writeFileSync(policyFile, JSON.stringify(policy))
 const customDispatch = branch => planDispatch({branch, agent:"implementer", projectDir:project, pluginRoot:customRoot})
 assert.equal(customDispatch("local-work/feature/demo/t010").base, git("rev-parse","HEAD"))
+assert.equal(customDispatch("local-work/feature/demo/t010").taskParent, "feature/demo")
+assert.equal(customDispatch("feature/demo").taskParent, undefined)
+assert.equal(isDeliveryTask(project,"local-work/feature/demo/t010",customRoot),true)
+assert.equal(isDeliveryTask(project,"task/feature/demo/t010",customRoot),false)
+assert.equal(isDeliveryTask(project,"feature/demo",customRoot),false)
 assert.equal(customDispatch("feature/demo").base, git("rev-parse","develop"))
 assert.throws(() => customDispatch("local-work/feature/other/t010"), BranchRulesError)
 writeFileSync(policyFile, JSON.stringify({...policy, taskKinds: ["typo"]}))
+assert.equal(isDeliveryTask(project,"local-work/feature/demo/t010",customRoot),false)
 assert.throws(() => customDispatch("local-work/feature/demo/t010"), BranchRulesError)
 
 // Битые правила отвергаются, а не принимаются молча.
