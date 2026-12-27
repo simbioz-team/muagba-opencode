@@ -48,6 +48,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "baseInfo",
         "gitReview",
         "chmod",
         "treeOptions",
@@ -122,6 +123,7 @@
         "wrapper"
       ],
       "properties": {
+        "baseInfo": { "$ref": "#/$defs/expression" },
         "gitReview": { "$ref": "#/$defs/expression" },
         "chmod": { "$ref": "#/$defs/expression" },
         "treeOptions": { "$ref": "#/$defs/expression" },

@@ -23,7 +23,6 @@ diagnostics:
   - {"source":"^(?:free(?: -[hmgkw]+)*|vmstat(?: [1-9]\\d? [1-9]\\d?)?|swapon --show|zramctl|pstree -p \\d+)$"}
   - {"source":"^systemd-cgtop -b -n [1-9]\\d?(?: --depth=\\d+)?(?: --order=(?:memory|cpu|tasks|io))?$"}
   - {"source":"^docker image ls --format '\\{\\{\\.Repository\\}\\}:\\{\\{\\.Tag\\}\\}' --filter 'reference=[\\w./:*-]+'$"}
-  - {"source":"^(?:ruff|python3) (?:--version|--help|-V)$"}
   - {"source":"^which(?: [a-zA-Z][\\w.-]*)+$"}
   - {"source":"^git rev-parse (?:--verify )?'(?:HEAD|[\\da-f]{7,64})\\^\\{(?:tree|commit|object)\\}'$"}
   - {"source":"^git (?:branch (?:-a|-r|--list)|tag (?:-l|--list))(?: '(?!-)[\\w*./-]+')*$"}
@@ -41,6 +40,8 @@ diagnostics:
 
 # Именованные проверки. Группы захвата передают аргументы техническому разбору.
 patterns:
+  # Только справка без отдельного допуска inspection. python3 --version входит в $checks.
+  baseInfo: {"source":"^(?:ruff (?:--version|--help|-V)|python3 (?:--help|-V))$"}
   metadataMarker: {"source":"(?:\\.venv|node_modules)"}
   gitReview: {"source":"^git (status|show|diff|log|ls-files|ls-tree)(?: (.*))?$"}
   chmod: {"source":"^chmod +(?:-[Rvcf]+ +)*(?:-- +)?(?:[0-7]{3,4}|[ugoa]*[+=-][rwxXstugo]+(?:,[ugoa]*[+=-][rwxXstugo]+)*)(?: +--)? +(.+)$"}

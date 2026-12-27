@@ -151,3 +151,36 @@ test("V1: argument parsers cannot grant removed inspection entries", async t => 
   assert.equal(inspectionCommand("git log --oneline",repo),true)
   assert.equal(needsApproval(policy,"reviewer","git log --oneline",repo,true),false)
 })
+
+test("V1: broad baseShell is not an alternative to a removed inspection grant", async t => {
+  const commands = [
+    ["docker image inspect *","docker image inspect image --format '{{.Config.User}}'"],
+    ["docker image ls *","docker image ls --format '{{.Repository}}:{{.Tag}}' --filter 'reference=repo/*'"],
+    ["docker ps *","docker ps --format '{{.Names}}'"],
+    ["sed -n *","sed -n '1p'"], ["head *","head -1"], ["tail *","tail -n 2"],
+    ["uv *","uv --version"], ["$checks","python3 --version"],
+  ]
+  for (const removed of [false,true]) {
+    const load = fixture(t,{policy(p) {
+      if (removed) p.inspection = p.inspection.filter(item=>!commands.some(([entry])=>entry===item))
+    }})
+    const {needsApproval,inspectionCommand} = await load("permissions")
+    const {createPermissionHooks} = await load("permission-hooks")
+    const hooks = createPermissionHooks({}, {
+      root:tmpdir(), main:tmpdir(), pluginRoot:repo, permissions:policy, invalidPolicy:()=>false,
+      nightMode:()=>false, compiledPermissions:()=>false, logEvent:()=>{},
+    })
+    for (const [,cmd] of commands) {
+      if (removed) assert.equal(inspectionCommand(cmd,repo),false,cmd)
+      assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),removed,cmd)
+      const event = {action:"shell",agent:"reviewer",resources:[cmd],effect:"allow"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,removed ? "ask":"allow",cmd)
+    }
+    for (const cmd of ["docker stats --no-stream","ruff --version","python3 --help","python3 -V"])
+      assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),false,cmd)
+    const profile = {version:1,profiles:[{roles:["reviewer"],docker:["logs"]}]}
+    assert.equal(needsApproval(profile,"reviewer","docker logs app",repo,true),false)
+    assert.equal(needsApproval(policy,"reviewer","docker logs app",repo,true),true)
+  }
+})

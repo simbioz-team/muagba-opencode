@@ -366,18 +366,29 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (/[\n\r\0]/.test(cmd)) return false
   const raw = cmd.replace(/ +2>&1$/, "")
   const stage = raw.replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
-  // Diagnostic parsers narrow an existing grant, never issue a grant themselves.
   if (stage !== raw && !inspectionGrant(raw)) return false
-  if (!inspectionGrant(stage) && !baseShell.some(pattern=>matches(pattern,stage)) &&
-      !matches(legacy.chmod,stage)) return false
-  if (simpleDiagnostic(stage)) return true
-  if (/^docker stats(?: |$)/.test(stage))
-    return rx.dockerStats.test(stage)
+  // Broad OpenCode grants trigger a recheck, not access to every diagnostic.
+  // Only these base-only operations and explicit profile grants stand alone.
+  const base = baseShell.some(pattern=>matches(pattern,stage))
+  if (base && (rx.baseInfo.test(stage) || rx.dockerStats.test(stage))) return true
   if (stage.startsWith("ruff ")) {
     const m = rx.ruff.exec(stage)
-    return !!m && (hasAccess("ruffWrite",role) || (m[1] === "format" ? m[2] === " --check" : !m[2])) &&
+    return base && !!m && (hasAccess("ruffWrite",role) || (m[1] === "format" ? m[2] === " --check" : !m[2])) &&
       ruffFiles(root,m[3].split(" "))
   }
+  if (stage.startsWith("chmod ")) return matches(legacy.chmod,stage) && hasAccess("chmod",role) &&
+    policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
+  const docker = /^docker (\S+) (.+)$/.exec(stage.trimEnd())
+  if (docker && dockerOps.includes(docker[1])) {
+    if (!base || (legacy.dockerWrite.includes(docker[1]) && !hasAccess("dockerWrite",role))) return false
+    const input = rx.inputFile.exec(stage)
+    if (input?.[1]) return /^(?:-i|--interactive) /.test(input[1]) && !input[1].includes("<") &&
+      tmpFile(policy,role,input[2] ?? input[3]) && diagnosticStage(policy,role,"docker exec "+input[1],root)
+    return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
+      /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
+  }
+  if (!inspectionGrant(stage)) return false
+  if ((base && legacy.checks.includes(stage)) || simpleDiagnostic(stage)) return true
   if (/^opencode(?: |$)/.test(stage)) {
     if (rx.opencode.test(stage)) return true
     return hasAccess("api",role) && rx.opencodeOwner.test(stage)
@@ -421,11 +432,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     return true
   }
   const tmp = rx.inputFile.exec(stage)
-  if (tmp && tmpFile(policy,role,tmp[2] ?? tmp[3])) {
-    if (!tmp[1]) return true
-    if (!/^(?:-i|--interactive) /.test(tmp[1]) || tmp[1].includes("<")) return false
-    return diagnosticStage(policy,role,"docker exec "+tmp[1],root)
-  }
+  if (tmp && !tmp[1] && tmpFile(policy,role,tmp[2] ?? tmp[3])) return true
   if (legacy.pipefail.includes(stage)) return true
   const list = rx.logList.exec(stage)
   if (list && openCodePath(role,list[1],false)) return true
@@ -458,14 +465,6 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
       }
     }
     return true
-  }
-  if (stage.startsWith("chmod ")) return hasAccess("chmod",role) &&
-    policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
-  const docker = /^docker (\S+) (.+)$/.exec(stage.trimEnd())
-  if (docker && dockerOps.includes(docker[1])) {
-    if (legacy.dockerWrite.includes(docker[1]) && !hasAccess("dockerWrite",role)) return false
-    return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
-      /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
   }
   if (/^(?:grep|rg) /.test(stage)) return searchStage(policy,role,root,stage)
   const read = rx.sedRead.exec(stage)
