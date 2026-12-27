@@ -1,9 +1,16 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
 
-type Hook = (event: any, policy?: Decision) => Promise<void>
+type Hook = (event: any, policy?: Decision, consumeConfirmation?: () => boolean) => Promise<void>
+
+// An evaluation alone is not consent: OpenCode also evaluates dry checks.
+function shellKey(session: string, source: any, input: any) {
+  if (!session || !source?.messageID || !source.id || typeof input?.command !== "string") return
+  const fields = Object.keys(input).sort().map(key => [key,input[key]])
+  return createHash("sha256").update(JSON.stringify([session,source.messageID,source.id,fields])).digest("hex")
+}
 // A permissive connection does not veto consent for a later YAML ask.
 // Connection restrictions (including identity checks) remain independent.
 function acceptsSaved(decision: Decision) {
@@ -36,7 +43,8 @@ function provenance(decision?: Decision) {
 export type Monitor = ReturnType<typeof createMonitor>
 export function createMonitor(options: Options) {
   const { main, root, layers, mode, connection } = options
-  const questions = new Map<string, AuditEvent>()
+  const questions = new Map<string, {row:AuditEvent; shell?:string}>()
+  const confirmed = new Set<string>()
   const warn = () => console.warn("MUAGBA: журнал разрешений неполон")
   function record(row: AuditEvent) {
     try {
@@ -78,7 +86,11 @@ export function createMonitor(options: Options) {
           }
         }
         stage = "guard"
-        await next(event, result?.trace.length ? result : undefined)
+        await next(event, result?.trace.length ? result : undefined, () => {
+          const key = !options.projectMode && event.tool === "shell" &&
+            shellKey(event.sessionID,event,event.input)
+          return !!key && confirmed.delete(key)
+        })
       } catch (error) {
         const deferred = mode === "night" && error instanceof Error && /отложен/.test(error.message)
         record({...row, stage, kind: deferred ? "deferred" : stage === "configuration" ? "error" :
@@ -146,12 +158,21 @@ export function createMonitor(options: Options) {
       const row: AuditEvent = {...base(data, data.action, data.resources?.[0]), kind:"question",
         request:data.id, at:event.created, id:event.id}
       if (questions.size >= 4096) questions.delete(questions.keys().next().value!)
-      questions.set(data.id, row)
+      const input = data.metadata?.input
+      const shell = !options.projectMode && data.action === "shell" && data.source?.type === "tool" &&
+          data.resources?.length === 1 && data.resources[0] === input?.command
+        ? shellKey(data.sessionID,data.source,input) : undefined
+      questions.set(data.id, {row,shell})
       record(row)
     } else if (event.type === "permission.replied") {
-      const question = questions.get(data.requestID)
+      const pending = questions.get(data.requestID)
+      const question = pending?.row
       if (question && question.session !== data.sessionID) return
       questions.delete(data.requestID)
+      if (pending?.shell && data.reply === "once") {
+        if (confirmed.size >= 512) confirmed.delete(confirmed.values().next().value!)
+        confirmed.add(pending.shell)
+      }
       record({operation:"unknown", ...question, kind:"answer", session:data.sessionID,
         request:data.requestID, answer:data.reply, at:event.created, id:event.id})
     }

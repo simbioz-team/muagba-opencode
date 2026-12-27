@@ -21,6 +21,19 @@ import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connectio
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 
+const bashApproval = "muagba_bash_operation"
+
+function bashQuestion(stdout: string): string | undefined {
+  if (!stdout.trim()) return
+  let output
+  try { output = JSON.parse(stdout)?.hookSpecificOutput }
+  catch { throw new Error("muagba: guard-bash вернул некорректный JSON") }
+  if (output?.hookEventName !== "PreToolUse" || output.permissionDecision !== "ask" ||
+      typeof output.permissionDecisionReason !== "string" || !output.permissionDecisionReason.trim())
+    throw new Error("muagba: неизвестный ответ guard-bash")
+  return output.permissionDecisionReason
+}
+
 type Options = {
   root: string
   main: string
@@ -50,7 +63,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     {encoding:"utf8",timeout:3000}).split("\0").filter(r=>r.startsWith("worktree ")).map(r=>r.slice(9)))
   const callKey = (session:string, source:any) => JSON.stringify([session,source?.messageID,source?.id])
 
-  const before = async (event: any) => {
+  const before = async (event: any, _policy?: unknown, consumeConfirmation?: () => boolean) => {
     if (invalidPolicy()) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
     const night = await nightMode(event.sessionID)
     if (event.tool === "question" && night) {
@@ -138,10 +151,11 @@ export function createPermissionHooks(ctx: any, options: Options) {
         env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
         timeoutMs: 15_000,
       })
-      if (result.code === 2) {
+      if (result.timedOut || result.code !== 0) {
         logEvent("guard", { hook: "guard-bash", tool: "shell", cwd: workdir, session_id: event.sessionID })
-        throw new Error(result.stderr.trim() || "muagba: command is blocked")
+        throw new Error(result.stderr.trim() || "muagba: guard-bash: command is blocked")
       }
+      const question = bashQuestion(result.stdout)
       // Имя новой ветки — после разбора опасных команд: запрет на ветку
       // не должен прятать запрет на `reset --hard` в той же строке.
       const branchResult = await runScript(join(pluginRoot, "scripts", "branch_guard.sh"), {
@@ -154,9 +168,23 @@ export function createPermissionHooks(ctx: any, options: Options) {
         env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
         timeoutMs: 15_000,
       })
-      if (branchResult.code === 2) {
+      if (branchResult.timedOut || branchResult.code !== 0) {
         logEvent("guard", { hook: "branch-guard", tool: "shell", cwd: workdir, session_id: event.sessionID })
         throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
+      }
+      if (question) {
+        if (night) {
+          noteMorning("shell", [command], event.sessionID, event.agent)
+          throw new Error("muagba night: действие shell отложено до утра")
+        }
+        if (!consumeConfirmation?.()) {
+          await ctx.permission.assert({
+            sessionID:event.sessionID, agent:event.agent,
+            source:{type:"tool", id:event.id, messageID:event.messageID},
+            action:bashApproval, resources:[command], save:[],
+            metadata:{required:true, cwd:resolve(root,input.workdir || "."), reason:question},
+          })
+        }
       }
       if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {
         if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
@@ -203,6 +231,14 @@ export function createPermissionHooks(ctx: any, options: Options) {
     const night = await nightMode(event.sessionID)
     const raw: string[] = (event.resources ?? []).map(String)
     if (event.effect === "deny") return
+    // The SDK applies stored permissions before evaluate. Never inherit
+    // their allow, and never apply a prepared night grant to this question.
+    if (event.action === bashApproval) {
+      event.effect = night ? "deny" : "ask"
+      event.message = `${event.metadata?.reason}\n${event.metadata?.cwd}`
+      if (night) noteMorning("shell", raw, event.sessionID, event.agent)
+      return
+    }
     const restriction = profile?.(event.action, raw)
     if (restriction?.effect === "deny") {
       event.effect = "deny"
