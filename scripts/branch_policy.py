@@ -79,28 +79,51 @@ def protected_push(destinations: set[str], rules: Rules) -> dict | None:
 def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> dict:
     effects = rules.publication["effects"]
     unresolved = effects["unverifiedPush"]
-    if blocked := protected_push(explicit_destinations(args), rules):
+    explicit = explicit_destinations(args)
+    if blocked := protected_push(explicit, rules):
         return blocked
     positional = [a for a in args if not a.startswith("-")]
+    branch = current_branch(cwd)
+
+    def unverified(reason: str) -> dict:
+        # Unsupported options must not turn a known veto into a question.
+        # Never pass them to the Git probe.
+        targets = set(explicit)
+        if branch and (not targets or "HEAD" in targets):
+            targets.add(branch)
+        if veto := protected_push(targets, rules):
+            return veto
+        try:
+            check_remote_head(rules, remote, *targets, cwd=cwd)
+        except (OSError, RulesError) as error:
+            return decision(effects["protectedPush"], f"git push: {error}")
+        return decision(unresolved, reason)
+
     if any(arg.startswith("-") and arg not in rules.publication["probeFlags"] for arg in args) or any(
         spec.startswith(("+", ":")) for spec in positional[1:]
     ):
-        return decision(unresolved, "git push: параметры требуют решения человека")
-    branch = current_branch(cwd)
+        return unverified("git push: параметры требуют решения человека")
+    ambiguous = False
     if not positional:
         for key in ([f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote"]
                     if branch else ["remote.pushDefault"]):
             configured = subprocess.run(["git", "config", "--get", key], cwd=cwd, text=True, capture_output=True)
             if configured.returncode == 0:
                 if configured.stdout.strip() != remote:
-                    return decision(unresolved, f"git push: без вопроса проверяется только remote {remote}")
+                    return unverified(f"git push: без вопроса проверяется только remote {remote}")
                 break
         else:
             # Porcelain identifies the destination ref, not the remote name.
             # Never check a different remote's HEAD for an implicit push.
             remotes = subprocess.run(["git", "remote"], cwd=cwd, text=True, capture_output=True)
-            if remotes.returncode or remotes.stdout.splitlines() != [remote]:
-                return decision(unresolved, f"git push: явно укажите remote {remote}")
+            names = remotes.stdout.splitlines()
+            if remotes.returncode or remote not in names:
+                return unverified(f"git push: явно укажите remote {remote}")
+            ambiguous = len(names) != 1
+            # With multiple remotes and no configured push remote Git uses
+            # origin. Only probe if that is the policy's own remote.
+            if ambiguous and remote != "origin":
+                return unverified(f"git push: явно укажите remote {remote}")
     elif positional[0] != remote:
         return decision(unresolved, f"git push: без вопроса проверяется только remote {remote}")
     try:
@@ -110,7 +133,7 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
-        return decision(unresolved, "git push: не удалось проверить назначение")
+        return unverified("git push: не удалось проверить назначение")
     destinations = {line.split("\t")[1].rsplit(":", 1)[-1]
                     for line in probe.stdout.splitlines() if line.count("\t") >= 2}
     branches = {ref.removeprefix("refs/heads/") for ref in destinations if ref.startswith("refs/heads/")}
@@ -121,9 +144,11 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
     except (OSError, RulesError) as error:
         return decision(effects["protectedPush"], f"git push: {error}")
     if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
-        return decision(unresolved, "git push: Git не подтвердил назначение только в рабочие ветки")
+        return unverified("git push: Git не подтвердил назначение только в рабочие ветки")
     if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
         return decision(effects["invalidDestination"], "git push: назначение не соответствует шаблонам branches")
+    if ambiguous:
+        return decision(unresolved, f"git push: явно укажите remote {remote}")
     return decision(effects["verifiedPush"], "Git подтвердил пуш только в рабочие ветки")
 
 

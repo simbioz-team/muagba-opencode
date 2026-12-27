@@ -165,6 +165,13 @@ class BranchPolicyTest(unittest.TestCase):
 
 
 class GitPush(BranchPolicyTest):
+    def test_implicit_push_cannot_lower_protected_branch_to_ask(self) -> None:
+        fixture = RepoOnBranch("develop")
+        with fixture as repo:
+            fixture.git("remote", "add", "upstream", str(Path(repo).parent / "origin.git"))
+            self.assertEqual(self.verdict("git push", repo), "deny")
+            self.assertEqual(self.verdict("git push --force", repo), "deny")
+
     def test_remote_head_without_delivery(self) -> None:
         fixture = RepoOnBranch("feature/demo")
         with fixture as repo:
@@ -174,6 +181,8 @@ class GitPush(BranchPolicyTest):
             config.write_text(json.dumps(data))
             fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/demo")
             for cmd in ("git push origin feature/demo", "git push", "git push origin feat/x feature/demo",
+                        "git push --force origin feature/demo", "git push --force origin HEAD",
+                        "git push origin +feat/x:feature/demo", "git push origin --delete feature/demo",
                         "git push origin feat/x:refs/heads/feature/demo"):
                 with self.subTest(cmd=cmd):
                     self.assertEqual(self.verdict(cmd, repo), "deny")
