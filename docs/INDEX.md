@@ -13,8 +13,8 @@
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
 | (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
-| docs | 11 | 0 | 0 | 0 | 0 | 0 | 11 |
-| **Итого** | **15** | **0** | **0** | **0** | **0** | **0** | **15** |
+| docs | 11 | 1 | 0 | 0 | 0 | 0 | 12 |
+| **Итого** | **15** | **1** | **0** | **0** | **0** | **0** | **16** |
 
 ## Документы
 
@@ -23,6 +23,7 @@
 | [Конституция MUAGBA](constitution.md) | spec | foundation | active | Обязательные принципы продукта и разработки MUAGBA. | #foundation #architecture |
 | [ADR-0023. Границы настройки и управления мультиагентной разработкой](decisions/adr-0023-muagba-product-boundary.md) | adr | foundation | active | Разделение ответственности MUAGBA и подключённых систем. | #foundation #architecture |
 | [Критерии готовности MUAGBA](definition-of-done.md) | spec | foundation | active | Техническая готовность, подтверждающие результаты и сдача работы. | #foundation #checks |
+| [Управление разрешениями MUAGBA](permissions-management.md) | spec | feature | draft | Проект сводного отчёта, сравнения полномочий при обновлении, ручного редактора и проверки полноты переноса правил. | #permissions #opencode #audit |
 | [Обновление разрешений проекта MUAGBA](permissions-update.md) | spec | feature | active | Ручной и автоматический запуск, согласование изменений полномочий и безопасный откат. | #permissions #opencode |
 | [Разрешения MUAGBA](permissions.md) | spec | feature | active | Правила автономной работы, доступа агентов и проверки ночного режима. | #permissions #night #opencode |
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
