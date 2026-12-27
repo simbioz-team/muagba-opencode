@@ -66,10 +66,28 @@ test ! -f bad
         rules.write_text(json.dumps(data))
         self.cmd("git", "push", "origin", "refs/tags/v1.0.0")
 
-    def test_push_only_protection_allows_local_land(self):
+    def custom_plugin(self):
         plugin = self.path.parent / "plugin"
         shutil.copytree(ROOT / "scripts", plugin / "scripts")
         shutil.copytree(ROOT / "template", plugin / "template")
+        return plugin
+
+    def test_unknown_remote_head_only_blocks_publication(self):
+        plugin = self.custom_plugin()
+        policy = plugin / "scripts/git-publication.json"
+        policy.write_text(json.dumps({**json.loads(policy.read_text()), "requireKnownRemoteHead": True}))
+        delivery = ("python3", str(plugin / "scripts/delivery.py"))
+        task = self.task(1)
+        self.cmd(*delivery, self.target, task)
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD^2"), task.split("@")[1])
+        self.cmd(*delivery, "--push-branch", "--final", fail=True)
+        self.assertFalse(self.cmd("git", "ls-remote", "origin"))
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        self.cmd(*delivery, "--push-branch", "--final")
+        self.assertIn("refs/heads/" + self.target, self.cmd("git", "ls-remote", "origin"))
+
+    def test_push_only_protection_allows_local_land(self):
+        plugin = self.custom_plugin()
         policy = plugin / "scripts/git-publication.json"
         data = json.loads(policy.read_text())
         data["additionalPushProtected"].append(self.target)

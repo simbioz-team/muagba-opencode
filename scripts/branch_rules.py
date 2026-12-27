@@ -150,7 +150,7 @@ def publication_contract(p: dict) -> None:
         scope = fields["prePush"]["properties"]
         if p["prePush"] != {key: rule["const"] for key, rule in scope.items()}:
             raise RulesError(f"{PUBLICATION}: неверный prePush")
-        for key in ("mergeStates", "probeFlags", "worktreeAddModes"):
+        for key in ("mergeStates", "probeFlags", "worktreeAddModes", "worktreeAddFlags"):
             items = fields[key]["items"]
             choices = items["enum"] if "enum" in items else [items["const"]]
             values = p[key]
@@ -535,27 +535,34 @@ def _values(args: list[str], flags: tuple[str, ...]) -> list[str]:
     return out
 
 
-def worktree_add(args: list[str], modes: list[str]) -> list[str]:
+def worktree_add(args: list[str], policy: dict) -> list[str]:
     # Не считать значение --reason или путь после -- режимом создания.
+    modes = policy["worktreeAddModes"]
+    allowed = policy["worktreeAddFlags"]
     names = []
     detached = False
     tokens = iter(args)
     for token in tokens:
         if token == "--":
             break
-        if token == "--reason":
-            next(tokens, None)
-        elif token in ("-b", "-B"):
-            names.append(next(tokens, ""))
-        elif token.startswith(("-b", "-B")):
-            names.append(token[2:])
-        elif token in ("-d", "--detach"):
-            detached = True
-        elif token.startswith("-") and token not in (
-                "-f", "--force", "-q", "--quiet", "--lock", "--track", "--no-track",
-                "--checkout", "--no-checkout", "--guess-remote", "--no-guess-remote"
-        ) and not token.startswith("--reason="):
-            raise RulesError(f"worktree add: неизвестный флаг {token}")
+        if token.startswith("--"):
+            flag = "--reason" if token.startswith("--reason=") else token
+            if flag != "--detach" and flag not in allowed:
+                raise RulesError(f"worktree add: недопустимый флаг {flag}")
+            if token == "--reason":
+                next(tokens, None)
+            elif token in ("--detach", "--no-detach"):
+                detached = token == "--detach"
+        elif token.startswith("-"):
+            # В группе коротких флагов -b/-B забирает остаток или следующий аргумент.
+            for index, option in enumerate(token[1:], 1):
+                if option in ("b", "B"):
+                    names.append(token[index + 1:] or next(tokens, ""))
+                    break
+                if option == "d":
+                    detached = True
+                elif "-" + option not in allowed:
+                    raise RulesError(f"worktree add: недопустимый флаг -{option}")
     if detached and not names and "detach" in modes:
         return []
     if not detached and len(names) == 1 and names[0] and not names[0].startswith("-") and "branch" in modes:
@@ -615,7 +622,7 @@ def created_branches(command: str, strict=False) -> list[str]:
                 names = args[1:2]
         elif sub == "worktree":
             if args[:1] == ["add"]:
-                names = (worktree_add(args[1:], policy["worktreeAddModes"]) if policy
+                names = (worktree_add(args[1:], policy) if policy
                          else _values(args[1:], ("-b", "-B")))
         for name in names:
             if strict and (name != name.strip() or "\n" in name):

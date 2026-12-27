@@ -112,9 +112,6 @@ def deliver(rules, target, branches, final, dry):
             remote = None
         else:
             require(remote in remotes, f"нет remote {remote}")
-            check_remote_head(rules, remote, target)
-            require(git("remote", "get-url", "--push", "--all", remote).count("\n") == 0,
-                    "ожидался один push URL")
     limit = config.get("pushEveryTasks", rules.publication["pushEveryTasks"])
     ref = "refs/heads/" + target
     store = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "muagba-delivery"
@@ -146,8 +143,11 @@ def deliver(rules, target, branches, final, dry):
         require(not remote or len(pending) <= limit,
                 f"порог {limit}: раздели группу у границы публикации")
         publish = remote and (final or len(pending) >= limit)
-        require(not publish or target not in push_protected(rules),
-                f"публикация {target} запрещена")
+        if publish:
+            require(target not in push_protected(rules), f"публикация {target} запрещена")
+            check_remote_head(rules, remote, target)
+            require(git("remote", "get-url", "--push", "--all", remote).count("\n") == 0,
+                    "ожидался один push URL")
         candidate, accepted = integrate(rules, target, branches, state, head, store, dry)
         if dry:
             print(f"{target}: {len(pending)}/{limit}, кандидат {candidate}")

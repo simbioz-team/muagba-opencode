@@ -8,7 +8,7 @@
     "schemaVersion", "defaultRemote", "pushEveryTasks", "landProtected", "additionalPushProtected",
     "requireKnownRemoteHead", "prePush", "mergeDraft", "mergeStates",
     "targetKinds", "taskKinds", "taskPrefix", "guardWithoutProject", "requireReviewApproval",
-    "blockedCommands", "allowHeadRead", "worktreeAddModes", "probeFlags", "effects"
+    "blockedCommands", "allowHeadRead", "worktreeAddModes", "worktreeAddFlags", "probeFlags", "effects"
   ],
   "definitions": {
     "names": {
@@ -84,6 +84,22 @@
       "description": "Разрешённые явные режимы worktree add в delivery; неявное создание ветки запрещено",
       "type": "array", "uniqueItems": true, "items": {"enum": ["branch", "detach"]},
       "default": ["branch", "detach"]
+    },
+    "worktreeAddFlags": {
+      "description": "Дополнительные флаги worktree add; не заменяют обязательный явный режим.",
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": [
+        "-f", "--force", "--no-force", "-q", "--quiet", "--no-quiet", "--lock", "--no-lock",
+        "--reason", "--no-reason", "--track", "--no-track", "--checkout", "--no-checkout",
+        "--guess-remote", "--no-guess-remote", "--relative-paths", "--no-relative-paths",
+        "--no-orphan", "--no-detach"
+      ]},
+      "default": [
+        "-f", "--force", "--no-force", "-q", "--quiet", "--no-quiet", "--lock", "--no-lock",
+        "--reason", "--no-reason", "--track", "--no-track", "--checkout", "--no-checkout",
+        "--guess-remote", "--no-guess-remote", "--relative-paths", "--no-relative-paths",
+        "--no-orphan", "--no-detach"
+      ]
     },
     "blockedCommands": {
       "description": "Прямые команды Git, запрещённые в режиме delivery",

@@ -5,6 +5,12 @@
   "mergeDraft": false,
   "allowHeadRead": true,
   "worktreeAddModes": ["branch", "detach"],
+  "worktreeAddFlags": [
+    "-f", "--force", "--no-force", "-q", "--quiet", "--no-quiet", "--lock", "--no-lock",
+    "--reason", "--no-reason", "--track", "--no-track", "--checkout", "--no-checkout",
+    "--guess-remote", "--no-guess-remote", "--relative-paths", "--no-relative-paths",
+    "--no-orphan", "--no-detach"
+  ],
   "mergeStates": ["CLEAN"],
   "defaultRemote": "origin",
   "pushEveryTasks": 5,

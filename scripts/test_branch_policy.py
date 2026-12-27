@@ -83,6 +83,31 @@ class LegacyPublication(unittest.TestCase):
                     guard(command)
             self.assertEqual(guard("worktree add -b feature/x path"), ["feature/x"])
 
+    def test_worktree_add_options(self):
+        def guard(args):
+            return branch_rules.created_branches("git worktree add " + args, strict=True)
+        for flag in ("--relative-paths", "--no-relative-paths", "--no-force", "--no-quiet",
+                     "--no-lock", "--no-reason", "--no-orphan", "--no-checkout", "--no-track"):
+            with self.subTest(flag=flag):
+                self.assertEqual(guard(flag + " -d path HEAD"), [])
+                self.assertEqual(guard(flag + " -b feature/x path HEAD"), ["feature/x"])
+        self.assertEqual(guard("-qfd path HEAD"), [])
+        self.assertEqual(guard("--no-detach -b feature/x path HEAD"), ["feature/x"])
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        local = self.repo / "policy.json"
+        policy["worktreeAddFlags"].remove("--relative-paths")
+        local.write_text(json.dumps(policy))
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for args in ("--relative-paths -d path HEAD", "-d --no-detach path HEAD",
+                         "--no-lock path HEAD", "--orphan path", "--unknown -d path"):
+                with self.subTest(args=args), self.assertRaises(branch_rules.RulesError):
+                    guard(args)
+            self.assertEqual(guard("--no-lock -b feature/x path HEAD"), ["feature/x"])
+            policy["worktreeAddFlags"].append("--orphan")
+            local.write_text(json.dumps(policy))
+            with self.assertRaises(branch_rules.RulesError):
+                branch_rules.publication_policy()
+
     def test_contract_uses_distribution_schema(self):
         source = json.loads(branch_rules.PUBLICATION_SCHEMA.read_text())
         local = self.repo / "policy.schema.json"
