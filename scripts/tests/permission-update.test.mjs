@@ -5,6 +5,7 @@ import {join,resolve} from "node:path"
 import test from "node:test"
 import {activeTemplate,permissionSupply,updatePlan} from "../../src/permissions/update.ts"
 import {registerPermissionUpdate} from "../../src/permissions/update-command.ts"
+import {readPermissionRules,renderPermissions} from "../../src/permissions-config.ts"
 import {connectionPermissions} from "../../src/permissions/connection-rules.ts"
 import {readSafe} from "../../src/permissions/update-store.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
@@ -122,6 +123,55 @@ test("partial owner selection preserves rejected rules, records history and roll
   assert.equal(replay.display().find(r=>r.label.trim()==="read shared").previous,"Принято")
   updatePlan(root,supply,true).apply()
   assert.equal(readSafe(root,path),manual)
+})
+
+test("first update compares generated defaults with local overrides and a missing wildcard",t=>{
+  const {root,supply,write}=fixture(t)
+  const project='{"permissions":[{"action":"shell","resource":"pwd","effect":"ask"}], "agents":{}}'
+  const base=readPermissionRules(supply.template)
+  const old=renderPermissions(project,base.slice(1),[])
+  write("opencode.jsonc",old)
+  const p=updatePlan(root,supply)
+  const rows=p.display().filter(r=>r.path==="opencode.jsonc")
+  assert.deepEqual(rows.filter(available).map(r=>[r.label,r.before,r.after]),[["База * *","—","allow"]])
+  assert.match(p.conflicts.join(" "),/\* \* → allow/)
+  assert.equal(p.compatible,false)
+  p.commit(false,new Set(p.display().filter(r=>available(r)&&r.path!=="opencode.jsonc")))
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
+  const retry=updatePlan(root,supply)
+  const grant=retry.display().find(r=>r.label==="База * *")
+  assert.equal(grant.previous,"Отклонено")
+  retry.commit(false,new Set([grant]))
+  assert.equal(readSafe(root,"opencode.jsonc"),renderPermissions(project,base,[]))
+  assert.equal(updatePlan(root,supply).pending,false)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
+  for (const edited of [old.replace('"ls *"','"extra"'),old.replace('"deny"','"allow"')]) {
+    write("opencode.jsonc",edited)
+    assert.equal(updatePlan(root,supply).display().filter(r=>r.blocked).length,1)
+  }
+})
+
+test("missing top-level array: preserve agent rules, require boundaries, restore exact bytes",t=>{
+  const {root,supply,write}=fixture(t)
+  const old='{"agents":{"x":{"permissions":[]}}, // keep\r\n}'
+  write("opencode.jsonc",old)
+  const p=updatePlan(root,supply)
+  const rows=p.display().filter(r=>r.path==="opencode.jsonc")
+  assert.ok(rows.length>100 && rows.every(r=>available(r)&&r.before==="—"))
+  assert.throws(()=>p.commit(false,new Set([rows[0]])),/Границы/)
+  assert.equal(readSafe(root,"@state"),null)
+  p.commit(false,new Set())
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
+  const retry=updatePlan(root,supply)
+  retry.commit(false,new Set(retry.display().filter(r=>r.label.startsWith("Границы "))))
+  const text=readSafe(root,"opencode.jsonc")
+  assert.ok(text.startsWith(old.slice(0,-1)))
+  assert.ok(readPermissionRules(text).some(r=>r.effect==="deny"))
+  assert.ok(!readPermissionRules(text).some(r=>r.action==="*"))
+  assert.equal(updatePlan(root,supply).conflicts.length,0)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
 })
 
 test("blocked sources leave independent rows and enable available; rejecting changes writes history only",t=>{
@@ -301,6 +351,12 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   assert.equal(events.at(-1).result,"deferred")
   assert.equal(forms,2)
   assert.equal(readSafe(root,"@state"),null)
+  parentID=undefined
+  reply="apply"
+  write("opencode.jsonc",'{"permissions":[]}')
+  await execute("")
+  assert.match(messages.at(-1),/применено частично[\s\S]*Не применено:[\s\S]*БЛОК.*opencode.jsonc/)
+  assert.equal(readSafe(root,"opencode.jsonc"),'{"permissions":[]}')
   await registerPermissionUpdate(ctx,{...opts,root:join(root,"sibling")})
   await execute("diff")
   assert.match(messages.at(-1),/roles\/reviewer/)
