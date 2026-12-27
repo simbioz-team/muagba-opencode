@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass
 import os
 import re
@@ -9,6 +10,7 @@ import stat
 
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+RENAME_NOREPLACE = 1
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,17 @@ def _unlink(fd, name):
         pass
 
 
+def _publish_new(fd, draft, name):
+    # Linux renameat2 with RENAME_NOREPLACE publishes atomically without
+    # leaving a second hard link if the process dies after publication.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(fd, os.fsencode(draft), fd, os.fsencode(name), RENAME_NOREPLACE) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), name)
+
+
 def replace(root_fd, path, before, after, transaction_id, on_replace=None):
     with parent_directory(root_fd, path, create=after is not None) as (fd, name):
         draft = f".{name}.{transaction_id}.tmp"
@@ -102,6 +115,8 @@ def replace(root_fd, path, before, after, transaction_id, on_replace=None):
                 raise ValueError(f"{path}: файл изменился после проверки")
             if after is None:
                 os.unlink(name, dir_fd=fd)
+            elif before is None:
+                _publish_new(fd, draft, name)
             else:
                 os.replace(draft, name, src_dir_fd=fd, dst_dir_fd=fd)
             if on_replace is not None:

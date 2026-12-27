@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Печатает корень плагина muagba-opencode: env, затем локальный путь из
+# opencode.jsonc проекта. Пусто — не нашли.
+#
+# Нужен скриптам проекта (land, night-switch), которые должны работать и в
+# терминале человека, где MUAGBA_PLUGIN_ROOT не выставлен плагином.
+set -uo pipefail
+if [ -n "${MUAGBA_PLUGIN_ROOT:-}" ] && [ -f "$MUAGBA_PLUGIN_ROOT/scripts/night_switch.py" ]; then
+  printf '%s\n' "$MUAGBA_PLUGIN_ROOT"
+  exit 0
+fi
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+python3 - "$ROOT" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+names = ("opencode.jsonc", "opencode.json", ".opencode/opencode.jsonc", ".opencode/opencode.json")
+for name in names:
+    path = os.path.join(root, name)
+    if not os.path.isfile(path):
+        continue
+    try:
+        text = "\n".join(line for line in open(path, encoding="utf-8").read().splitlines()
+                         if not line.lstrip().startswith("//"))
+        data = json.loads(text)
+    except (OSError, ValueError):
+        continue
+    for item in data.get("plugins") or []:
+        if not isinstance(item, str):
+            continue
+        if item.startswith(("github:", "git+", "@")):
+            continue
+        candidate = item if os.path.isabs(item) else os.path.join(root, item)
+        if os.path.isfile(os.path.join(candidate, "scripts", "night_switch.py")):
+            print(candidate)
+            sys.exit(0)
+PY

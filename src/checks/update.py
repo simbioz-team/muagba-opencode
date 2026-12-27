@@ -235,6 +235,8 @@ def prepare_launcher(root, before, stage, installed, replace_launcher):
     elif (not resolver.mode & 0o100 or sha256(resolver.data).hexdigest() not in
           json.loads((ROOT / "sync/history.json").read_bytes())[RESOLVER]):
         raise ValueError(f"{RESOLVER}: отличается от штатного; согласуйте совместимый резолвер до перехода")
+    elif resolver.data != resolver_template:
+        stage(RESOLVER, resolver_template)
     runtime = resolve_runtime(root, before, resolver_template)
     if current and current.data != launcher:
         if installed and not replace_launcher:

@@ -1,5 +1,4 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import type { ConfigurationDefinition } from "../configuration/index.ts"
@@ -26,9 +25,8 @@ function checksSetup(root: string): ConfigurationSetup {
   const resolver = exists(root, resolverPath)
   const resolverTemplate = read(`../../template/${resolverPath}`)
   if (resolver) {
-    const known: string[] = JSON.parse(read("../../sync/history.json"))[resolverPath] ?? []
     if (!resolver.isFile() || !(resolver.mode & 0o100)
-        || !known.includes(createHash("sha256").update(readFileSync(join(root, resolverPath))).digest("hex"))) {
+        || readFileSync(join(root, resolverPath), "utf8") !== resolverTemplate) {
       throw new Error(`${resolverPath}: отличается от штатного; нужен совместимый резолвер`)
     }
   }

@@ -261,13 +261,21 @@ def test_refuses_a_resolver_pointing_at_another_installation(legacy, tmp_path):
 
 def test_transition_uses_the_verified_installed_package_without_an_environment_override(legacy, draft):
     (legacy / ".opencode/muagba-root").write_text(f"{ROOT}\n")
+    resolver = legacy / ".opencode/plugin-root"
+    original = (ROOT / "tests/fixtures/checks/legacy-plugin-root").read_bytes()
+    resolver.write_bytes(original)
+    resolver.chmod(0o755)
     report = transition(legacy, draft)
     assert report["runtime"] == {"package": str(ROOT), "source": "plugin-root"}
+    assert any(item["path"] == ".opencode/plugin-root" for item in report["files"])
     environment = {key: value for key, value in ENV.items() if key != "MUAGBA_PLUGIN_ROOT"}
     output = subprocess.run([legacy / ".opencode/check.sh", "--explain-json"], cwd=legacy, env=environment,
                             text=True, capture_output=True)
     assert output.returncode == 0, output.stderr
     assert json.loads(output.stdout)["codeConfigured"]
+    token = run(legacy, "preview-rollback")["approval"]
+    run(legacy, "rollback", "--confirm", token)
+    assert resolver.read_bytes() == original
 
 
 @pytest.mark.parametrize("edit", ["after-journal", "first-project-write"])
@@ -304,6 +312,47 @@ sys.exit(update.main(sys.argv[1:]))
     assert result.returncode == 2 and "файл изменился" in result.stderr
     expected, mode = before[".opencode/check.sh"]
     before[".opencode/check.sh"] = (expected + b"# user edit after journal\n", mode)
+    assert files(legacy, include_git=True) == before
+
+
+def test_compensation_does_not_overwrite_a_file_created_after_comparison(legacy, draft):
+    transition(legacy, draft)
+    token = run(legacy, "preview-rollback")["approval"]
+    command = """
+import sys
+from pathlib import Path
+from src.checks import update
+from src.configuration import file_transaction
+project = Path(sys.argv[2])
+launcher = project / ".opencode/check.sh"
+manifest = project / ".muagba/manifest.json"
+replace = update.replace
+publish = file_transaction._publish_new
+edited = False
+def concurrent_launcher_edit(fd, path, *args):
+    global edited
+    if not edited and path != update.PENDING:
+        launcher.write_bytes(launcher.read_bytes() + b"# owner edit\\n")
+        edited = True
+    replace(fd, path, *args)
+def concurrent_manifest_edit(fd, draft, path):
+    if path == "manifest.json":
+        manifest.write_text("owner manifest")
+    publish(fd, draft, path)
+update.replace = concurrent_launcher_edit
+file_transaction._publish_new = concurrent_manifest_edit
+sys.exit(update.main(sys.argv[1:]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-Bc", command, "--project", legacy, "rollback", "--confirm", token],
+        cwd=ROOT, env=ENV, capture_output=True, text=True,
+    )
+    assert result.returncode == 2 and "незавершённое обновление" in result.stderr
+    assert (legacy / ".muagba/manifest.json").read_text() == "owner manifest"
+    assert (legacy / ".opencode/check.sh").read_bytes().endswith(b"# owner edit\n")
+    assert (legacy / ".git" / PENDING).is_file()
+    before = files(legacy, include_git=True)
+    run(legacy, "recover", status=2)
     assert files(legacy, include_git=True) == before
 
 
