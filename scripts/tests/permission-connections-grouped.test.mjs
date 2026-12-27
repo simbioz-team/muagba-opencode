@@ -131,6 +131,31 @@ test("unrelated MCP groups preserve matched files and independent restrictions",
   assert.equal(await resolve(),"ask")
 })
 
+test("six ordered files preserve the last matching decision in all 4096 combinations", async t => {
+  const {root,write,servers,definitions} = fixture(t)
+  const files = ["defaults/permissions/base","permissions/base","permissions/mcp/docs",
+    "permissions/roles/build","permissions/day","local/permissions"]
+  const effects = ["allow","ask","deny"]
+  // Encode the match for each file in one distinct part of the tool name.
+  for (const [i,name] of files.entries()) {
+    const body = effects.map(effect=>`${effect}: [{tool: 'docs_*L${i}${effect}*'}]`).join("\n")
+    if (name === "permissions/mcp/docs") write("docs",body)
+    else {
+      const file = join(root,".muagba",name+".yaml")
+      mkdirSync(dirname(file),{recursive:true})
+      writeFileSync(file,"version: 1\n"+body)
+    }
+  }
+  const layers = loadLayers(root,"day")
+  const connection = connectionPermissions(root,[],servers,definitions)
+  for (let n=0; n<4**files.length; n++) {
+    const choices = files.map((_,i)=>effects[Math.floor(n/4**i)%4])
+    const action = "docs_"+choices.map((effect,i)=>`L${i}${effect ?? "skip"}`).join("_")
+    const result = await resolveOperation(layers,action,["*"],"build",async (a,r)=>connection.decision(a,r))
+    assert.equal(result.effect,choices.filter(Boolean).at(-1) ?? "ask",action)
+  }
+})
+
 test("group grants require a live matching MCP identity", t => {
   const {write, decide, definitions, servers} = fixture(t)
   write("docs", "allow: [{tool: docs_read}]")
