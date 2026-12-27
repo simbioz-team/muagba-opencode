@@ -101,7 +101,7 @@ allow: [{read: '*'}, {shell: 'git status *', effect: deny}]`,
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
-test("personal consent can resolve ask and restrict allow but cannot lift deny", (t) => {
+test("the personal file has the final match, including after deny", (t) => {
   const { root, layer } = project(t);
   layer(
     "permissions/base",
@@ -115,8 +115,59 @@ test("personal consent can resolve ask and restrict allow but cannot lift deny",
   assert.equal(decide("edit", "file").effect, "allow");
   assert.equal(decide("read", ".env").effect, "deny");
   assert.equal(decide("read", "xenv").effect, "allow");
-  assert.equal(decide("shell", "git").effect, "deny");
-  assert.equal(decide("shell", "git").source, ".muagba/permissions/base.yaml");
+  assert.equal(decide("shell", "git").effect, "ask");
+  assert.equal(decide("shell", "git").source, ".muagba/local/permissions.yaml");
+});
+
+test("every pair of file levels uses the later match regardless of effect", (t) => {
+  const { root, layer } = project(t);
+  const files = [
+    "defaults/permissions/base",
+    "permissions/base",
+    null, // resolved connection profile
+    "permissions/roles/build",
+    "permissions/day",
+    "local/permissions",
+  ];
+  const effects = ["allow", "ask", "deny"];
+  const cases = [];
+  const rules = files.map(() => ({ allow: [], ask: [], deny: [] }));
+  for (let i = 0; i < files.length; i++) {
+    for (let j = i + 1; j < files.length; j++) {
+      for (const first of effects) {
+        for (const last of effects) {
+          const resource = `sample-${cases.length}`;
+          rules[i][first].push({ read: resource });
+          rules[j][last].push({ read: resource });
+          const connection = i === 2 ? first : j === 2 ? last : undefined;
+          cases.push({ resource, connection, last, j });
+        }
+      }
+    }
+  }
+  files.forEach((name, i) => {
+    if (name)
+      layer(
+        name,
+        effects.map((e) => `${e}: ${JSON.stringify(rules[i][e])}`).join("\n"),
+      );
+  });
+  const { decide } = loadLayers(root, "day");
+  for (const { resource, connection, last, j } of cases) {
+    const result = decide(
+      "read",
+      resource,
+      "build",
+      connection && {
+        effect: connection,
+        source: "mcp",
+      },
+    );
+    assert.equal(result.effect, last, resource);
+    assert.equal(result.source, j === 2 ? "mcp" : `.muagba/${files[j]}.yaml`);
+    assert.equal(result.trace.length, 2);
+  }
+  assert.equal(cases.length, 135);
 });
 
 test("old launch rules keep literal ? and deny precedence; mixed formats fail", (t) => {

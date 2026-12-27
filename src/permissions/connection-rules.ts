@@ -28,7 +28,15 @@ export type PluginInventory = {
 }
 
 type Effect = Rule["effect"]
-type Decision = {effect: Effect; source: string; authoritative?: boolean}
+export type ConnectionDecision = {
+  effect: Effect
+  source: string
+  authoritative?: boolean
+  // Only ordinary matches participate in file ordering. Identity checks,
+  // missing trust, mandatory confirmations and legacy restrictions do not.
+  layer?: "defaults" | "connection" | "fallback"
+  boundary?: {effect: Effect; source: string}
+}
 const rank = { allow: 0, ask: 1, deny: 2 }
 const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank[b])
 const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
@@ -230,14 +238,15 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         ({kind:"mcp", name, identity, file, status, fallback, canAllow})),
       ...pluginRules.map(({name, identity, file}) => ({kind:"plugin", name, identity, file})),
     ],
-    decision(action: string, resources: readonly string[]): Decision | undefined {
+    decision(action: string, resources: readonly string[]): ConnectionDecision | undefined {
       const candidates = mcp.filter(connection => action.startsWith(connection.prefix))
       if (candidates.length > 1)
         return {effect:"deny", authoritative:true, source:`неоднозначное имя инструмента ${action}`}
       const server = candidates[0]
       if (server) {
-        const effects = (resources.length ? resources : ["*"]).map(resource =>
-          (server.rules && matchingRule(server.rules, action, [resource]))?.effect ?? server.fallback)
+        const matches = (resources.length ? resources : ["*"]).map(resource =>
+          server.rules && matchingRule(server.rules, action, [resource]))
+        const effects = matches.map(rule => rule?.effect ?? server.fallback)
         const strongest = effects.reduce((a, b) => rank[a] > rank[b] ? a : b)
         const legacy = server.legacy.flatMap(entry => {
           // A legacy grant is not an exception to a legacy restriction after migration.
@@ -246,15 +255,21 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           return applicable.map(rule => ({effect:rule.effect, source:entry.file, authoritative:true}))
         }).sort((a, b) => rank[b.effect] - rank[a.effect])[0]
         if (legacy && rank[legacy.effect] >= rank[strongest]) return legacy
-        // A retained rule is not proof that the connection is currently live.
-        const effect = strongest === "allow" && !server.canAllow
-          ? "ask" : strongest
-        return {effect, source:server.source, authoritative:server.authoritative}
+        // Keep the independent minimum even if a stricter file decision
+        // currently hides it. A later role, mode or local rule can replace it.
+        const boundary = legacy ?? (!server.canAllow ? {effect:"ask" as const, source:server.source} : undefined)
+        const effect = strongest === "allow" && boundary ? boundary.effect : strongest
+        const layer = matches.every(Boolean) ? server.source === server.file ? "connection" : "defaults"
+          : !server.authoritative && strongest === "allow" ? "fallback" : undefined
+        return {effect, source:server.source, authoritative:server.authoritative, layer, boundary}
       }
-      return pluginRules.reduce<Decision | undefined>((strictest, plugin) => {
+      return pluginRules.reduce<ConnectionDecision | undefined>((strictest, plugin) => {
         const rule = plugin.rules && matchingRule(plugin.rules, action, resources)
-        if (!rule || (strictest && rank[strictest.effect] >= rank[rule.effect])) return strictest
-        return {effect:rule.effect, source:plugin.source}
+        if (!rule) return strictest
+        const layer = plugin.source === plugin.file ? "connection" : "defaults"
+        if (strictest && (strictest.layer === layer ? rank[strictest.effect] >= rank[rule.effect]
+          : strictest.layer === "connection")) return strictest
+        return {effect:rule.effect, source:plugin.source, layer}
       }, undefined)
     },
   }

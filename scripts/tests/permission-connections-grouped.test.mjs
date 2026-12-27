@@ -4,6 +4,9 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { connectionPermissions } from "../../src/permissions/connection-rules.ts"
+import { connectionGuard, registerConnectionPermissions } from "../../src/permissions/connection-hooks.ts"
+import { loadLayers } from "../../src/permissions/layers.ts"
+import { resolveOperation } from "../../src/permissions/decision.ts"
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "muagba-groups-"))
@@ -19,8 +22,65 @@ function fixture(t) {
     writeFileSync(file, (header ?? `version: 1\nidentity: ${identity}\n`) + body)
   }
   const decide = action => load().decision(action, ["first", "second"])
-  return {write, decide, definitions, servers, plugin}
+  return {root, write, decide, definitions, servers, plugin}
 }
+
+test("ordered files override connection matches, not independent restrictions", async t => {
+  const {root,write,definitions,servers,plugin} = fixture(t)
+  const connection = await registerConnectionPermissions({
+    mcp:{transform:fn=>fn({list:()=>definitions}),list:()=>({data:servers})},
+    plugin:{list:()=>({data:[plugin]})}, command:{transform:fn=>fn({add:()=>{}})},
+  },root,root,[])
+  const guard = connectionGuard(connection)
+  const set = (path,body) => {
+    const file = join(root,path)
+    mkdirSync(dirname(file),{recursive:true})
+    writeFileSync(file,body)
+  }
+  set(".muagba/permissions/base.yaml","version: 1\ndeny: [{tool: docs_read}]\nallow: [{tool: search_read}]")
+  const resolve = async action => (await resolveOperation(loadLayers(root,"day"),action,["*"],"build",connection)).effect
+  assert.equal(await resolve("docs_read"),"deny")
+  for (const effect of ["allow","ask"]) {
+    set("opencode.jsonc",JSON.stringify({permissions:[{action:"docs_read",resource:"*",effect}]}))
+    assert.equal(await resolve("docs_read"),"deny")
+  }
+  set("opencode.jsonc","{}")
+  write("docs","allow: [{tool: docs_read}]\ndeny: [{tool: docs_write}]")
+  assert.equal(await resolve("docs_read"),"allow")
+  assert.equal(await resolve("docs_write"),"deny")
+  write("search","deny: [{tool: search_write}]\nask: [{tool: search_read}]")
+  set("opencode.jsonc",JSON.stringify({permissions:[{action:"search_read",resource:"*",effect:"allow"}]}))
+  const search = await resolveOperation(loadLayers(root,"day"),"search_read",["*"],"build",connection)
+  assert.equal(search.effect,"ask")
+  assert.equal(search.source,join(root,".muagba/permissions/plugins/search.yaml"))
+  assert.deepEqual(search.trace.map(match=>match.effect),["allow","ask"])
+  write("narta","deny: [{tool: narta_write}]")
+  set(".muagba/local/permissions.yaml","version: 1\nallow: [{tool: '*_write'}]")
+  for (const action of ["docs_write","search_write"]) {
+    assert.equal(await resolve(action),"allow")
+    assert.equal(await guard(action,["*"]),undefined)
+  }
+  assert.equal(await resolve("narta_write"),"ask")
+  assert.equal((await guard("narta_write",["*"])).effect,"ask")
+  set("opencode.jsonc",JSON.stringify({permissions:[{action:"docs_write",resource:"*",effect:"ask"}]}))
+  assert.equal(await resolve("docs_write"),"ask")
+  assert.equal((await guard("docs_write",["*"])).effect,"ask")
+  set("opencode.jsonc","{}")
+  servers[0].status.status = "failed"
+  assert.equal(await resolve("docs_write"),"ask")
+  servers[0].status.status = "connected"
+  write("docs","rules: [{action: docs_write, resource: a, effect: deny}]")
+  for (const resources of [["a","b"],["b","a"]]) {
+    const result = await resolveOperation(loadLayers(root,"day"),"docs_write",resources,"build",connection)
+    assert.equal(result.effect,"ask")
+    assert.equal((await guard("docs_write",resources)).effect,"ask")
+  }
+  definitions.get("docs").command = ["replacement"]
+  assert.equal(await resolve("docs_write"),"ask")
+  definitions.get("docs").disabled = true
+  assert.equal(await resolve("docs_write"),"deny")
+  assert.equal((await guard("docs_write",["*"])).effect,"deny")
+})
 
 test("MCP and plugin groups use effect priority regardless of YAML key order", t => {
   const {write, decide, plugin} = fixture(t)

@@ -20,11 +20,16 @@ export async function resolveOperation(layers: Layers, action: string, resources
     const stages = action === "shell" ? shellParts(resource) : [resource]
     for (const subject of new Set([resource, ...stages ?? []])) {
       const binding = await connection?.(action, [subject])
-      let decision = layers.decide(action, subject, role, binding)
+      // An independent restriction cannot replace a stricter file result.
+      const file = binding?.authoritative && !binding.layer ? undefined : binding
+      let decision = layers.decide(action, subject, role, file)
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
-      if (binding?.authoritative && rank[binding.effect] > rank[decision.effect])
-        decision = { ...decision, effect: binding.effect, source: binding.source }
+      const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined
+      if (boundary && boundary.effect !== "allow" && rank[boundary.effect] >= rank[decision.effect]) {
+        const {effect,source} = boundary
+        decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
+      }
       if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (!result || rank[decision.effect] > rank[result.effect] ||

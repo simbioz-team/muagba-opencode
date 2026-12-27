@@ -23,14 +23,14 @@ function fixture(t) {
   const write = (file,text)=>fs.writeFileSync(join(root,file),text)
   fs.mkdirSync(join(root,".muagba/permissions"),{recursive:true})
   fs.mkdirSync(join(root,".muagba/local"))
-  write(".muagba/permissions/base.yaml","version: 1\ndeny: [{edit: protected}]\n")
+  write(".muagba/permissions/base.yaml","version: 1\ndeny: [{edit: protected}, {edit: other}]\n")
   write(".muagba/local/permissions.yaml","version: 1\nallow: [{edit: protected}]\n# private-secret\n")
   const supply = permissionSupply(pluginRoot,[])
   write("opencode.jsonc",supply.template)
   return {root,write,supply}
 }
 
-test("installed boundaries, both modes, role, personal veto, rollback and pause",t=>{
+test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{
   const {root,supply,write} = fixture(t)
   const next = structuredClone(supply)
   next.template = next.template.replace('"resource": "pwd", "effect": "allow"','"resource": "pwd", "effect": "deny"')
@@ -45,7 +45,10 @@ test("installed boundaries, both modes, role, personal veto, rollback and pause"
   assert.equal(pwd(),"deny")
   for (const mode of ["day","night"]) {
     const policy = loadLayers(root,mode)
-    assert.equal(policy.decide("edit","protected","reviewer").effect,"deny")
+    const decision = policy.decide("edit","protected","reviewer")
+    assert.equal(decision.effect,"allow")
+    assert.equal(decision.source,".muagba/local/permissions.yaml")
+    assert.equal(policy.decide("edit","other","reviewer").effect,"deny")
     assert.equal(policy.decide("edit","code","reviewer").effect,"deny")
     assert.equal(policy.decide("edit","night","build").effect,mode==="night"?"deny":"ask")
   }

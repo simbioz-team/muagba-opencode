@@ -11,19 +11,18 @@
 синтетическими данными должен быть отдельным для каждого примера.
 Полученные ответы — только результат `resolveOperation` до остальных хуков.
 
-| Проект | Роль | Личное | Получено | Предложено |
+| Проект | Роль | Личное | 0.7.3 | По решению от 27 декабря |
 |---|---|---|---|---|
 | обычный deny | allow | — | allow | allow |
-| ask с обязательным подтверждением | — | allow | allow | ask |
-| deny | — | allow | deny | deny |
-| allow | deny | allow | deny | deny |
+| ask | — | allow | allow | allow |
+| deny | — | allow | deny | allow |
+| allow | deny | allow | deny | allow |
 
 Первый пример соответствует [согласованной модели](T-2614-permissions.md):
 роль может изменить обычное решение. Обязательный запрет проверяется отдельно.
 В старой схеме `ask` не имеет отдельного признака обязательности в группе
-YAML. Второй пример показывает последствие, если трактовать его как
-обязательный. Тип ограничения должен определяться по источнику и утверждённой
-политике. Автоматически приписывать всем старым `ask` одинаковый смысл нельзя.
+YAML. Во втором примере действует только порядок файлов, включая личный.
+Обязательное подтверждение среды проверяется отдельно.
 
 ```js
 import {loadLayers} from './src/permissions/layers.ts'
@@ -85,14 +84,16 @@ assert resource('allow',[project(['deny','allow']),'deny'],True) == 'deny'
 assert resource('allow',[project(['allow']),'mandatory'],True) == 'ask'
 assert resource('allow',['mandatory'],True,False) == 'deny'
 assert operation([],False) == operation([],True) == 'deny'
-assert resource('allow',[project(['consent']),'allow'],False) == 'ask'
+assert resource('allow',[project(['consent','allow'])],False) == 'allow'
+assert resource('allow',[project(['deny','consent'])],False) == 'ask'
+assert resource('allow',[project(['deny'])],True) == 'deny'
 assert resource('allow',[project([])],True) == 'allow'
 assert operation([resource('allow',['consent'],s) for s in [True,False]],False) == 'ask'
 count = 0
 for native,limits,saved,night,other,enforceable in product(
         effects, product(['allow','consent','mandatory','deny'], repeat=4),
         flags, flags, effects, flags):
-    # Итог проекта, обязательная граница, подключение, личное ограничение.
+    # Итог шести файлов, обязательная граница, идентичность, внешняя политика.
     # other — независимо проверенный второй ресурс или этап команды.
     first = resource(native,limits,saved,enforceable)
     result = operation([first,other],night)

@@ -3,10 +3,31 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { readIntegrationPermissionLayers } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
-import { connectionPermissions, matchingRule, type McpDefinition } from "./connection-rules.ts"
+import { connectionPermissions, matchingRule, type ConnectionDecision, type McpDefinition } from "./connection-rules.ts"
 
 export type ResolveConnection = (action: string, resources: readonly string[]) =>
-  Promise<{ effect: Rule["effect"]; source: string; authoritative?: boolean } | undefined>
+  Promise<ConnectionDecision | undefined>
+
+// The monitor has already applied ordinary file matches in order. The
+// downstream hooks still need live identity, native and mandatory checks.
+export function connectionGuard(connection: ResolveConnection): ResolveConnection {
+  return async (action, resources) => {
+    let question: ConnectionDecision | undefined
+    let grant: ConnectionDecision | undefined
+    let covered = true
+    for (const resource of resources.length ? resources : ["*"]) {
+      const result = await connection(action, [resource])
+      const guard = !result?.layer ? result
+        : result.boundary ? {...result.boundary, authoritative:true}
+        : result.effect === "allow" ? result : undefined
+      if (guard?.effect === "deny") return guard
+      if (guard?.effect === "ask" && (!question || guard.authoritative)) question = guard
+      if (guard?.effect === "allow") grant = guard
+      else covered = false
+    }
+    return question ?? (covered ? grant : undefined)
+  }
+}
 
 export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "command" | "mcp" | "plugin" | "session">,
     root: string, main: string, template: readonly Rule[]) {
@@ -35,10 +56,14 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
       // ambiguous or was replaced, and where the owner chose a bound YAML rule.
       const projectRule = native && matchingRule(native.project.filter(rule =>
         rule.action !== "*" || rule.resource !== "*"), action, resources)
+      if (projectRule?.effect === "ask" && current?.layer)
+        return {...current, effect:current.effect === "deny" ? "deny" : "ask",
+          boundary:{effect:"ask", source:config}, authoritative:true}
       if (projectRule && (projectRule.effect === "deny" ||
           (projectRule.effect === "ask" && current?.effect !== "deny") ||
-          (projectRule.effect === "allow" && !current?.authoritative && current?.effect !== "deny")))
-        return {effect:projectRule.effect, source:config, authoritative:projectRule.effect !== "allow"}
+          (projectRule.effect === "allow" && !current?.layer && !current?.authoritative && current?.effect !== "deny")))
+        return {effect:projectRule.effect, source:config, authoritative:projectRule.effect !== "allow",
+          layer:projectRule.effect === "allow" ? "fallback" : undefined}
       if (current) return current
       if (cached)
         return {effect:"ask", source:`${config}: устаревшая сгенерированная копия`, authoritative:true}

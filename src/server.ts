@@ -203,7 +203,7 @@ export default Plugin.define({
       invalidPolicy: () => invalidPolicy,
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, profile, noteMorning, connection,
+      nightMode, profile, noteMorning, connection:policy.guard,
       logEvent: (event, extra) => {
         if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
           logEvent(event, extra)
@@ -588,7 +588,7 @@ export default Plugin.define({
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, profile, connection, defer: noteMorning, monitor: policy.monitor })
+          night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
       } catch {
         invalidPolicy = true
       }

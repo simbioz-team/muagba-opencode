@@ -3,7 +3,7 @@ import { createAudit, type AuditFilters } from "./audit.ts"
 import { policyForLaunch, resolveOperation } from "./decision.ts"
 import { createMonitor } from "./monitor.ts"
 import { savedByService } from "./live-saved.ts"
-import type { ResolveConnection } from "./connection-hooks.ts"
+import { connectionGuard, type ResolveConnection } from "./connection-hooks.ts"
 import type { Binding, Usage } from "../usage.ts"
 import type { usageService } from "../usage/service.ts"
 import type { RuntimePaths } from "../shared/runtime-paths.ts"
@@ -78,5 +78,6 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
       },
     })
   })
-  return {monitor, ...policy}
+  const guard = policy.layers && options.connection ? connectionGuard(options.connection) : options.connection
+  return {monitor, ...policy, guard}
 }
