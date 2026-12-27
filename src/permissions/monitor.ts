@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { resolve } from "node:path"
 import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
@@ -7,6 +8,10 @@ type Hook = (event: any, policy?: Decision, consumeConfirmation?: () => boolean,
 
 function invocation(session: string, source: any) {
   if (session && source?.messageID && source.id) return JSON.stringify([session,source.messageID,source.id])
+}
+
+function receipt(command: string, cwd: string) {
+  return createHash("sha256").update(JSON.stringify([command,cwd])).digest("hex")
 }
 
 // An evaluation alone is not consent: OpenCode also evaluates dry checks.
@@ -103,7 +108,7 @@ export function createMonitor(options: Options) {
         // completed one-shot assertion to the same call and exact command.
         if (approved && call && typeof event.input?.command === "string") {
           if (receipts.size >= 512) receipts.delete(receipts.keys().next().value!)
-          receipts.set(call,event.input.command)
+          receipts.set(call,receipt(event.input.command,resolve(root,event.input.workdir || ".")))
         }
       } catch (error) {
         const deferred = mode === "night" && error instanceof Error && /отложен/.test(error.message)
@@ -120,7 +125,13 @@ export function createMonitor(options: Options) {
       const row = base(event, event.action, resources[0])
       const original = event.effect
       const call = event.action === "shell" && event.source?.type === "tool" && invocation(event.sessionID,event.source)
-      const approved = call && resources.length === 1 && receipts.get(call) === resources[0]
+      const input = event.metadata?.input
+      // The native shell assertion can omit input. Only infer the default
+      // directory in that case; never reuse an approval from another cwd.
+      const cwd = input?.workdir ?? event.metadata?.cwd ?? "."
+      const approved = call && resources.length === 1 && typeof cwd === "string" &&
+        (!input || input.command === resources[0]) &&
+        receipts.get(call) === receipt(resources[0],resolve(root,cwd))
       if (call) receipts.delete(call)
       let result: Decision | undefined
       let source = "opencode"

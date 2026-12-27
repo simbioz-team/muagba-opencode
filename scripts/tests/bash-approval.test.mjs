@@ -59,8 +59,8 @@ test("real guard asks once for this call even with native allow; no command is e
 
 test("a Bash approval covers only the next matching native request and never overrides deny", async t => {
   const {before, evaluate} = fixture(t)
-  async function check(effect, expected, resources = [command], origin = source) {
-    const request = {sessionID:"s", source:origin, action:"shell", resources, effect}
+  async function check(effect, expected, resources = [command], origin = source, input = event.input) {
+    const request = {sessionID:"s", source:origin, action:"shell", resources, effect, metadata:{input}}
     await evaluate(request)
     assert.equal(request.effect,expected)
   }
@@ -73,6 +73,9 @@ test("a Bash approval covers only the next matching native request and never ove
   await check("ask","ask")
   await before(event)
   await check("ask","ask",[command,"other"])
+  await check("ask","ask")
+  await before(event)
+  await check("ask","ask",[command],source,{command,workdir:"other"})
   await check("ask","ask")
 })
 
