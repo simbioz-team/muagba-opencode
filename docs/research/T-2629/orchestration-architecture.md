@@ -3,7 +3,7 @@ title: "Целевая архитектура оркестрации MUAGBA"
 scope: product
 type: design
 tier: feature
-status: draft
+status: active
 updated: 2026-12-27
 tags: [orchestration, opencode, architecture]
 summary: "Единый вход для делегирования, границы Narta и OpenCode, контроль полномочий, восстановление и проверка результата."
