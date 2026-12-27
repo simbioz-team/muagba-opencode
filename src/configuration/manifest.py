@@ -59,8 +59,14 @@ def require_configuration_schema(manifest, file, installed_version, supported_ve
     version = manifest["muagbaVersion"]
     if installed_version != version:
         current, configured = parse_version(installed_version), parse_version(version)
+        compatible = False
+        if current and configured and current[:2] != configured[:2]:
+            matrix = json.loads(Path(__file__).with_name("compatibility.json").read_text(encoding="utf-8"))
+            target, source = (".".join(map(str, v[:2])) for v in (current, configured))
+            supported = matrix.get(target, {}).get(source, {}).get(file)
+            compatible = supported is not None and supported == manifest["schemaVersions"].get(file)
         if (not current or not configured or current[0] != configured[0] or current < configured
-                or (current[0] == 0 and current[1] != configured[1])):
+                or (current[0] == 0 and current[1] != configured[1] and not compatible)):
             raise ValueError(f"{file}: MUAGBA {installed_version} несовместима с конфигурацией {version}")
     schema_version = manifest["schemaVersions"].get(file)
     if schema_version not in supported_versions:
