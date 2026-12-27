@@ -52,6 +52,20 @@ class TemplatePermissionsTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "allow")
 
+    def test_resource_and_service_diagnostics(self):
+        for cmd in ("df", "df -h .", "free -m", "uptime", "nproc --all",
+                    "git ls-tree -r HEAD", "git check-ignore -v docs/test.md"):
+            self.assertEqual(by_rules(cmd, self.rules)[0], "allow", cmd)
+        for prefix in ("systemctl ", "systemctl --user "):
+            for args in ("status", "status demo.service --no-pager", "list-timers",
+                         "is-active demo.service", "list-units --no-legend",
+                         "show demo.slice -p TasksCurrent -p MemoryCurrent"):
+                self.assertEqual(by_rules(prefix + args, self.rules)[0], "allow", args)
+            for args in ("stop demo", "restart demo", "set-property demo MemoryMax=1G",
+                         "show demo", "show-environment", "edit demo"):
+                self.assertEqual(by_rules(prefix + args, self.rules)[0], "ask", args)
+        self.assertEqual(by_rules("df -h", [*self.rules, ("df *", "deny")])[0], "deny")
+
     def test_repository_and_docker_diagnostics(self):
         for command in (
             "cat -n compose.yaml; cat .dockerignore deploy/Dockerfile; "

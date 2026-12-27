@@ -1,4 +1,30 @@
 version: 1
+diagnostics:
+  - df *
+  - free *
+  - uptime *
+  - nproc *
+  - git check-ignore *
+serviceQueries: [status, is-active, is-enabled, is-failed, list-units, list-unit-files, list-timers]
+serviceProperties:
+  - ActiveState
+  - SubState
+  - LoadState
+  - UnitFileState
+  - MainPID
+  - ControlGroup
+  - Result
+  - NRestarts
+  - CPUQuotaPerSecUSec
+  - CPUUsageNSec
+  - TasksCurrent
+  - TasksMax
+  - MemoryCurrent
+  - MemoryPeak
+  - MemoryHigh
+  - MemoryMax
+  - MemorySwapCurrent
+  - MemorySwapMax
 common:
   - node *
   - narta-mcp *

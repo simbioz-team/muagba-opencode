@@ -22,6 +22,25 @@ function fixture(t, policy, extra = {}) {
   return {root,monitor,audit}
 }
 
+test("service diagnostics validate all properties without overriding native restrictions",async t=>{
+  for (const projectMode of [true,false]) {
+    const {monitor}=fixture(t,undefined,{projectMode})
+    const evaluate=monitor.evaluate(async()=>{})
+    for (const [command,expected] of [
+      ["systemctl --user show demo.slice -p TasksCurrent -p MemoryCurrent","allow"],
+      ["systemctl status demo.service --no-pager","allow"],
+      ["systemctl --user show demo -p ActiveState,Environment","ask"],
+      ["systemctl show demo -p MemoryPeak -p EnvironmentFiles","ask"],
+      ["systemctl show demo -p MemoryCurrent --property=","ask"],
+      ["systemctl --user show demo -p TasksCurrent --host=remote","ask"],
+    ]) for (const effect of ["allow","ask","deny"]) {
+      const event={sessionID:"s",agent:"build",action:"shell",resources:[command],effect}
+      await evaluate(event)
+      assert.equal(event.effect,effect==="allow"?expected:effect,command)
+    }
+  }
+})
+
 async function project(t, yaml, extra) {
   const {root,monitor,audit} = fixture(t,yaml,extra)
   const hooks = {}
@@ -38,6 +57,13 @@ async function project(t, yaml, extra) {
   }
   return {check,audit,hooks,requests:()=>requests}
 }
+
+test("project hook accepts approved service and disk checks without another prompt",async t=>{
+  const {check}=await project(t)
+  for (const command of ["df -h .","systemctl --user show demo.slice -p MemoryPeak -p TasksCurrent",
+    "systemctl status demo.service","systemctl --user list-units --no-legend"])
+    assert.deepEqual(await check("shell",command),[0,"allow"],command)
+})
 
 test("saved MCP consent covers a YAML ask only behind a permissive connection",async t=>{
   let binding = "allow", saved = true
