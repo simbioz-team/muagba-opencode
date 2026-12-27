@@ -19,6 +19,15 @@
 
 ### Повторная проверка A22
 
+В `permissions.ts` общий разбор Git допускал `status` даже после удаления
+из `gitReview`. В `legacy/shell.yaml` группа `gitGeneric` ограничивает
+этот путь остальными командами. Параметры `git log -G/-S`, `git ls-tree
+--format` и `rg -g/--glob` проверяют `logOptions`, `treeOptions` вместе
+с `gitFormat` и `searchOptions` соответственно. В
+`legacy-shell-config.test.mjs` тесты заменяют выражения на несовпадающие
+и сравнивают результат со штатным. При добавлении `README` в
+`protectedPath` проверяются также `cat README.md` и `git show HEAD:README.md`.
+
 На `ba31d65` запрет `docs_write` в группе MCP превращал `docs_read`
 из разрешённого действия в вопрос. В `connection-rules.ts` несовпадение
 групп теперь сохраняет решение других файлов. Когда ни один файл не
@@ -32,6 +41,27 @@
 в `tools.writes` все встроенные операции записи. В
 `project-permissions.test.mjs` проверены отказ при исключении каждой
 операции и поддержка дополнительного инструмента.
+
+`routing.ts` и проверка дочерней сессии в `server.ts` используют группы
+`legacy/policy.yaml`. Для автономной диагностики `setup_state.py` читает
+`legacy/plugin-readers.generated.json` и сверяет хеш политики. После
+правки политики поставщик выполняет `node scripts/plugin-readers.mjs --build`;
+проверка без `--build` выявляет расхождения. `orchestrator.test.mjs`
+меняет роли и проверяет отказ при недостоверном снимке.
+
+В `project-permission-hooks.ts` результат `ask` проверки публикации
+участвует в решении до запуска команды. `project-permissions.test.mjs`
+проверяет один вопрос днём и отложенное действие ночью. В версии 2
+`scripts/git-publication.json` заданы `mergeStates`, `mergeDraft`,
+`requireKnownRemoteHead` и `prePush`. `test_branch_policy.py` и
+`tests/test_delivery.py` в `scripts/` проверяют состояния PR, ветки,
+отказ для тегов и работу без `delivery`. Схема и валидатор ограничивают
+допустимые значения: разрешить черновик или произвольную ссылку нельзя.
+
+Для расчёта изменения полномочий MCP `update.ts` вызывает тот же
+`profileFallback`, что и обработчик. `permission-update.test.mjs` проверяет:
+при существующей проектной группе установка привязки показывает `ask → ask`,
+что совпадает с результатом после применения.
 
 ### Подтверждение Bash
 

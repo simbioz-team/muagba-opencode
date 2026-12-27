@@ -11,6 +11,8 @@ import { createPermissionHooks } from "../../src/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
+import { createMonitor as permissionMonitor } from "../../src/permissions/monitor.ts"
+import { policyForLaunch as launchPolicy } from "../../src/permissions/decision.ts"
 
 const policy = parseProjectPermissions({
   version: 2,
@@ -583,6 +585,33 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   await assert.rejects(shell(missing, checkout, "allow"), /до утра/)
   assert.deepEqual(deferred, [missing])
   assert.deepEqual(prompts, [missing, both])
+})
+
+test("V2 YAML grants cannot suppress a Git question or veto, even after a saved answer", async t => {
+  const {root} = fixture(t)
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),'version: 1\nallow: [{shell: "*"}]\n')
+  writeFileSync(join(root,".opencode/branch-rules.json"),JSON.stringify({
+    protected:["main","develop"],branches:{feature:"feature/<key>"},key:"[a-z]+",
+    worktrees:{agent:[],task:[],legacy:[]},
+  }))
+  const command = "gh pr create --head feature/demo --base develop"
+  const prompts = []
+  const hooks = {}
+  const hook = (name,fn)=>{ hooks[name]=fn }
+  const options = {root,main:root,mode:"day",night:()=>false,projectMode:true,
+    ...launchPolicy(root,"day"),metadata:()=>({}),write:()=>{},saved:()=>true}
+  assert.equal(options.layers.decide("shell",command,"build").effect,"allow")
+  await registerProjectPermissions({tool:{hook},session:{hook},shell:{hook},
+    permission:{hook,assert:request=>prompts.push(request)}},{
+    ...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options),
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]}),
+  })
+  const before = (id,command)=>hooks["execute.before"]({tool:"shell",input:{command},
+    sessionID:"fixture",agent:"build",id,messageID:"message"})
+  await before("1",command)
+  await assert.rejects(before("2","git push origin HEAD:main"),/branch_policy/)
+  assert.deepEqual(prompts.map(({resources,save})=>({resources,save})),[{resources:[command],save:[]}])
 })
 
 test("the shell cannot write protected files or see the neighboring directory", t => {
