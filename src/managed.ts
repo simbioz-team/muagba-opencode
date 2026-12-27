@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { randomInt } from "node:crypto"
+import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { planDispatch } from "./branches.ts"
 import { workerPermissions } from "./permissions/delegation.ts"
@@ -12,6 +12,7 @@ import {
   type RoutingSelection, type Settings,
 } from "./orchestration/configuration.ts"
 import { executionReport } from "./orchestration/report.ts"
+import { correlate, transcript } from "./orchestration/history.ts"
 import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
@@ -116,15 +117,17 @@ export function directDispatch(ctx: any, root: string, engine?: Engine) {
   }
 }
 
-export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false) {
+export function managed(ctx: any, root: string, models: () => Promise<any[]>, rolePolicy = false,
+                        main = root, history = transcript) {
   const dir = join(root, ".opencode")
   const engine = orchestration(dir, runtimePaths(root))
   // Keep the worker bindings and lifecycle hooks even if configuration is
   // missing or invalid after a worker was started.
-  if (!engine.hasState() && !existsSync(legacyRoutingFile(root)) && !hasOrchestrationOverrides(root)) return
-  const settings = () => readOrchestrationSettings(root)
+  const required = () => readOrchestrationSettings(main)?.managed === true
+  if (!engine.hasState() && !existsSync(legacyRoutingFile(root)) && !hasOrchestrationOverrides(root) && !required()) return
+  const settings = () => readOrchestrationSettings(required() ? main : root)
   const routing = (configured?: Settings): RoutingSelection => {
-    const selected = effectiveRouting(root, configured)
+    const selected = effectiveRouting(required() ? main : root, configured)
     if (!selected) throw new Error("Missing routing policy: configure YAML presets or .opencode/routing.json")
     return selected
   }
@@ -144,7 +147,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       throw new Error("Both coordinators must belong to this location")
     if (original.parentID || isBusy(original) || !["interrupted", "failed"].includes(original.outcome))
       throw new Error("Previous coordinator is not stopped with an interrupted or failed outcome")
-    engine.recoverCoordinator(input, previous, coordinator)
+    return engine.recoverCoordinator(input, previous, coordinator)
   }
   async function dispatch(input: any, coordinator: string, configured: Settings | undefined, selected: RoutingSelection) {
     if (!input.prompt?.trim()) throw new Error("Missing assignment prompt")
@@ -181,7 +184,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       selected.policy, catalog, configured, target.attempts.length, processOwner()))
     const patch = (changes: Partial<typeof attempt>) =>
       engine.patch(input, coordinator, input.step, attempt.number, changes)
-    let prompted = false
+    const id = "msg_" + randomUUID().replaceAll("-", "").slice(0,26)
+    let destination: string | undefined
     try {
       const {directory} = await ctx.worktree.create({ projectID, name: plan.worktree, from: root })
       function verifyTree() {
@@ -210,9 +214,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       verifyTree()
       if (git(directory, "rev-parse", "HEAD") !== base || git(directory, "branch", "--show-current") !== (branch ?? ""))
         throw new Error("Wrong dispatch branch or base")
-      patch({status: "running"})
-      prompted = true
-      await ctx.session.prompt({sessionID, text: [
+      const text = [
         `${input.task}/${input.step}: ${target.title}`, `Base: ${base}`,
         `Risk: ${target.risk.join(", ") || "none"}`, `Resources: ${target.resources?.join(", ") ?? "read only"}`,
         input.prompt,
@@ -223,30 +225,83 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             : "Do not reuse previous verification; run the applicable checks again and report what cannot be checked.",
         ] : []),
         "Return evidence, commit if changed, checks and unresolved blockers.",
-      ].join("\n")})
-      return json({sessionID, step: target.id, attempt: attempt.number, directory, branch, base, ...choice})
+      ].join("\n")
+      engine.send(input, coordinator, sessionID, attempt.number, text, id)
+      destination = sessionID
+      await ctx.session.prompt({sessionID, id, text, metadata:{dispatch:id}})
+      await transaction(() => engine.acknowledge(sessionID,id,"sent"))
+      return json({sessionID, dispatch:id, step: target.id, attempt: attempt.number, directory, branch, base, ...choice})
     } catch (error) {
       // A lost prompt acknowledgement does not prove the worker stopped.
-      await transaction(() => patch(prompted && !rejectedPrompt(error) ? {reason: "delivery-uncertain"} :
-        {status: "failed", ended: Date.now(), reason: String(error)}))
+      if (destination) {
+        await transaction(() => engine.acknowledge(destination!,id,rejectedPrompt(error) ? "rejected" : "uncertain",String(error)))
+      } else {
+        await transaction(() => patch({status: "failed", ended: Date.now(), reason: String(error)}))
+      }
       throw error
     }
+  }
+  async function followUp(input:any, coordinator:string) {
+    const run = engine.control(input,coordinator,"status",input)
+    const target = run.steps.find(s => s.id === input.step)
+    const a = target?.attempts.at(-1)
+    const d = a?.dispatches?.at(-1)
+    const configured = settings()
+    if (!configured?.managed || !run.managed || !target || !a?.sessionID || !a.directory ||
+        !d || d.id !== input.previousDispatch || a.number !== input.attempt ||
+        a.status !== "checking" || !input.prompt?.trim()) throw new Error("Expected current verified dispatch and prompt")
+    const sessionID = a.sessionID
+    const parent = await getSession(coordinator)
+    const child = await getSession(sessionID)
+    const selected = routing(configured)
+    const choice = route(selected.policy,await models(),target,target.attempts.at(-2)?.reason === "repeated-defect",
+      undefined,configured.roles)
+    if (parent.parentID || parent.location?.directory !== root || child.id !== sessionID ||
+        child.parentID !== coordinator || child.agent !== a.route.agent || choice.agent !== child.agent ||
+        modelName(choice.model) !== modelName(child.model) || modelName(child.model) !== modelName(a.route.model) ||
+        child.location?.directory !== a.directory || !worktrees(root).includes(a.directory) ||
+        git(a.directory,"rev-parse","HEAD") !== a.head || treeState(a.directory).dirty ||
+        git(a.directory,"branch","--show-current") !== (a.branch ?? "")) throw new Error("Worker context changed")
+    const verify = await prepareLocation(ctx,root,a.directory,child.agent,undefined,modelName(child.model),selected)
+    await verify(child,coordinator)
+    const last = correlate(await history(sessionID),a.dispatches!)
+    const actual = await getSession(sessionID)
+    if (isBusy(actual) || actual.outcome !== "succeeded" || last?.answer !== d.answerID ||
+        last?.outcome !== "succeeded") throw new Error("Reconcile worker before continuing")
+    const id = "msg_" + randomUUID().replaceAll("-","").slice(0,26)
+    engine.send(input,coordinator,sessionID,a.number,input.prompt,id,{previous:d.id,policy:selected.policy,settings:configured})
+    try {
+      await ctx.session.prompt({sessionID,id,text:input.prompt,metadata:{dispatch:id}})
+    } catch (error) {
+      await transaction(()=>engine.acknowledge(sessionID,id,rejectedPrompt(error) ? "rejected" : "uncertain",String(error)))
+      throw error
+    }
+    await transaction(()=>engine.acknowledge(sessionID,id,"sent"))
+    return json({sessionID,dispatch:id,step:target.id,attempt:a.number})
   }
   async function complete(sessionID: string, info: any) {
     const worker = engine.worker(sessionID)
     if (!worker) return false
     const attempt = worker.attempt
     if (attempt.status !== "running" || attempt.gateClaim) return true
+    const delivery = attempt.dispatches?.at(-1)
+    if (worker.run.managed) {
+      if (!delivery || isBusy(info)) return true
+      const observed = info.id === sessionID && info.projectID === projectID ?
+        correlate(await history(sessionID).catch(() => []),attempt.dispatches!) : undefined
+      const matched = observed && observed.outcome === info.outcome ? observed : undefined
+      if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched))) return true
+    }
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {
-      engine.finish(sessionID, "blocked", "settings-mismatch")
+      engine.finish(sessionID, "blocked", "settings-mismatch",undefined,undefined,delivery?.id)
       return true
     }
     if (!attempt.route.writer) {
-      engine.finish(sessionID, "checking", "read-only", attempt.base)
+      engine.finish(sessionID, "checking", "read-only", attempt.base,undefined,delivery?.id)
       return true
     }
-    const claim = await transaction(() => engine.reserveGate(sessionID))
+    const claim = await transaction(() => engine.reserveGate(sessionID,delivery?.id))
     if (!claim) return true
     const publish = async (outcome: GateOutcome) => {
       if (engine.rememberGateResult(sessionID, claim.id, outcome))
@@ -278,6 +333,19 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
   return {
     engine,
     complete,
+    async failed(sessionID:string, reason:string) {
+      if (engine.worker(sessionID)?.run.managed) return complete(sessionID,await getSession(sessionID))
+      engine.finish(sessionID,"failed",reason)
+    },
+    before({tool,sessionID}:{tool:string;sessionID:string}) {
+      if (["subagent","muagba_dispatch","opencode_session_create","opencode_session_prompt"].includes(tool) && required())
+        throw new Error("Managed project: use muagba_run for all allowed starts and continuations. Check routing with muagba_route.")
+      engine.assertManagedDispatch(tool,sessionID)
+    },
+    instruct({system}:{system:{type:"text";text:string}[]}) {
+      if (required()) system.push({type:"text",text:
+        "MUAGBA managed project. Answer directly when appropriate. For permitted delegation only, use muagba_run from the primary session, including the first launch. Use action=start with task, assignment, run, one step in steps, prompt and Git base, or plan then dispatch. Use status for epoch. Continue the same checked attempt with action=continue, step, attempt, previousDispatch, epoch and prompt. Never bypass blocked routing."})
+    },
     register(editor: any) {
       editor.add({
         name: "muagba_route", description: "Preview the managed role, model, variant, preset and reasons without dispatch.",
@@ -306,11 +374,15 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         name: "muagba_run",
         description: "Local assignment plan. plan once with steps; status for ready IDs; advance with jobs for parallel work or dispatch one step with prompt, sources and acceptance criteria. Writers require a fresh branch. Use base to review an exact commit. Accept only checked evidence. report collects local evidence with a supplied summary and branch/PR. No Narta transitions.",
         input: schema({
-          ...scope, action: {type:"string", enum:["plan","status","dispatch","advance","pause","resume","accept","rework","close","report"]},
+          ...scope, action: {type:"string", enum:["start","plan","status","dispatch","continue","advance","pause","resume","stop","accept","rework","close","report"]},
+          narta:schema({taskID:text,stepID:text,round:{type:"integer",minimum:1}},["taskID","stepID","round"]),
+          budgetUSD:{type:"number",exclusiveMinimum:0},reserveUSD:{type:"number",exclusiveMinimum:0},
+          previousDispatch:text,
           jobs: {type:"array",items:schema({step:text, prompt:text, branch:text, base:text},["step","prompt"])},
           steps: {type:"array",items:step}, step:text, prompt:text, branch:text, base:text,
           previousCoordinator:{...text, description:"For resume in a replacement primary session: the stopped coordinator's session ID."},
           attempt:{type:"integer",minimum:1}, evidence:text,
+          epoch:{type:"integer",minimum:1,description:"Coordinator epoch returned by status; retain it across the decision."},
           reason:{type:"string",enum:["repeated-defect","correction","infrastructure"]},
           summary:schema({done:text, checked:text, decisions:{type:"string"}, deviations:{type:"string"},
             deferred:{type:"string"}},["done","checked"]),
@@ -318,10 +390,24 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         }, ["action",...Object.keys(scope)]),
         execute: async (input: any, context: any) => {
           const coordinator = context.sessionID
-          if (input.action === "plan") {
+          if (!["start","plan","status","report"].includes(input.action) && input.epoch === undefined) {
+            const previous = input.action === "resume" && input.previousCoordinator
+            const epoch = engine.epoch(input, coordinator, previous || undefined)
+            if (epoch > 1 && required()) throw new Error("Supply the current coordinator epoch from status")
+            input = {...input, epoch}
+          }
+          if (input.action === "continue") return followUp(input,coordinator)
+          if (input.action === "plan" || input.action === "start") {
             const parent = await getSession(coordinator)
             if (parent.parentID || parent.location?.directory !== root)
               throw new Error("Plan in the primary coordinator's location")
+            if (input.action === "start") {
+              if (input.steps?.length !== 1 || !input.prompt?.trim()) throw new Error("Start requires one step and a prompt")
+              const configured = settings()
+              const selected = routing(configured)
+              engine.control(input,coordinator,"plan",input,configured)
+              return dispatch({...input,epoch:1,step:input.steps[0].id},coordinator,configured,selected)
+            }
           }
           if (input.action === "advance") {
             const run = engine.control(input, coordinator, "status", input)
@@ -342,13 +428,27 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             const configured = settings()
             return dispatch(input, coordinator, configured, routing(configured))
           }
-          if (input.action === "report") {
+          if (input.action === "stop") {
+            const run = engine.control(input,coordinator,"stop",input)
+            const pending = run.steps.flatMap(s=>s.attempts.filter(a=>a.status === "running" && a.sessionID))
+            const interrupts = await Promise.all(pending.map(async a=>{
+              try {
+                await ctx.session.interrupt({sessionID:a.sessionID})
+                return {sessionID:a.sessionID,requested:true}
+              } catch {return {sessionID:a.sessionID,requested:false}}
+            }))
+            return json({...run,interrupts})
+          }
+          if (input.action === "status" || input.action === "report") {
             const run = engine.control(input, coordinator, "status", input)
-            return json(executionReport(run, input, settings()?.reporting ?? defaultReporting()))
+            const spending = engine.spending(run)
+            if (input.action === "status") return json({...run,spending})
+            return json({...executionReport(run, input, settings()?.reporting ?? defaultReporting()),spending})
           }
           if (input.action === "resume") {
-            if (input.previousCoordinator) await recoverCoordinator(input, input.previousCoordinator, coordinator)
+            if (input.previousCoordinator) input = {...input, epoch:await recoverCoordinator(input, input.previousCoordinator, coordinator)}
             const run = engine.control(input, coordinator, "status", input)
+            if (run.stopped) throw new Error("Stopped run; use status to reconcile")
             for (const s of run.steps) {
               const a = s.attempts.at(-1)
               if (a?.status === "starting") {
@@ -367,11 +467,12 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
                 return undefined
               })
               if (!info) {
-                engine.finish(sessionID, "failed", "session-missing")
+                if (run.managed && a.dispatches?.length) engine.observe(sessionID,a.dispatches.at(-1)!.id)
+                else engine.finish(sessionID, "failed", "session-missing")
                 continue
               }
               if (isBusy(info)) continue
-              if (info.outcome === "succeeded") await complete(a.sessionID, info)
+              if (run.managed || info.outcome === "succeeded") await complete(a.sessionID, info)
               if (info.outcome === "interrupted" || info.outcome === "failed")
                 engine.finish(a.sessionID,"failed",info.outcome)
             }
@@ -379,9 +480,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           if (input.action === "accept") {
             const run = engine.control(input, coordinator, "status", input)
             const a = run.steps.find(s => s.id === input.step)?.attempts.at(-1)
-            if (a?.directory && a.route.writer) {
+            if (a?.directory && (a.route.writer || run.managed)) {
               const tree = treeState(a.directory)
-              if (tree.dirty || tree.head !== a.head || git(a.directory,"branch","--show-current") !== a.branch)
+              if (tree.dirty || tree.head !== a.head || git(a.directory,"branch","--show-current") !== (a.branch ?? ""))
                 throw new Error("Result changed since gate; request rework")
             }
           }

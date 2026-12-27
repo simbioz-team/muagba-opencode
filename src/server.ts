@@ -418,7 +418,7 @@ export default Plugin.define({
       })
     })
 
-    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions))
+    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions), main)
     const usage = paths && (paths.journal || managedRun) ? usageService({
       root, paths, projectID, models:listModels, engine:managedRun?.engine,
       session: sessionID => ctx.session.get({sessionID}),
@@ -435,9 +435,8 @@ export default Plugin.define({
     }
     const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
-      await ctx.tool.hook("execute.before", (event: any) => {
-        managedRun.engine.assertManagedDispatch(event.tool, event.sessionID)
-      })
+      await ctx.tool.hook("execute.before", managedRun.before)
+      await ctx.session.hook?.("context", managedRun.instruct)
       await ctx.command.transform((editor: any) => {
         editor.add({
           name: "muagba-base/routing",
@@ -725,7 +724,7 @@ export default Plugin.define({
                   (e.type.startsWith("session.step.") || e.type === "session.compaction.ended"))
                 managedRun.engine.collect(e)
               if (e.type === "session.execution.failed" || e.type === "session.execution.interrupted")
-                managedRun.engine.finish(data.sessionID, "failed", e.type)
+                await managedRun.failed(data.sessionID, e.type)
             } catch (error) {
               logEvent("managed_error", { session_id: data.sessionID, error: String(error) })
             }
@@ -936,7 +935,7 @@ export default Plugin.define({
             if (meta.parentID) {
               try {
                 const runner = managedRun ?? (!invalidPolicy
-                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions)) : undefined)
+                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions), main) : undefined)
                 if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })
