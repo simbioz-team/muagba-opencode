@@ -11,7 +11,7 @@ import { deferAtNight } from "./permissions/project-defaults.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
-  verifyInvocation, hasAccess, owner, launcher, readerDenials, type Policy, type Rule,
+  verifyInvocation, hasAccess, owner, launcher, readerDenied, type Policy, type Rule,
 } from "./permissions.ts"
 import {
   branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand,
@@ -348,7 +348,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
     if (permissions || night) {
-      if (readers.has(role) && readerDenials.includes(event.action)) event.effect = "deny"
+      if (readerDenied(role,event.action,[...raw,...inner,...resources])) event.effect = "deny"
       if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
           !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
       // A validated, single daytime test invocation already passed both rule checks.

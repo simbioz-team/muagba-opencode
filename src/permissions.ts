@@ -1,5 +1,5 @@
 import { daytime, rx, settings, simpleDiagnostic, secretArgument } from "./permissions/legacy/settings.ts"
-import { fallbackOffset } from "./policy.ts"
+import { fallbackOffset, permissionMatches } from "./policy.ts"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
@@ -35,8 +35,12 @@ export function hasAccess(operation: keyof typeof schema.properties.access.prope
     default: return false
   }
 }
-export const readerDenials = legacy.readerRules
-  .filter(rule => rule.resource === "*" && rule.effect === "deny").map(rule => rule.action)
+export const readerDenials = legacy.readerRules.filter(rule => rule.effect === "deny")
+
+export function readerDenied(role: string, action: string, resources: string[]) {
+  return readers.has(role) && readerDenials.some(rule => permissionMatches(rule.action,action) &&
+    (!resources.length || resources.some(value => permissionMatches(rule.resource,value,true))))
+}
 export function legacyReadOnlyRules() {
   return [
     ...legacy.commonActions.map(action => ({action, resource:"*", effect:"allow" as const})),
@@ -141,6 +145,10 @@ function matches(pattern: string, value: string) {
   return pattern.endsWith(" *")
     ? value === pattern.slice(0,-2) || value.startsWith(pattern.slice(0,-1))
     : value === pattern
+}
+
+function inspectionGrant(command: string) {
+  return inspection.some(pattern => matches(pattern,command))
 }
 
 function inside(root: string, path: string) {
@@ -356,7 +364,12 @@ function ruffFiles(root:string, paths:string[]) {
 // OpenCode sends one resource per pipeline stage. Quoted pipes are data.
 function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
-  const stage = cmd.replace(/ +2>&1$/, "").replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
+  const raw = cmd.replace(/ +2>&1$/, "")
+  const stage = raw.replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
+  // Diagnostic parsers narrow an existing grant, never issue a grant themselves.
+  if (stage !== raw && !inspectionGrant(raw)) return false
+  if (!inspectionGrant(stage) && !baseShell.some(pattern=>matches(pattern,stage)) &&
+      !matches(legacy.chmod,stage)) return false
   if (simpleDiagnostic(stage)) return true
   if (/^docker stats(?: |$)/.test(stage))
     return rx.dockerStats.test(stage)
@@ -503,6 +516,7 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
 }
 
 export function inspectionCommand(raw: string, root: string): boolean {
+  if (!inspectionGrant(raw)) return false
   if (rx.special.test(raw)) return false
   if (rx.diagnosticOnly.test(raw)) return false
   if (/^timeout\b/.test(raw)) return false // evaluated only after unwrapping
@@ -514,6 +528,7 @@ export function inspectionCommand(raw: string, root: string): boolean {
     if (!inside(root, at[1])) return false
     cmd = "git " + at[2]
   }
+  if (cmd !== raw && !inspectionGrant(cmd)) return false
   if (rx.gitReview.test(cmd)) return gitReview(cmd)
   if (/^git ls-remote(?: |$)/.test(cmd)) {
     const m = rx.lsRemote.exec(cmd)
@@ -529,7 +544,7 @@ export function inspectionCommand(raw: string, root: string): boolean {
     const m = rx.sed.exec(cmd)
     return !!m && !m[2].startsWith("-") && inside(root,m[2])
   }
-  if (!/^[\w./:@= +,[\]-]+$/.test(cmd) || !inspection.some(p => matches(p,cmd))) return false
+  if (!/^[\w./:@= +,[\]-]+$/.test(cmd)) return false
   if (cmd.startsWith("[ ")) return rx.test.test(cmd)
   if (/^git (branch|tag) /.test(cmd))
     return rx.refs.test(cmd)
@@ -720,7 +735,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   // OpenCode already evaluated this individual resource and the project's
   // exceptions. Don't turn its daytime rg allow back into ask for new flags,
   // path globs, brace expansion or regex syntax. Keep executable options out.
-  if (daytime("rg",night) && hasAccess("rg",role) && cmd.startsWith("rg ") &&
+  if (daytime("rg",night) && hasAccess("rg",role) && cmd.startsWith("rg ") && inspectionGrant(cmd) &&
       !rx.unsafeRg.test(cmd)) {
     const literal = cmd.replace(/'[^']*'|"[^"$`\\]*"/g,"")
     if (!rx.unsafeRgOption.test(literal)) return false
@@ -735,6 +750,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
 // Outside shell, reproduce the role's exact grants; never infer trust from
 // a tool name or from the incoming effect.
 export function nightGrant(policy: Policy, role: string, action: string, resources: string[], root: string) {
+  if (readerDenied(role,action,resources)) return false
   if (!readers.has(role) && !writers.has(role)) return false
   const grants = roleRules(policy,role,root).filter(r => r.action === action && r.effect === "allow")
   return grants.some(r => r.resource === "*") ||

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import test from "node:test"
@@ -87,4 +88,66 @@ test("V1: malformed grants do not fall back to defaults", async t => {
   await assert.rejects(fixture(t,{policy:p=>{delete p.access.publication}})("permissions"),/publication/)
   await assert.rejects(fixture(t,{policy:p=>{p.owner="reviewer"}})("permissions"),/inconsistent/)
   await assert.rejects(fixture(t,{routine:p=>p.common.push(p.writes[0])})("routine-shell"),/conflicting/)
+})
+
+const denies = () => ["sample.txt","private/*.md"].map(resource => ({action:"edit",resource,effect:"deny"}))
+const scoped = {policy(p) { p.readerRules = denies() }}
+
+test("V1: scoped reader denies apply to any matching resource, not unrelated files", async t => {
+  const load = fixture(t,scoped)
+  const {createPermissionHooks} = await load("permission-hooks")
+  const {roleRules} = await load("permissions")
+  assert.equal(roleRules(policy,"reviewer",repo).at(-2).resource,"sample.txt")
+  for (const night of [false,true]) {
+    const hooks = createPermissionHooks({}, {
+      root:tmpdir(), main:tmpdir(), pluginRoot:repo, permissions:policy, invalidPolicy:()=>false,
+      nightMode:()=>night, compiledPermissions:()=>false, logEvent:()=>{}, noteMorning:()=>{},
+    })
+    const evaluate = async (...resources) => {
+      const event = {action:"edit",agent:"reviewer",resources,effect:"allow"}
+      await hooks.evaluate(event)
+      return event.effect
+    }
+    assert.equal(await evaluate("sample.txt"),"deny")
+    assert.equal(await evaluate("public.md","private/a.md"),"deny")
+    if (!night) assert.equal(await evaluate("public.md"),"allow")
+  }
+})
+
+test("V1: Location requires scoped denies before and after the move", async t => {
+  const load = fixture(t,scoped)
+  const {prepareLocation} = await load("location-policy")
+  const root = mkdtempSync(join(tmpdir(),"scoped-location-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync("git",["init","-q",root])
+  mkdirSync(join(root,".opencode"))
+  writeFileSync(join(root,".opencode/permissions.json"),'{"version":1}')
+  const role = {id:"reviewer",mode:"subagent",permissions:[]}
+  const location = {directory:root,project:{id:"p",canonical:root}}
+  const data = {config:[],location,agent:{location,data:[role]},
+    plugin:{location,data:[{id:"muagba.base",source:{version:"sha"},state:{status:"active"}}]}}
+  const prepare = () => prepareLocation({location},root,root,"reviewer",async key=>data[key])
+  await assert.rejects(prepare(),/Missing edit deny/)
+  role.permissions = denies()
+  const verify = await prepare()
+  role.permissions.push({action:"edit",resource:"public.md",effect:"allow"})
+  await prepare()
+  role.permissions.push({action:"edit",resource:"private/key.md",effect:"allow"})
+  await assert.rejects(verify({},"boss"),/Missing edit deny/)
+  await assert.rejects(prepare(),/Missing edit deny/)
+})
+
+test("V1: argument parsers cannot grant removed inspection entries", async t => {
+  const removed = ["git status *","git diff *","git grep *","date *","free *","gh run watch *","rg *","opencode *"]
+  const load = fixture(t,{policy(p) { p.inspection = p.inspection.filter(item=>!removed.includes(item)) }})
+  const {inspectionCommand,roleRules,needsApproval} = await load("permissions")
+  const grants = roleRules(policy,"reviewer",repo)
+  assert.ok(!grants.some(rule => removed.includes(rule.resource)))
+  for (const cmd of ["git status","git diff --stat","git -C . status","git -c color.ui=false status",
+    "git grep hello","date -Is","free -h","gh run watch 42","rg hello","opencode --version"]) {
+    assert.equal(inspectionCommand(cmd,repo),false,cmd)
+    assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),true,cmd)
+  }
+  assert.equal(inspectionCommand("git log --oneline",repo),true)
+  assert.equal(needsApproval(policy,"reviewer","git log --oneline",repo,true),false)
 })

@@ -67,10 +67,13 @@ export function environmentNames(command:string) {
   return [...names]
 }
 
+export function permissionMatches(pattern: string, value: string, resource = false) {
+  const source = pattern.replace(/[.+^${}()|[\]\\]/g,"\\$&").replaceAll("*",".*").replaceAll("?",".")
+  return new RegExp("^"+source+"$",resource ? "s" : "").test(value) || (resource && pattern === value+" *")
+}
+
 function shellMatches(cmd:string, r:Rule) {
-  const pattern = (s:string) => s.replace(/[.+^${}()|[\]\\]/g,"\\$&").replaceAll("*",".*").replaceAll("?",".")
-  return new RegExp("^"+pattern(r.action)+"$").test("shell") &&
-    (new RegExp("^"+pattern(r.resource)+"$","s").test(cmd) || r.resource === cmd+" *")
+  return permissionMatches(r.action,"shell") && permissionMatches(r.resource,cmd,true)
 }
 
 export function inheritsShell(raw:string, inner:string, rules:Rule[]) {

@@ -1,5 +1,6 @@
 import { rx, locationRules } from "./permissions/legacy/settings.ts"
 import { readerDenials, readers } from "./permissions.ts"
+import { permissionMatches } from "./policy.ts"
 import { execFile, execFileSync } from "node:child_process"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -170,10 +171,15 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
       throw new Error(`Missing role ${agent} in ${location}`)
     if (policy.version === 1 && readers.has(agent)) {
-      for (const action of readerDenials) {
-        const rules = role.permissions.filter((rule: any) => rule.action === action || rule.action === "*")
-        const deny = rules.findLastIndex((r: any) => r.resource === "*" && r.effect === "deny")
-        if (deny < 0 || rules.slice(deny+1).some((r: any) => r.effect !== "deny"))
+      // Require the configured deny or a blanket one. Two different globs
+      // may overlap, so a later non-deny must be provably disjoint.
+      const overlaps = (a:string,b:string,resource = false) => /[*?]/.test(a) && /[*?]/.test(b) ||
+        permissionMatches(a,b,resource) || permissionMatches(b,a,resource)
+      for (const {action,resource} of readerDenials) {
+        const deny = role.permissions.findLastIndex((r: any) => r.effect === "deny" &&
+          (r.action === action || r.action === "*") && (r.resource === resource || r.resource === "*"))
+        if (deny < 0 || role.permissions.slice(deny+1).some((r: any) => r.effect !== "deny" &&
+            overlaps(action,r.action) && overlaps(resource,r.resource,true)))
           throw new Error(`Missing ${action} deny for ${agent}`)
       }
     }
