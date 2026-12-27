@@ -66,6 +66,25 @@ test ! -f bad
         rules.write_text(json.dumps(data))
         self.cmd("git", "push", "origin", "refs/tags/v1.0.0")
 
+    def test_push_only_protection_allows_local_land(self):
+        plugin = self.path.parent / "plugin"
+        shutil.copytree(ROOT / "scripts", plugin / "scripts")
+        shutil.copytree(ROOT / "template", plugin / "template")
+        policy = plugin / "scripts/git-publication.json"
+        data = json.loads(policy.read_text())
+        data["additionalPushProtected"].append(self.target)
+        policy.write_text(json.dumps(data))
+        self.cmd("python3", str(plugin / "scripts/delivery_hooks.py"), "install")
+        task = self.task(1)
+        delivery = ("python3", str(plugin / "scripts/delivery.py"))
+        self.cmd(*delivery, self.target, task)
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD^2"), task.split("@")[1])
+        self.cmd("python3", str(ROOT / "scripts/delivery_hooks.py"), "install")
+        self.cmd(*delivery, "--push-branch", "--final", fail=True)
+        self.cmd("python3", str(plugin / "scripts/delivery_hooks.py"), "install")
+        self.cmd("./.opencode/push-branch", "--final", fail=True)
+        self.assertFalse(self.cmd("git", "ls-remote", "origin"))
+
     def test_delivery_protects_remote_head(self):
         self.cmd("./.opencode/land", self.target, self.task(1))
         head = self.cmd("git", "rev-parse", "HEAD")
@@ -169,6 +188,8 @@ test ! -f bad
     def test_installed_policy_and_project_threshold(self):
         installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
         self.assertEqual(installed.read_bytes(), (ROOT / "scripts/git-publication.json").read_bytes())
+        self.assertEqual(installed.with_suffix(".schema.json").read_bytes(),
+                         (ROOT / "scripts/git-publication.schema.json").read_bytes())
         config = self.path / ".opencode/branch-rules.json"
         data = json.loads(config.read_text())
         data["delivery"]["pushEveryTasks"] = 1

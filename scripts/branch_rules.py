@@ -55,13 +55,8 @@ sys.path.insert(0, str(HERE))
 
 PLUGIN = HERE.parent
 PUBLICATION = HERE / "git-publication.json"
+PUBLICATION_SCHEMA = PUBLICATION.with_suffix(".schema.json")
 HOOK_BRANCHES = HERE / "delivery-branches.json"
-# Проверка push реконструирует команду только из позиционных аргументов.
-# Эти флаги можно отбросить без изменения набора refs, remote и защит Git.
-PROBE_SAFE_FLAGS = frozenset({
-    "-u", "--set-upstream", "--atomic", "--porcelain", "--dry-run", "-n",
-    "-q", "--quiet", "-v", "--verbose", "--progress",
-})
 DEFAULT_REL = Path("template") / ".opencode" / "branch-rules.json"
 PROJECT_REL = Path(".opencode") / "branch-rules.json"
 # Номер версии в `release-1.2.3`: цифры и точки. `v` не допускается — тег
@@ -141,6 +136,39 @@ def unique_fields(pairs):
     return fields
 
 
+def publication_contract(p: dict) -> None:
+    """Ограничения поставки из схемы; хук работает без библиотеки jsonschema."""
+    try:
+        schema = json.loads(PUBLICATION_SCHEMA.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+        fields = schema["properties"]
+        if not isinstance(p, dict) or set(p) != set(schema["required"]):
+            raise RulesError(f"{PUBLICATION}: неверный набор полей")
+        for key in ("schemaVersion", "mergeDraft"):
+            expected = fields[key]["const"]
+            if type(p[key]) is not type(expected) or p[key] != expected:
+                raise RulesError(f"{PUBLICATION}: неверный {key}")
+        scope = fields["prePush"]["properties"]
+        if p["prePush"] != {key: rule["const"] for key, rule in scope.items()}:
+            raise RulesError(f"{PUBLICATION}: неверный prePush")
+        for key in ("mergeStates", "probeFlags", "worktreeAddModes"):
+            items = fields[key]["items"]
+            choices = items["enum"] if "enum" in items else [items["const"]]
+            values = p[key]
+            if (not _is_str_list(values) or len(set(values)) != len(values)
+                    or not set(values) <= set(choices)):
+                raise RulesError(f"{PUBLICATION}: неверный {key}")
+        effects = fields["effects"]["properties"]
+        if not isinstance(p["effects"], dict) or set(p["effects"]) != set(effects):
+            raise RulesError(f"{PUBLICATION}: неверный набор effects")
+        for key, rule in effects.items():
+            definition = schema["definitions"][rule["$ref"].removeprefix("#/definitions/")]
+            choices = definition["enum"] if "enum" in definition else [definition["const"]]
+            if p["effects"][key] not in choices:
+                raise RulesError(f"{PUBLICATION}: недопустимый effects.{key}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise RulesError(f"{PUBLICATION_SCHEMA}: {e}") from e
+
+
 def publication_policy() -> dict:
     """Политика поставки, не переопределяется данными рабочего дерева."""
     try:
@@ -149,18 +177,12 @@ def publication_policy() -> dict:
         raise RulesError(f"{PUBLICATION}: {e}") from e
     lists = {"landProtected", "additionalPushProtected", "targetKinds", "taskKinds",
              "blockedCommands", "probeFlags"}
-    required = lists | {"schemaVersion", "defaultRemote", "pushEveryTasks", "taskPrefix", "effects",
-                        "guardWithoutProject", "requireReviewApproval", "requireKnownRemoteHead",
-                        "mergeDraft", "mergeStates", "prePush"}
-    if not isinstance(p, dict) or set(p) != required:
-        raise RulesError(f"{PUBLICATION}: неверный набор полей")
+    publication_contract(p)
     for key in lists:
         if not _is_str_list(p[key]) or not p[key] or len(set(p[key])) != len(p[key]):
             raise RulesError(f"{PUBLICATION}: {key}: нужен непустой список без повторов")
-    if (type(p["schemaVersion"]) is not int or p["schemaVersion"] != 2 or
+    if (type(p["allowHeadRead"]) is not bool or
             type(p["requireKnownRemoteHead"]) is not bool or
-            p["prePush"] != {"branchPrefix": "refs/heads/", "otherRefs": "deny"} or
-            p["mergeDraft"] is not False or p["mergeStates"] not in ([], ["CLEAN"]) or
             p["guardWithoutProject"] not in ("skip", "template") or
             type(p["requireReviewApproval"]) is not bool or
             type(p["pushEveryTasks"]) is not int or p["pushEveryTasks"] < 1 or
@@ -169,8 +191,6 @@ def publication_policy() -> dict:
             set(p["targetKinds"]) & set(p["taskKinds"]) or
             "protected" in p["targetKinds"] + p["taskKinds"]):
         raise RulesError(f"{PUBLICATION}: неверные параметры публикации")
-    if not set(p["probeFlags"]) <= PROBE_SAFE_FLAGS:
-        raise RulesError(f"{PUBLICATION}: probeFlags меняют семантику git push")
     # Установленный хук хранит снимок той же схемы рядом со скриптами.
     schema = HOOK_BRANCHES if HOOK_BRANCHES.is_file() else default_file()
     try:
@@ -182,15 +202,6 @@ def publication_policy() -> dict:
     if not set(p["targetKinds"] + p["taskKinds"]) <= branches.keys():
         raise RulesError(f"{PUBLICATION}: неизвестный вид ветки в targetKinds или taskKinds")
     validate_task_routes(p, branches, distribution=True)
-    # Конфигурация может ужесточить решение, но не разрешить непроверенный маршрут.
-    verified = {"verifiedPush", "verifiedCreate", "verifiedMerge"}
-    unresolved = {"unverifiedPush", "missingBase", "unverifiedCreate"}
-    veto = {"compound", "protectedPush", "invalidDestination", "rejectedMerge"}
-    effects = p["effects"]
-    if (not isinstance(effects, dict) or set(effects) != verified | unresolved | veto or
-            any(v not in ("deny", "ask", "allow") or (v == "allow" and k not in verified)
-                or (k in veto and v != "deny") for k, v in effects.items())):
-        raise RulesError(f"{PUBLICATION}: недопустимые effects")
     return p
 
 
@@ -231,7 +242,8 @@ def push_protected(rules: Rules) -> set[str]:
 
 
 def delivery_target(rules: Rules, name: str) -> bool:
-    return name not in push_protected(rules) and match_branch(rules, name)[1] in rules.publication["targetKinds"]
+    return (name not in rules.publication["landProtected"]
+            and match_branch(rules, name)[1] in rules.publication["targetKinds"])
 
 
 def task_parent(rules: Rules, name: str) -> str | None:
@@ -523,6 +535,34 @@ def _values(args: list[str], flags: tuple[str, ...]) -> list[str]:
     return out
 
 
+def worktree_add(args: list[str], modes: list[str]) -> list[str]:
+    # Не считать значение --reason или путь после -- режимом создания.
+    names = []
+    detached = False
+    tokens = iter(args)
+    for token in tokens:
+        if token == "--":
+            break
+        if token == "--reason":
+            next(tokens, None)
+        elif token in ("-b", "-B"):
+            names.append(next(tokens, ""))
+        elif token.startswith(("-b", "-B")):
+            names.append(token[2:])
+        elif token in ("-d", "--detach"):
+            detached = True
+        elif token.startswith("-") and token not in (
+                "-f", "--force", "-q", "--quiet", "--lock", "--track", "--no-track",
+                "--checkout", "--no-checkout", "--guess-remote", "--no-guess-remote"
+        ) and not token.startswith("--reason="):
+            raise RulesError(f"worktree add: неизвестный флаг {token}")
+    if detached and not names and "detach" in modes:
+        return []
+    if not detached and len(names) == 1 and names[0] and not names[0].startswith("-") and "branch" in modes:
+        return names
+    raise RulesError("worktree add: требуется разрешённый явный режим (-b <ветка> или --detach)")
+
+
 def created_branches(command: str, strict=False) -> list[str]:
     """Имена веток, которые команда создаёт.
 
@@ -538,7 +578,7 @@ def created_branches(command: str, strict=False) -> list[str]:
         if strict:
             raise RulesError("не удалось разобрать команду Git")
         return []
-    blocked = publication_policy()["blockedCommands"] if strict else ()
+    policy = publication_policy() if strict else None
     out: list[str] = []
     for seg in simple:
         argv = _strip_prefix(seg)
@@ -554,8 +594,12 @@ def created_branches(command: str, strict=False) -> list[str]:
         if i >= len(argv):
             continue
         sub, args = argv[i], argv[i + 1:]
-        if sub in blocked and not (sub == "symbolic-ref" and args and args[-1] == "HEAD"):
-            raise RulesError("Публикация только через ./.opencode/push-branch; прямое изменение refs запрещено")
+        if policy and sub in policy["blockedCommands"]:
+            flags = args[:-2] if args[-2:-1] == ["--"] else args[:-1]
+            read_head = (sub == "symbolic-ref" and policy["allowHeadRead"] and args[-1:] == ["HEAD"]
+                         and set(flags) <= {"-q", "--quiet", "--short", "--recurse", "--no-recurse"})
+            if not read_head:
+                raise RulesError("Публикация только через ./.opencode/push-branch; прямое изменение refs запрещено")
         names: list[str] = []
         if sub == "switch":
             names = _values(args, ("-c", "-C", "--create", "--force-create", "--orphan"))
@@ -571,9 +615,8 @@ def created_branches(command: str, strict=False) -> list[str]:
                 names = args[1:2]
         elif sub == "worktree":
             if args[:1] == ["add"]:
-                names = _values(args[1:], ("-b", "-B"))
-                if strict and not names and not {"--detach", "-d"}.intersection(args):
-                    raise RulesError("worktree add: укажи -b <ветка> или --detach")
+                names = (worktree_add(args[1:], policy["worktreeAddModes"]) if policy
+                         else _values(args[1:], ("-b", "-B")))
         for name in names:
             if strict and (name != name.strip() or "\n" in name):
                 raise RulesError("пробелы в имени ветки")

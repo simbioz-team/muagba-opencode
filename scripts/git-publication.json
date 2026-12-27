@@ -3,6 +3,8 @@
   "requireKnownRemoteHead": false,
   "prePush": {"branchPrefix": "refs/heads/", "otherRefs": "deny"},
   "mergeDraft": false,
+  "allowHeadRead": true,
+  "worktreeAddModes": ["branch", "detach"],
   "mergeStates": ["CLEAN"],
   "defaultRemote": "origin",
   "pushEveryTasks": 5,

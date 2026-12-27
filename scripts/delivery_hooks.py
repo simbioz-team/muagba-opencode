@@ -5,8 +5,8 @@ import shutil
 import subprocess
 import sys
 
-from branch_rules import (HOOK_BRANCHES, PUBLICATION, check_remote_head, default_file, delivery_target,
-                          load, match_branch, project_file, RulesError, task_parent)
+from branch_rules import (HOOK_BRANCHES, PUBLICATION, PUBLICATION_SCHEMA, check_remote_head, default_file,
+                          delivery_target, load, match_branch, project_file, push_protected, RulesError, task_parent)
 
 
 def install():
@@ -21,7 +21,7 @@ def install():
     # checkout установщика или инвалидирования кэша пакета OpenCode.
     lib = hooks / "muagba-delivery"
     lib.mkdir(exist_ok=True)
-    for source in (default_file(), PUBLICATION, Path(__file__).with_name("branch_rules.py"), Path(__file__)):
+    for source in (default_file(), PUBLICATION_SCHEMA, PUBLICATION, Path(__file__).with_name("branch_rules.py"), Path(__file__)):
         dest = lib / (HOOK_BRANCHES.name if source == default_file() else source.name)
         shutil.copyfile(source, dest.with_suffix(".tmp"))
         dest.with_suffix(".tmp").replace(dest)
@@ -70,12 +70,10 @@ def main(args):
         for line in sys.stdin:
             local, sha, ref, old = line.split()
             if not ref.startswith(scope["branchPrefix"]):
-                if scope["otherRefs"] == "deny":
-                    raise RulesError(f"delivery: запрещена публикация {ref} вне веток приёмника")
-                raise RulesError("неизвестное правило prePush.otherRefs")
+                raise RulesError(f"delivery: запрещена публикация {ref} вне веток приёмника")
             name = ref.removeprefix(scope["branchPrefix"])
             if (args[1] != rules.delivery.get("remote") or
-                    not delivery_target(rules, name) or
+                    name in push_protected(rules) or not delivery_target(rules, name) or
                     os.environ.get("MUAGBA_PUBLISH") != f"{ref}@{sha}"):
                 raise RulesError("публикация только из land или push-branch")
             check_remote_head(rules, args[1], name)

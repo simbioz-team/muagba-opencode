@@ -145,6 +145,9 @@ def deliver(rules, target, branches, final, dry):
         pending = (set(state["tasks"]) | tasks) - set(state["published"])
         require(not remote or len(pending) <= limit,
                 f"порог {limit}: раздели группу у границы публикации")
+        publish = remote and (final or len(pending) >= limit)
+        require(not publish or target not in push_protected(rules),
+                f"публикация {target} запрещена")
         candidate, accepted = integrate(rules, target, branches, state, head, store, dry)
         if dry:
             print(f"{target}: {len(pending)}/{limit}, кандидат {candidate}")
@@ -170,7 +173,7 @@ def deliver(rules, target, branches, final, dry):
             state.pop("finalizing")
             save()
         require(state.get("finalizing") != head, "финальная проверка не прошла, повтори --final")
-        if not remote or (not final and len(pending) < limit):
+        if not publish:
             return
         require(state["tasks"], "нет принятых задач")
         require(state.get("checked") == head or state.get("ready") == head, "нет проверки публикуемого SHA")

@@ -8,7 +8,7 @@
     "schemaVersion", "defaultRemote", "pushEveryTasks", "landProtected", "additionalPushProtected",
     "requireKnownRemoteHead", "prePush", "mergeDraft", "mergeStates",
     "targetKinds", "taskKinds", "taskPrefix", "guardWithoutProject", "requireReviewApproval",
-    "blockedCommands", "probeFlags", "effects"
+    "blockedCommands", "allowHeadRead", "worktreeAddModes", "probeFlags", "effects"
   ],
   "definitions": {
     "names": {
@@ -75,6 +75,15 @@
     "requireReviewApproval": {
       "description": "Требовать APPROVED даже при пустом reviewDecision",
       "type": "boolean", "default": false
+    },
+    "allowHeadRead": {
+      "description": "Исключение из запрета symbolic-ref только для чтения HEAD",
+      "type": "boolean", "default": true
+    },
+    "worktreeAddModes": {
+      "description": "Разрешённые явные режимы worktree add в delivery; неявное создание ветки запрещено",
+      "type": "array", "uniqueItems": true, "items": {"enum": ["branch", "detach"]},
+      "default": ["branch", "detach"]
     },
     "blockedCommands": {
       "description": "Прямые команды Git, запрещённые в режиме delivery",

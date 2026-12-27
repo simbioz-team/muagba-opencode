@@ -62,15 +62,55 @@ class LegacyPublication(unittest.TestCase):
             local.write_text(json.dumps(policy))
             self.assertIn("effects", self.assert_decision(cmd, "deny"))
 
+    def test_delivery_read_and_worktree_modes(self):
+        def guard(command):
+            return branch_rules.created_branches("git " + command, strict=True)
+        for args in ("HEAD", "-q HEAD", "--short -q HEAD"):
+            self.assertEqual(guard("symbolic-ref " + args), [])
+        for command in ("symbolic-ref -d HEAD", "symbolic-ref --delete HEAD",
+                        "symbolic-ref refs/heads/x HEAD", "worktree add path",
+                        "worktree add path -- -d", "worktree add --reason -d path"):
+            with self.subTest(command=command), self.assertRaises(branch_rules.RulesError):
+                guard(command)
+        self.assertEqual(guard("worktree add -d path"), [])
+        self.assertEqual(guard("worktree add -b feature/x path"), ["feature/x"])
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        local = self.repo / "policy.json"
+        local.write_text(json.dumps({**policy, "allowHeadRead": False, "worktreeAddModes": ["branch"]}))
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for command in ("symbolic-ref HEAD", "worktree add --detach path"):
+                with self.assertRaises(branch_rules.RulesError):
+                    guard(command)
+            self.assertEqual(guard("worktree add -b feature/x path"), ["feature/x"])
+
+    def test_contract_uses_distribution_schema(self):
+        source = json.loads(branch_rules.PUBLICATION_SCHEMA.read_text())
+        local = self.repo / "policy.schema.json"
+        with mock.patch.object(branch_rules, "PUBLICATION_SCHEMA", local):
+            with self.assertRaises(branch_rules.RulesError):
+                branch_rules.publication_policy()
+            for path in (("mergeDraft",), ("mergeStates", "items"),
+                         ("prePush", "properties", "branchPrefix"), ("prePush", "properties", "otherRefs")):
+                rule = source["properties"]
+                for part in path:
+                    rule = rule[part]
+                previous = rule["const"]
+                rule["const"] = "different"
+                local.write_text(json.dumps(source))
+                with self.subTest(path=path), self.assertRaises(branch_rules.RulesError):
+                    branch_rules.publication_policy()
+                rule["const"] = previous
+
     def test_probe_cannot_discard_flags_that_change_destination_or_checks(self):
         policy = json.loads(branch_rules.PUBLICATION.read_text())
         schema = json.loads(branch_rules.PUBLICATION.with_suffix(".schema.json").read_text())
-        self.assertEqual(set(schema["properties"]["probeFlags"]["items"]["enum"]), branch_rules.PROBE_SAFE_FLAGS)
+        self.assertEqual(set(schema["properties"]["probeFlags"]["items"]["enum"]), set(policy["probeFlags"]))
         local = self.repo / "policy.json"
         with mock.patch.object(branch_rules, "PUBLICATION", local):
             for change in ({"mergeDraft": True}, {"mergeDraft": 0}, {"mergeStates": ["BLOCKED"]},
                            {"prePush": {**policy["prePush"], "otherRefs": "allow"}},
                            {"prePush": {**policy["prePush"], "branchPrefix": "refs/tags/"}},
+                           {"allowHeadRead": 1}, {"worktreeAddModes": ["implicit"]},
                            {"requireKnownRemoteHead": 1}):
                 with self.subTest(change=change), self.assertRaises(branch_rules.RulesError):
                     local.write_text(json.dumps({**policy, **change}))
