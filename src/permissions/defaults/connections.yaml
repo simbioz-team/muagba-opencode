@@ -1,4 +1,6 @@
 version: 1
+# Только для подключённого, идентифицированного MCP без профиля и совпадений.
+trustedFallback: allow
 # Даже при явном allow эти MCP требуют подтверждения владельца.
 requireConfirmation:
   - narta

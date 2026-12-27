@@ -41,6 +41,7 @@ const rank = { allow: 0, ask: 1, deny: 2 }
 const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank[b])
 const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
 const requireConfirmation = new Set(defaults.requireConfirmation as string[])
+export const trustedFallback = defaults.trustedFallback as Effect
 export const connectionPolicyDir = ".muagba/permissions"
 export const installedPolicyDir = ".muagba/defaults/permissions"
 export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
@@ -207,7 +208,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
             authoritative = true
             source = installed.file
           } else {
-            if (canAllow) fallback = "allow"
+            if (canAllow) fallback = trustedFallback
             authoritative = !canAllow
             source = `MCP ${name}: базовое правило`
           }
@@ -260,7 +261,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         const boundary = legacy ?? (!server.canAllow ? {effect:"ask" as const, source:server.source} : undefined)
         const effect = strongest === "allow" && boundary ? boundary.effect : strongest
         const layer = matches.every(Boolean) ? server.source === server.file ? "connection" : "defaults"
-          : !server.authoritative && strongest === "allow" ? "fallback" : undefined
+          : !server.authoritative ? "fallback" : undefined
         return {effect, source:server.source, authoritative:server.authoritative, layer, boundary}
       }
       return pluginRules.reduce<ConnectionDecision | undefined>((strictest, plugin) => {

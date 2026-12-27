@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { blocksDirectDispatch } from "./permissions/delegation.ts"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
@@ -199,7 +200,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     },
     worker: (id: string) => worker(loadHistory(), id),
     assertManagedDispatch(tool: string, sessionID: string) {
-      if (tool !== "subagent" && tool !== "muagba_dispatch") return
+      if (!blocksDirectDispatch(tool)) return
       const state = loadHistory()
       const coordinated = state.runs.some(run => !run.closed && (run.coordinator === sessionID ||
         run.coordinatorTransfers?.some(transfer => transfer.from === sessionID)))

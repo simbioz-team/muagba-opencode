@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { randomInt } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { planDispatch } from "./branches.ts"
+import { workerPermissions } from "./permissions/delegation.ts"
 import { preflightLocation, prepareLocation } from "./location-policy.ts"
 import { orchestration, type GateOutcome } from "./orchestration.ts"
 import {
@@ -196,8 +197,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       const child = await ctx.session.create({
         parentID: coordinator, agent: choice.agent, model: choice.model,
         title: `muagba: ${input.task}/${input.step} #${attempt.number}`,
-        permissions: [...(parent.permissions ?? []).filter((rule: any) => !rolePolicy || rule.effect !== "allow"), ...["subagent","muagba_run","muagba_dispatch"].map(action =>
-          ({action, resource: "*", effect: "deny"}))],
+        permissions: workerPermissions(parent.permissions ?? [], rolePolicy),
       })
       const sessionID = child.id
       patch({sessionID})
