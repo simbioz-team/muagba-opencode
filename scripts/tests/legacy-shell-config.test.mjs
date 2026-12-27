@@ -62,6 +62,7 @@ for (const changed of [false,true]) test(`V1: shipped overrides=${changed}`, asy
   assert.equal(await evaluate("read","x\\.env"),"deny")
   assert.equal(await evaluate("read",".env.example"),changed ? "deny":"allow")
   assert.equal(await evaluate("read",".env.sample"),changed ? "allow":"deny")
+  assert.equal(await evaluate("read",`.env.local/${changed?".env.sample":".env.example"}`),"deny")
   assert.equal(inspectionCommand("cat .env.sample",repo),changed)
   assert.equal(inspectionCommand("cat .env.example",repo),!changed)
   assert.equal(inspectionCommand("cat .env.sample.extra",repo),false)
@@ -83,6 +84,10 @@ for (const changed of [false,true]) test(`V1: shipped overrides=${changed}`, asy
 })
 
 for (const [key,commands] of Object.entries({
+  gitFiles:["git ls-files","git ls-files README.md","git ls-files '*.ts'","git ls-files 'src/*.ts'","git -C . ls-files '*.ts'"],
+  date:["date","date -Is","date +%F","date -u '+%F %T'"],
+  sedRead:["sed -n '1p' README.md",'sed -n "1p" README.md'],
+  refs:["git branch --list","git tag --list 'v*'"],
   gitReview:["git status --short","git -C . status --short","git -c color.ui=false status --short","git ls-files '*.ts'"],
   logOptions:["git log -G 'abc'","git log -S 'abc'"],
   treeOptions:["git ls-tree --format=abc HEAD","git ls-tree --format 'abc' HEAD"],
@@ -96,17 +101,83 @@ for (const [key,commands] of Object.entries({
   for (const changed of [false,true]) {
     const load = fixture(t,changed ? {shell({patterns}) {
       if (key==="gitReview") patterns.gitReview.source = patterns.gitReview.source.replace("status|","").replace("ls-files|","")
+      else if (key==="sedRead") patterns.sedRead.source = "^NEVER()()$"
       else patterns[key].source = key==="protectedPath" ? "^README" : "^NEVER$"
     }} : {})
     const {needsApproval,inspectionCommand} = await load("permissions")
     for (const cmd of commands) {
       assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),changed,cmd)
+      if (key==="date") assert.equal(needsApproval(policy,"build",cmd,repo,false),changed,cmd)
       if (changed) assert.equal(inspectionCommand(cmd,repo),false,cmd)
     }
     assert.equal(needsApproval(policy,"reviewer","git rev-parse HEAD",repo,true),false)
     if (!changed) for (const cmd of ["git log -S","rg -g abc","grep -g '*.ts' abc",
       "git ls-tree --format HEAD:docs/README.md ../outside","cat .env","git show HEAD:.env"])
       assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),true,cmd)
+  }
+})
+
+test("V1: diagnostic variants of rev-parse require gitGeneric", async t => {
+  for (const removed of [false,true]) {
+    const load = fixture(t,removed ? {shell(p){p.patterns.gitGeneric.source="^never$"}} : {})
+    const {needsApproval} = await load("permissions")
+    for (const cmd of ["git rev-parse --git-dir","git rev-parse 'HEAD^{tree}'"])
+      assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),removed,cmd)
+  }
+})
+
+test("V1: daytime rg respects protected operands, including quoted paths", async t => {
+  for (const changed of [false,true]) {
+    const load = fixture(t,changed ? {shell(p){p.patterns.protectedPath.source="^README"}} : {})
+    const {needsApproval} = await load("permissions")
+    for (const path of ["README.md","'README.md'",'"README.md"'])
+      assert.equal(needsApproval(policy,"build",`rg abc ${path}`,repo,false),changed,path)
+    assert.equal(needsApproval(policy,"build","rg abc src",repo,false),false)
+  }
+})
+
+test("V1: metadata and log exceptions respect configured paths", async t => {
+  const root = mkdtempSync(join(tmpdir(),"legacy-logs-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync("git",["init","-q",root])
+  const logs = join(root,".local/share/opencode/log")
+  mkdirSync(logs,{recursive:true})
+  writeFileSync(join(logs,"app.log"),"")
+  const home = process.env.HOME
+  t.after(()=>{ if (home===undefined) delete process.env.HOME; else process.env.HOME=home })
+  process.env.HOME=root
+  for (const change of ["default","protected","logs"]) {
+    const load = fixture(t,{shell({patterns}){
+      if (change==="protected") patterns.protectedPath.source="opencode|node_modules"
+      if (change==="logs") patterns.logRead.source=patterns.logMetadata.source="^never$"
+    }})
+    const {needsApproval} = await load("permissions")
+    assert.equal(needsApproval(policy,"build","ls -d node_modules",root,true),change==="protected")
+    assert.equal(needsApproval(policy,"build","ls -lh ~/.local/share/opencode",root,true),change!=="default")
+    assert.equal(needsApproval(policy,"build","rg abc ~/.local/share/opencode/log/app.log",root,true),change!=="default")
+  }
+})
+
+for (const flag of ["-C","-c"]) test(`V1: removing git ${flag} also closes wrapped evaluation`, async t => {
+  for (const removed of [false,true]) {
+    const load = fixture(t,removed ? {policy(p){p.inspection=p.inspection.filter(x=>x!==`git ${flag} *`)}} : {})
+    const {roleRules} = await load("permissions")
+    const {createPermissionHooks} = await load("permission-hooks")
+    const {shellRule} = await load("policy")
+    const permissions = roleRules(policy,"reviewer",repo)
+    const hooks = createPermissionHooks({agent:{get:async()=>({data:{permissions}})}}, {
+      root:repo, main:repo, pluginRoot:repo, permissions:policy, invalidPolicy:()=>false,
+      nightMode:()=>false, compiledPermissions:()=>false, logEvent:()=>{},sessionAgent:()=>"reviewer",
+    })
+    for (const arg of flag==="-C"?[".",repo]:["color.ui=false"]) {
+      const command = `git ${flag} ${arg} status --short`
+      const sessionID = "fixture", source = {id:arg,messageID:"msg"}
+      await hooks.before({sessionID,...source,tool:"shell",input:{command}})
+      const event = {sessionID,source,action:"shell",resources:[command],effect:"allow"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,removed?"ask":"allow",command)
+      assert.equal(shellRule(command,permissions)?.effect,removed?"ask":"allow",command)
+    }
   }
 })
 

@@ -6,7 +6,7 @@
     "version", "readers", "writers", "owner", "reviewers", "fallback",
     "baseShell", "commonActions", "writerRules", "ownerShell", "ownerActions",
     "readerRules", "checks", "dockerRead", "dockerWrite", "chmod", "launcher",
-    "dates", "pipefail", "inspection", "access"
+    "pipefail", "inspection", "access"
   ],
   "properties": {
     "version": { "const": 1 },
@@ -55,7 +55,6 @@
     "dockerWrite": { "$ref": "#/$defs/list" },
     "chmod": { "$ref": "#/$defs/text" },
     "launcher": { "$ref": "#/$defs/text", "description": "Скрипт с поддержкой checkArgs" },
-    "dates": { "$ref": "#/$defs/list" },
     "pipefail": { "$ref": "#/$defs/list" },
     "inspection": { "$ref": "#/$defs/list", "description": "Шаблоны с дополнительным анализом аргументов" }
   },

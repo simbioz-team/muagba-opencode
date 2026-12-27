@@ -24,8 +24,9 @@ export function daytime(exception: string, night: boolean) {
 
 export function secretRead(path: string) {
   const name = settings.secretName
-  return !settings.secretExceptions.some(suffix => path.endsWith(suffix)) &&
-    path.split("/").some(part => part === name || part.startsWith(name+"."))
+  return path.split("/").some((part,i,parts) =>
+    (part === name || part.startsWith(name+".")) &&
+    (i !== parts.length-1 || !settings.secretExceptions.includes(part)))
 }
 
 export function secretArgument(command: string) {
@@ -51,7 +52,7 @@ function compile({source, flags}: Expression, key: string) {
 // load time, not silently drop an argument (for example a Git remote).
 const captures: Partial<Record<Pattern, number>> = {
   chmod:1, gitReview:2, metadataList:1, ruff:3, pytestEnvironment:2, uvRun:4,
-  inputFile:3, logList:1, stat:1, sedRead:2, gitConfig:1, lsRemote:1, sed:2,
+  inputFile:3, logList:1, stat:1, sedRead:2, gitConfig:1, lsRemote:1,
   python:3, unittest:1, testModule:1, worktreeAdd:1, timeout:1, remote:1,
 }
 export const rx = Object.fromEntries(Object.entries(settings.patterns).map(([key,value]) => {

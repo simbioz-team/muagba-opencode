@@ -25,7 +25,6 @@ diagnostics:
   - {"source":"^docker image ls --format '\\{\\{\\.Repository\\}\\}:\\{\\{\\.Tag\\}\\}' --filter 'reference=[\\w./:*-]+'$"}
   - {"source":"^which(?: [a-zA-Z][\\w.-]*)+$"}
   - {"source":"^git rev-parse (?:--verify )?'(?:HEAD|[\\da-f]{7,64})\\^\\{(?:tree|commit|object)\\}'$"}
-  - {"source":"^git (?:branch (?:-a|-r|--list)|tag (?:-l|--list))(?: '(?!-)[\\w*./-]+')*$"}
   - {"source":"^(?:set -o noclobber|umask 077|uniq(?: -[cdu]+)?|cut -d'[^']' -f\\d+(?:-\\d*)?)$"}
   - {"source":"^git rev-parse --(?:absolute-git-dir|git-dir|git-common-dir|show-prefix|show-superproject-working-tree)$"}
   - {"source":"^gh run watch \\d+(?: --exit-status)?(?: --interval [1-9]\\d*)?$"}
@@ -64,7 +63,7 @@ patterns:
   opencode: {"source":"^opencode (?:(?:[a-z][\\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\\w-]+)?)$"}
   opencodeOwner: {"source":"^opencode api get \\/(?:openapi\\.json|api\\/(?:info|agent|plugin|mcp|location|debug\\/location))$"}
   gitGrep: {"source":"^git grep (?:-[nliEFw]+ )*(?:[\\w.]+|'(?!-)[^'\\r\\n]+')(?: [\\w][\\w./-]*)?(?: --(?: (?:[\\w.][\\w./-]*|'[\\w][\\w./*()[\\]-]*'))+)?$"}
-  gitFiles: {"source":"^git ls-files(?: '[\\w.*-]+')+$"}
+  gitFiles: {"source":"^git ls-files(?: (?:'(?![-/])[\\w.*/-]+'|[^ ']+))*$"}
   mergeTree: {"source":"^git merge-tree --write-tree --name-only (?:HEAD|[\\da-f]{7,64}) (?:[\\da-f]{7,64}|(?:feature|fix)\\/[\\w.-]+)$"}
   pytestEnvironment: {"source":"^env (?:PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 )?PYTHONDONTWRITEBYTECODE=1 (python3|\\/[\\w./-]+\\/\\.venv\\/bin\\/python) -m pytest (.+)$"}
   printenv: {"source":"^printenv(?: (?:UV_PROJECT_ENVIRONMENT|UV_CACHE_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|VIRTUAL_ENV|PYTHONPATH|PYTHONHOME|PATH|HOME|PWD|SHELL|LANG|LC_ALL|TMPDIR|XDG_(?:CACHE|DATA|CONFIG)_HOME))+$"}
@@ -75,11 +74,13 @@ patterns:
   testOptions: {"source":"^(?:-[qsvx]+|--(?:no-cache|no-cov|disable-warnings|collect-only|tb=[a-z]+|maxfail=\\d+))$"}
   inputFile: {"source":"^(?:cat (?:-- )?|docker exec (.+?) +< *)(?:'([^']+)'|([\\p{L}\\p{N}_./@+-]+))$","flags":"u"}
   logList: {"source":"^ls (?:-[alhdtrS]+ )?([~\\w./-]+)$"}
+  logRead: {"source":"^log(?:/[\\w.-]+\\.log(?:\\.\\d+)?)?$"}
+  logMetadata: {"source":"^(?:\\.|log)$"}
   stat: {"source":"^stat (?:-c '[%a-zA-Z0-9 .:_/-]+' )?(?:-- )?([\\w./-]+(?: [\\w./-]+)*)$"}
   date: {"source":"^date(?: +(?:-[uR]+|-I(?:s|date|hours|minutes|seconds|ns)?|--(?:utc|universal|rfc-2822|iso-8601(?:=\\w+)?|rfc-3339=(?:date|seconds|ns))|(?:-d +|--date=)(?:'[\\w .:+/-]+'|[\\w.:@+/-]+)))*(?: +(?:'\\+[^']*'|\"\\+[^\"$`\\\\]*\"|\\+[\\w%:.,+/-]+))?$"}
   streamArgument: {"source":"^(?:-[nc]|--(?:lines|bytes))$"}
   streamOptions: {"source":"^(?:-|--|-[fqvF]+|-(?:[nc])?[+-]?\\d+[kMG]?|--(?:lines|bytes)=[+-]?\\d+[kMG]?|--(?:follow|quiet|verbose))$"}
-  sedRead: {"source":"^sed -n (?:-e )?(?:'\\d+(?:,\\d+)?p(?:; *\\d+(?:,\\d+)?p)*'|\\d+(?:,\\d+)?p) (?:-- )?(?:'([\\w./()[\\]-]+)'|([\\w./-]+))$"}
+  sedRead: {"source":"^sed -n (?:(?:-e )?(?:'\\d+(?:,\\d+)?p(?:; *\\d+(?:,\\d+)?p)*'|\\d+(?:,\\d+)?p) (?:-- )?|\"\\d+(?:,\\d+)?p\" (?=[\\w./-]+$))(?:'([\\w./()[\\]-]+)'|([\\w./-]+))$"}
   gitConfig: {"source":"^git (?:-c +(?:(?:core\\.quotepath|color\\.ui|log\\.showSignature|diff\\.renames|status\\.showUntrackedFiles|advice\\.[a-z]+|fetch\\.writeCommitGraph)=(?:true|false|auto|always|never|no|normal|all|0|1)|protocol\\.version=[012]|core\\.pager=cat|pager\\.(?:log|show|diff|status)=false) +)+([a-z][a-z-]*(?: .*)?)$","flags":"i"}
   sibling: {"source":"^(?:worktree list(?: --porcelain)?|status(?: -sb| --short(?: --branch)?)?|diff (?:--stat|--check|[\\w-]+(?:\\/[\\w-]+)*\\.[\\w-]+)|(?:grep|ls-files|tag --list|ls-remote) .+)$"}
   review: {"source":"^(?:show|diff|log|status|grep|ls-files|ls-tree|rev-parse)(?: |$)"}
@@ -87,9 +88,8 @@ patterns:
   diagnosticOnly: {"source":"^(?:uv|env|printenv|docker image inspect|git merge-tree|free|vmstat|ps|pstree|systemd-cgtop|uniq)\\b"}
   unsafeInspection: {"source":"[\\n\\r\\\\`$;&<>]|\\.ssh|\\.aws"}
   lsRemote: {"source":"^git ls-remote(?: (?:--(?:heads|branches|tags|refs|quiet|exit-code|symref|sort=-?[\\w:.-]+)|-[htq]+))*(?: ([\\w][\\w.-]*)(?: (?:[\\w][\\w./-]*|'[\\w./*-]+'))*)?$"}
-  sed: {"source":"^sed -n (['\"]?)\\d+(?:,\\d+)?p\\1 ([\\w./-]+)$"}
   test: {"source":"^\\[ -[df] [\\w./-]+ \\]$"}
-  refs: {"source":"^git (?:branch --show-current|(?:branch|tag) --list(?: [\\w][\\w./-]*)?|branch (?:-a )?--contains [\\w./]+)$"}
+  refs: {"source":"^git (?:branch --show-current|(?:branch|tag) --list [\\w][\\w./-]*|branch (?:-a )?--contains [\\w./]+|(?:branch (?:-a|-r|--list)|tag (?:-l|--list))(?: '(?!-)[\\w*./-]+')*)$"}
   gitGeneric: {"source":"^git (?:rev-parse|rev-list|merge-base|cat-file|blame|worktree)(?: |$)"}
   gitArgument: {"source":"^(?:--|--(?:stat|short|cached|staged|name-only|name-status|oneline|check|porcelain|show-toplevel|abbrev-ref|verify|quiet|no-patch|no-color|is-ancestor|graph|all)|-[sbpt]|-n\\d*|-\\d+|[\\w.][\\w./-]*)$"}
   serviceArgument: {"source":"^(?:--(?:limit|json|services|images|help|all)|-a|[\\w.][\\w.-]*)$"}

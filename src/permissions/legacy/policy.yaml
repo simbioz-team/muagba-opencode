@@ -53,7 +53,6 @@ dockerRead: [logs]
 dockerWrite: [exec]
 chmod: "chmod *"
 launcher: ./.opencode/check.sh
-dates: [date, date -Is, date +%F]
 pipefail: [set -o pipefail, setopt pipefail]
 
 inspection:

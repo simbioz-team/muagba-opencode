@@ -17,7 +17,7 @@ const legacy = readConfiguration(join(import.meta.dirname, "permissions/legacy/p
   fallback: Rule; writerRules: Rule[]; readerRules: Rule[]
   baseShell: string[]; commonActions: string[]; ownerShell: string[]; ownerActions: string[]
   checks: string[]; dockerRead: string[]; dockerWrite: string[]; chmod: string; launcher: string
-  dates: string[]; pipefail: string[]; inspection: string[]
+  pipefail: string[]; inspection: string[]
 }
 export const readers = new Set(legacy.readers.flatMap(id => id === "$reviewers" ? legacy.reviewers : [id]))
 export const writers = new Set([legacy.owner, ...legacy.writers])
@@ -226,6 +226,8 @@ function gitReview(cmd: string): boolean {
   if (!m || m[2] === "") return false
   const args = m[2] ?? ""
   const tree = m[1] === "ls-tree"
+  const files = m[1] === "ls-files"
+  if (files && !rx.gitFiles.test(cmd)) return false
   const tokens = args.match(tree ? /(?:--format=)?(?:'[^']*'|"[^"]*")|[^ '"]+/g :
     /(?:--format=)?'[^']*'|[^ ']+/g) ?? []
   if (tokens.join(" ") !== args) return false
@@ -238,9 +240,9 @@ function gitReview(cmd: string): boolean {
     if (paths) {
       if (!file(word)) return false
     } else if (word === "--") paths = true
-    else if (m[1] === "ls-files" && /^'[\w*./-]+'$/.test(word) && !word.includes("..") &&
-        !word.startsWith("'-") && !word.startsWith("'/")) continue
-    else if (m[1] === "log" && tokens[i+1]?.startsWith("'") && rx.logOptions.test(`${word} ${tokens[i+1]}`)) {
+    else if (files && word.startsWith("'")) {
+      if (word.includes("..")) return false
+    } else if (m[1] === "log" && tokens[i+1]?.startsWith("'") && rx.logOptions.test(`${word} ${tokens[i+1]}`)) {
       i++
     } else if (word.startsWith("-")) {
       if (tree) {
@@ -282,8 +284,8 @@ function openCodePath(role:string, path:string, logs:boolean) {
   if (!hasAccess("logs",role)) return false
   const base = join(homedir(),settings.dataDirectory)
   const file = path.replace(/^~\//,homedir()+"/")
-  if (file !== base+"/log" && !(logs ? /^\/log\/[\w.-]+\.log(?:\.\d+)?$/.test(file.slice(base.length)) &&
-      file.startsWith(base+"/log/") : file === base)) return false
+  if (file !== base && !file.startsWith(base+"/")) return false
+  if (!(logs ? rx.logRead : rx.logMetadata).test(file === base ? "." : file.slice(base.length+1))) return false
   try { return realpathSync.native(file) === file } catch { return false }
 }
 
@@ -307,8 +309,9 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
     const value = word.replace(/^['"]|['"]$/g,"")
     if (!value || value.startsWith("-")) return false
     if (!pattern) { pattern = true; continue }
+    if (rx.protectedPath.test(value)) return false
     if (rg && !word.startsWith("'") && !word.startsWith('"') && openCodePath(role,value,true)) continue
-    if (!/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(value) || rx.protectedPath.test(value)) return false
+    if (!/^[\p{L}\p{N}_. /@+()[\]-]+$/u.test(value)) return false
     if (value.split("/").includes("..") || !inside(root,value)) {
       if (!tmpFile(policy,role,value) && !assignedFile(policy,role,root,value,rg)) return false
     }
@@ -331,6 +334,7 @@ function venvMetadata(root:string, stage:string) {
       const brace = /^([^{}]*)\{([\w./-]+(?:,[\w./-]+)+)\}([^{}]*)$/.exec(path)
       const paths = brace ? brace[2].split(",").map(item=>brace[1]+item+brace[3]) : [path]
       return paths.every(value => {
+        if (rx.protectedPath.test(value)) return false
         const target = resolve(root,value)
         if (!roots.some(dir=>target.startsWith(dir+"/") &&
             rx.metadataPath.test(target.slice(dir.length+1)))) return false
@@ -398,7 +402,9 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
       /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])
   }
   if (!inspectionGrant(stage)) return false
-  if ((base && legacy.checks.includes(stage)) || simpleDiagnostic(stage)) return true
+  if (base && legacy.checks.includes(stage)) return true
+  if (simpleDiagnostic(stage)) return !stage.startsWith("git rev-parse ") || rx.gitGeneric.test(stage)
+  if (/^git (branch|tag) /.test(stage) && stage.includes("'")) return rx.refs.test(stage)
   if (/^opencode(?: |$)/.test(stage)) {
     if (rx.opencode.test(stage)) return true
     return hasAccess("api",role) && rx.opencodeOwner.test(stage)
@@ -407,8 +413,6 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     const m = rx.gitGrep.test(stage)
     return m && !stage.includes("..") && !stage.split(" ").some(word => rx.protectedPath.test(word.replace(/^'|'$/g,"")))
   }
-  if (rx.gitFiles.test(stage)) return rx.gitReview.test(stage) && !stage.includes("..") &&
-    !stage.split(" ").slice(2).some(word => protectedOperand(word.slice(1,-1)))
   if (counters(stage)) return true
   if (rx.mergeTree.test(stage))
     return hasAccess("mergeTree",role)
@@ -446,7 +450,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (tmp && !tmp[1] && tmpFile(policy,role,tmp[2] ?? tmp[3])) return true
   if (legacy.pipefail.includes(stage)) return true
   const list = rx.logList.exec(stage)
-  if (list && openCodePath(role,list[1],false)) return true
+  if (list && !rx.protectedPath.test(list[1]) && openCodePath(role,list[1],false)) return true
   if (stage.startsWith("stat ")) {
     const m = rx.stat.exec(stage)
     if (!m) return false
@@ -488,11 +492,13 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
 }
 
 export function gitConfigured(cmd: string) {
+  if (!inspectionGrant(cmd)) return
   const m = rx.gitConfig.exec(cmd)
   return m ? "git "+m[1] : undefined
 }
 
 export function gitDirectory(policy:Policy, role:string, root:string, cmd:string) {
+  if (!inspectionGrant(cmd)) return
   const match = /^git -C (?:'([\w./ -]+)'|([\w./-]+)) ([a-z][a-z-]*(?: .*)?)$/.exec(cmd)
   if (!match) return
   const path = match[1] ?? match[2]
@@ -550,10 +556,11 @@ export function inspectionCommand(raw: string, root: string): boolean {
     } catch { return false }
   }
   if (/[|~]|\.\./.test(cmd)) return false
-  if (legacy.dates.includes(cmd)) return true
+  if (/^date(?: |$)/.test(cmd)) return rx.date.test(cmd)
   if (cmd.startsWith("sed ")) {
-    const m = rx.sed.exec(cmd)
-    return !!m && !m[2].startsWith("-") && !protectedOperand(m[2]) && inside(root,m[2])
+    const m = rx.sedRead.exec(cmd)
+    const path = m?.[1] ?? m?.[2]
+    return !!path && !path.startsWith("-") && !protectedOperand(path) && inside(root,path)
   }
   if (!/^[\w./:@= +,[\]-]+$/.test(cmd)) return false
   if (cmd.split(" ").slice(1).some(protectedOperand)) return false
@@ -590,8 +597,10 @@ export function roleRules(policy: Policy, id: string, root: string): Rule[] {
   }
   // Only for the current Location. A sibling is reached by moving to its Location.
   for (const cmd of inspection.filter(s => s.startsWith("git ") && !s.startsWith("git -"))) {
-    allow("shell", `git -C ${root} ${cmd.slice(4)}`)
-    allow("shell", `git -C . ${cmd.slice(4)}`)
+    for (const dir of [root,"."]) {
+      const wrapped = `git -C ${dir} ${cmd.slice(4)}`
+      if (inspectionGrant(wrapped)) allow("shell",wrapped)
+    }
   }
   for (const p of policy.profiles.filter(p => p.roles.includes(id))) {
     if (daytime("ownerShell",false) && hasAccess("ownerShell",id))
@@ -751,10 +760,12 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   if (daytime("rg",night) && hasAccess("rg",role) && cmd.startsWith("rg ") && inspectionGrant(cmd) &&
       !rx.unsafeRg.test(cmd)) {
     const literal = cmd.replace(/'[^']*'|"[^"$`\\]*"/g,"")
-    if (!rx.unsafeRgOption.test(literal)) return false
+    const words = cmd.match(/'[^']*'|"[^"$`\\]*"|[^ ]+/g)
+    if (!rx.unsafeRgOption.test(literal) &&
+        !words?.slice(1).some(word => rx.protectedPath.test(word.replace(/^['"]|['"]$/g,"")))) return false
   }
   const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || dockerOps.some(op => cmd.startsWith(`docker ${op} `)) ||
-    inspection.some(p => p.endsWith(" *") && cmd.startsWith(p.slice(0,-1)))
+    inspection.some(p => p.endsWith(" *") && matches(p,cmd))
   return (night || readers.has(role) || fromBase || cmd.startsWith("./")) &&
     !diagnosticStage(policy,role,cmd,root) && !checkCommand(policy,role,cmd,root)
 }
