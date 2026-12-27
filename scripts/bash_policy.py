@@ -49,7 +49,9 @@ def load():
     # семантику Python regex здесь, схему поставки — в test_distribution_schema.
     validate(policy, {
         "version": int,
-        "skipWhenOff": [("file", "write", "delete", "worktree", "commands", "recursive", "locks", "machine", "heavy")],
+        "skipWhenOff": [("file", "write", "delete", "worktree", "commands", "frame", "branch")],
+        "source": {"template": str, "package": str, "packageName": str, "scripts": str, "legacyPlugin": str},
+        "owner": {"directory": str, "entry": str, "file": str},
         "locks": {name: [re.compile] for name in ("frame-unlock", "guards-off", "guards-marker")},
         "machine": {"executables": [str], "options": [str], "prefixes": [str], "patterns": [re.compile]},
         "commands": [dict],
@@ -67,6 +69,14 @@ def load():
     })
     if policy["version"] != 1:
         raise ValueError("unsupported bash-policy version")
+    for section in ("owner", "source"):
+        for key, path in policy[section].items():
+            if key == "packageName":
+                continue
+            if "\\" in path or any(part in ("", ".", "..") for part in path.split("/")) or (
+                key == "template" and "/" in path
+            ):
+                raise ValueError(f"{section}.{key}")
     for rule in policy["commands"]:
         spec = {"argv": [str], "all": [[str]], "message": [str]}
         for key, kind in (("unlessPrefix", [str]), ("orShortFlags", str)):
@@ -83,6 +93,34 @@ def load():
 
 
 POLICY = load()
+
+
+def is_base_repo(root: Path) -> bool:
+    cfg = POLICY["source"]
+    if not (root / cfg["template"]).is_dir() or not (root / cfg["scripts"]).is_dir():
+        return False
+    package = root / cfg["package"]
+    if not package.is_file() or package.is_symlink():
+        return False
+    try:
+        data = json.loads(package.read_text(encoding="utf8"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("name") == cfg["packageName"]
+
+
+def owner_dir(directory: Path):
+    source, owner = POLICY["source"], POLICY["owner"]
+    while directory != directory.parent:
+        if directory.name == source["template"] and (
+            is_base_repo(directory.parent) or (directory.parent / source["legacyPlugin"]).is_dir()
+        ):
+            directory = directory.parent
+            continue
+        if ((directory / owner["directory"]).is_dir() or (directory / owner["entry"]).exists()
+                or (directory / owner["file"]).is_file()):
+            return directory
+        directory = directory.parent
 
 
 def matches(patterns, text):
@@ -156,19 +194,20 @@ def batch(mode, work):
     # NUL не встречается в путях. Прочитать весь пакет до первого решения:
     # закрытие канала раньше времени могло бы оборвать отправителя (pipefail).
     command, *fields = sys.stdin.read().split("\0")
-    if fields.pop() != "" or len(fields) % 2:
+    if fields.pop() != "":
         raise ValueError("incomplete guard batch")
-    for i in range(0, len(fields), 2):
-        owner, target = fields[i:i + 2]
+    for target in fields:
+        owner = None
         if not target:
             pattern = None
         elif mode == "write" and target == "?":
             pattern = protected(Path(work), "computed", command)
         else:
-            pattern = protected(Path(owner or work), "shell", target)
+            owner = owner_dir(Path(target).parent)
+            pattern = protected(owner or Path(work), "shell", target)
         if pattern:
             print("deny:" + pattern)
-        elif target and mode == "delete" and owner and deletion(Path(owner), Path(target)):
+        elif target and mode == "delete" and owner and deletion(owner, Path(target)):
             print("ask")
         else:
             print("allow")
@@ -178,6 +217,8 @@ if __name__ == "__main__":
     mode, *args = sys.argv[1:]
     if mode == "skip":
         print(" ".join(POLICY["skipWhenOff"]))
+    elif mode == "owner":
+        print(owner_dir(Path(args[0])) or "")
     elif mode == "locks":
         command = sys.stdin.read()
         for name in ("frame-unlock", "guards-off", "guards-marker"):

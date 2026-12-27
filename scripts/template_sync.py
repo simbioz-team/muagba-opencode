@@ -35,7 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from frame_lock import (block_bounds, begin_line, is_base_repo, project_root,  # noqa: E402
-                        update_window, window)
+                        local_document, update_window, window)
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SYNC = PLUGIN / "sync"
@@ -173,7 +173,7 @@ def _apply(root, man, hist, written, held, updated, conflicts) -> None:
         updated.append(f["path"])
     for b in man.get("blocks", []):
         dst = root / b["path"]
-        if not dst.exists():
+        if not local_document(root, dst):
             continue
         new = (SYNC / "blocks" / f"{b['id']}.md").read_text(encoding="utf-8")
         text = dst.read_text(encoding="utf-8")

@@ -38,6 +38,17 @@ function fixture(t, night = false) {
   return {root, requests, deferred, ctx, options, evaluate, before:monitor.before(hooks.before), observe:monitor.observe}
 }
 
+test("off skips only configured checks, not mandatory shell checks", async t => {
+  const {root, before, evaluate} = fixture(t)
+  writeFileSync(join(root,".git/muagba-guards-off"),"")
+  await before({...event,input:{command:"git reset --hard"}})
+  for (const command of ["rm -rf /usr", "python frame_lock.py unlock", "./.opencode/guards off"])
+    await assert.rejects(before({...event,input:{command}}), /Запрещено/)
+  const secret = {action:"read", resources:[join(root,".env")], sessionID:"s", effect:"allow"}
+  await evaluate(secret)
+  assert.equal(secret.effect,"deny")
+})
+
 test("real guard asks once for this call even with native allow; no command is executed", async t => {
   const {root, before, requests, ctx, evaluate} = fixture(t)
   await before(event)

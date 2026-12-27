@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Выключатель ограничений агентов в проекте: off | on | status.
 
-  off     хуки-ограничители базы молчат, пока пометка на месте;
+  off     пропускаются проверки из skipWhenOff и гейт;
   on      пометка убрана, хуки снова работают;
   status  что сейчас.
 
-Молчат protect-paths, guard-bash, heavy_guard, сторож файлов базы
-(frame_lock) и гейт. Журналы, наблюдение и синхронизация работают: снятые
+Обязательные проверки продолжают действовать.
+Журналы, наблюдение и синхронизация работают: снятые
 ограничения — не повод терять след.
 
 Пометка — `<git common dir>/muagba-guards-off`: одна на репозиторий, то есть
@@ -79,7 +79,7 @@ def cmd_off(cwd: Path) -> int:
         "by": "human",
     }, ensure_ascii=False) + "\n", encoding="utf-8")
     log_event(cwd, "off")
-    print("Ограничения агентов сняты: protect-paths, guard-bash, heavy_guard, frame_lock, гейт.")
+    print("Сняты ограничения из skipWhenOff и гейт. Обязательные проверки действуют.")
     print("Вернуть: ./.opencode/guards on")
     return 0
 
@@ -115,7 +115,7 @@ def cmd_notice() -> int:
     if not mark.is_file():
         return 0
     msg = (f"⚠ Ограничения агентов в этом проекте сняты с {load(mark).get('since', '?')}: "
-           "защита путей, разбор команд, сторож файлов базы и гейт не действуют. "
+           "пропускаются проверки из skipWhenOff и гейт. Обязательные проверки действуют. "
            "Вернуть — человек: ! ./.opencode/guards on")
     print(msg)
     return 0

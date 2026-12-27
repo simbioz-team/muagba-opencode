@@ -8,6 +8,8 @@
   "required": [
     "version",
     "skipWhenOff",
+    "source",
+    "owner",
     "locks",
     "machine",
     "commands",
@@ -34,10 +36,35 @@
       "items": { "$ref": "#/$defs/list" }
     },
     "depth": { "type": "integer", "minimum": 0 },
-    "marker": { "type": "string", "$ref": "#/$defs/text", "maxLength": 1 }
+    "marker": { "type": "string", "$ref": "#/$defs/text", "maxLength": 1 },
+    "relative": { "$ref": "#/$defs/text", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\]+(?:/[^/\\\\]+)*$" }
   },
   "properties": {
     "version": { "description": "Версия формата правил.", "const": 1 },
+    "source": {
+      "description": "Исходники базы: каталог шаблона, каталог скриптов и точное имя пакета. Старый плагин исключает только собственный список шаблона, не отключает сторожа.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["template", "package", "packageName", "scripts", "legacyPlugin"],
+      "properties": {
+        "template": { "$ref": "#/$defs/relative", "pattern": "^[^/]+$" },
+        "package": { "$ref": "#/$defs/relative" },
+        "packageName": { "$ref": "#/$defs/text" },
+        "scripts": { "$ref": "#/$defs/relative" },
+        "legacyPlugin": { "$ref": "#/$defs/relative" }
+      }
+    },
+    "owner": {
+      "description": "Альтернативные признаки корня проекта при поиске владельца файла.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["directory", "entry", "file"],
+      "properties": {
+        "directory": { "$ref": "#/$defs/relative" },
+        "entry": { "$ref": "#/$defs/relative" },
+        "file": { "$ref": "#/$defs/relative" }
+      }
+    },
     "skipWhenOff": {
       "description": "Какие проверки пропускаются после снятия ограничений человеком.",
       "type": "array",
@@ -49,10 +76,8 @@
           "delete",
           "worktree",
           "commands",
-          "recursive",
-          "locks",
-          "machine",
-          "heavy"
+          "frame",
+          "branch"
         ]
       }
     },

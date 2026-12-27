@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from guards_switch import is_off as guards_is_off  # noqa: E402
+from bash_policy import POLICY, is_base_repo  # noqa: E402
 from runtime_paths import append_journal  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parent.parent
@@ -77,10 +78,6 @@ def git(cwd, *args) -> subprocess.CompletedProcess:
 def project_root(cwd: Path) -> Path:
     r = git(cwd, "rev-parse", "--show-toplevel")
     return Path(r.stdout.decode().strip()) if r.returncode == 0 and r.stdout.strip() else cwd
-
-
-def is_base_repo(root: Path) -> bool:
-    return (root / "package.json").is_file() and (root / "scripts").is_dir() and (root / "template").is_dir()
 
 
 # --------------------------------------------------------------------------
@@ -120,6 +117,15 @@ def items(root: Path):
             yield f["path"], root / f["path"], SYNC / "files" / f["path"], None, f
     for b in man.get("blocks", []):
         yield f"block:{b['id']}", root / b["path"], SYNC / "blocks" / f"{b['id']}.md", b["id"], b
+
+
+def local_document(root: Path, dst: Path) -> bool:
+    """Запись блока по старой метке не должна менять чужой документ."""
+    try:
+        return (dst.is_file() and dst.resolve() == root.resolve() / dst.relative_to(root)
+                and dst.stat().st_nlink == 1)
+    except (OSError, RuntimeError):
+        return False
 
 
 def current(dst: Path, bid: str | None) -> bytes | None:
@@ -209,7 +215,7 @@ def guard(root: Path) -> list[str]:
     текущую версию записала база: законный отпечаток (written) совпадает с
     копией в плагине. Конфликтное, закреплённое за проектом (held) и
     незаписанное — не его."""
-    if is_base_repo(root) or window(root) or guards_is_off(root):
+    if is_base_repo(root) or window(root) or ("frame" in POLICY["skipWhenOff"] and guards_is_off(root)):
         return []
     st = load(root / STATE)
     written, held = st.get("written") or {}, st.get("held") or {}
@@ -224,6 +230,8 @@ def guard(root: Path) -> list[str]:
             continue
         if sha(new) != legit:
             continue
+        if bid is not None and not local_document(root, dst):
+            continue
         cur = current(dst, bid)
         if cur is not None and sha(cur) == legit:
             continue
@@ -234,8 +242,6 @@ def guard(root: Path) -> list[str]:
                 dst.chmod(dst.stat().st_mode | 0o111)
             restored.append(spec["path"])
         else:
-            if not dst.exists():
-                continue  # файл целиком убрал человек или проект — не блок базы
             text = dst.read_text(encoding="utf-8")
             dst.write_text(put_block(text, bid, new.decode("utf-8")), encoding="utf-8")
             restored.append(f"{spec['path']} (блок {bid})")

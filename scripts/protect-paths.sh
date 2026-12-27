@@ -15,7 +15,8 @@ FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители
 WORK=$(work_dir guard) || exit 2
 OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys.argv[1:])))' "$WORK" "$FILE_PATH") || exit 2
 [ -n "$OWNER_PATH" ] || exit 2
-if OWNER=$(owner_dir "$OWNER_PATH"); then WORK=$OWNER; fi
+OWNER=$(guard_policy owner "$(dirname -- "$OWNER_PATH")") || exit 2
+WORK=${OWNER:-$WORK}
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
 SKIP=$(guard_skips "$WORK") || exit 2
 guard_enabled file || exit 0

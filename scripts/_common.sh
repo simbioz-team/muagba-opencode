@@ -61,34 +61,6 @@ work_dir() {
   printf '%s' "${cwd:-$(project_dir)}"
 }
 
-# Проект, которому принадлежит ФАЙЛ. Поднимаемся от него, пока не найдём
-# .opencode/. Это важнее cwd сессии: правила, действующие на файл, — это
-# правила того проекта, в котором файл лежит. Сессия может настраивать
-# соседний каталог (скил настройки прямо это умеет), и тогда cwd указывает
-# не туда: применялись бы правила чужого проекта, а то и захардкоженные
-# умолчания. Найдено обкаткой.
-#
-# Исключение — каркас в репозитории самой базы (`template/` рядом с
-# `package.json` и `scripts/`). Его `.opencode/protected-paths.txt` — исходник
-# для проектов, а не правила репозитория базы: применённый к самому каркасу,
-# он запрещал править то, что база и выпускает.
-owner_dir() {
-  local d
-  d=$(dirname -- "$1" 2>/dev/null) || return 1
-  while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
-    if [ "$(basename -- "$d")" = template ] && { [ -f "$(dirname -- "$d")/package.json" ] || [ -d "$(dirname -- "$d")/plugins/muagba-base" ]; }; then
-      d=$(dirname -- "$d")
-      continue
-    fi
-    if [ -d "$d/.opencode" ] || [ -e "$d/.git" ] || [ -f "$d/.muagba/manifest.json" ]; then
-      printf '%s' "$d"
-      return 0
-    fi
-    d=$(dirname -- "$d")
-  done
-  return 1
-}
-
 guard_policy() {
   python3 "$(dirname "${BASH_SOURCE[0]}")/bash_policy.py" "$@"
 }

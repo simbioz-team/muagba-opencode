@@ -4,7 +4,7 @@ import { existsSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { claudeToolInput, runScript } from "./adapter.ts"
 import { loadRules } from "./branches.ts"
-import { agentDir, guardsOff } from "./config.ts"
+import { agentDir } from "./config.ts"
 import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import { deferAtNight, tools } from "./permissions/project-defaults.ts"
@@ -90,7 +90,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
         throw new Error(`MUAGBA: действие ${action} отложено до утра`)
       }
     }
-    if (!night && guardsOff(root)) return
+    // The target project's guards apply skipWhenOff per check. Never skip
+    // the entire hook: mandatory checks also run with the marker present.
     if (permissions && event.tool === "execute" && typeof input.code === "string") {
       const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
       if (move) await provisionSibling(main,resolve(root,move[2]))
@@ -208,7 +209,6 @@ export function createPermissionHooks(ctx: any, options: Options) {
     if (before && event.status === "completed") {
       for (const tree of trees()) if (!before.has(tree)) await provisionSibling(main,tree)
     }
-    if (guardsOff(root)) return
     if (event.tool !== "shell" && !tools.writes.includes(event.tool)) return
     const payload = claudeToolInput(event.tool, event.input ?? {})
     const result = await runScript(join(pluginRoot, "scripts", "frame_lock.py"), {
@@ -260,13 +260,6 @@ export function createPermissionHooks(ctx: any, options: Options) {
     if (integration?.effect === "ask") {
       event.effect = "ask"
       event.message = integration.source
-    }
-    if (!night && guardsOff(root)) {
-      if (restriction?.effect === "ask") {
-        event.effect = "ask"
-        event.message = restriction.source
-      }
-      return
     }
     const role = event.agent ?? sessionAgent(event.sessionID) ??
       ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)

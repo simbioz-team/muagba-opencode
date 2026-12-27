@@ -55,6 +55,101 @@ def test_batch_uses_target_owner(install):
     hook(install, "echo x > private; echo x > nested/private", 2, reason="путь 'nested/private'")
 
 
+def test_source_identity_and_missing_document(install):
+    scripts, project, policy = install
+    repo = Path(__file__).resolve().parents[2]
+    shutil.copytree(repo / "sync", scripts.parent / "sync")
+    (project / "scripts").mkdir()
+    (project / ".opencode").mkdir()
+    nested = project / "template/.opencode"
+    nested.mkdir(parents=True)
+    (nested / "protected-paths.txt").write_text("private\n")
+    package = project / "package.json"
+    package.write_text('{"name":"ordinary"}')
+    hook(install, "template/private", 2, file=True)
+    hook(install, "echo x > template/private", 2)
+
+    def run(script, *args):
+        subprocess.run(["python3", scripts / script, *args], cwd=project, check=True,
+                       input=json.dumps({"cwd": str(project)}), text=True, capture_output=True)
+
+    doc = project / "AGENTS.md"
+    doc.write_text("local\n")
+    run("template_sync.py")
+    assert "muagba:begin" in doc.read_text()
+    doc.unlink()
+    managed = project / ".opencode/check-run.sh"
+    original = managed.read_bytes()
+    managed.write_text("changed")
+    run("frame_lock.py", "guard")
+    assert managed.read_bytes() == original and not doc.exists()
+    run("template_sync.py", "--force")
+    assert not doc.exists()
+    foreign = project / "foreign.md"
+    foreign.write_text("foreign\n")
+    doc.symlink_to(foreign)
+    run("frame_lock.py", "guard")
+    run("template_sync.py", "--force")
+    assert foreign.read_text() == "foreign\n"
+    doc.unlink()
+    doc.hardlink_to(foreign)
+    run("frame_lock.py", "guard")
+    assert foreign.read_text() == "foreign\n"
+    doc.unlink()
+    package.write_bytes((repo / "package.json").read_bytes())
+    hook(install, "template/private", 0, file=True)
+    managed.write_text("source")
+    run("frame_lock.py", "guard")
+    assert managed.read_text() == "source"
+    config = json.loads(policy.read_text())
+    config["source"]["packageName"] = "different"
+    policy.write_text(json.dumps(config))
+    hook(install, "template/private", 2, file=True)
+    run("frame_lock.py", "guard")
+    assert managed.read_bytes() == original
+    (project / ".git/muagba-guards-off").touch()
+    managed.write_text("off")
+    run("frame_lock.py", "guard")
+    assert managed.read_text() == "off"
+    config["skipWhenOff"].remove("frame")
+    policy.write_text(json.dumps(config))
+    run("frame_lock.py", "guard")
+    assert managed.read_bytes() == original
+
+
+def test_legacy_template_and_missing_protected_document(install):
+    _, project, _ = install
+    nested = project / "template/.opencode"
+    nested.mkdir(parents=True)
+    (nested / "protected-paths.txt").write_text("docs/constitution.md\n")
+    for package in ('{}', '{"name":"muagba-opencode"}', 'not json'):
+        (project / "package.json").write_text(package)
+        hook(install, "template/docs/constitution.md", 2, file=True)
+    (project / "plugins/muagba-base").mkdir(parents=True)
+    hook(install, "template/docs/constitution.md", 0, file=True)
+    assert not (project / "template/docs").exists()
+
+
+def test_off_branch_policy(install):
+    scripts, project, policy = install
+    (project / ".git/muagba-guards-off").touch()
+    (project / ".opencode").mkdir()
+    shutil.copy(Path(__file__).resolve().parents[2] / "template/.opencode/branch-rules.json",
+                project / ".opencode")
+
+    def check():
+        return subprocess.run(
+            ["bash", scripts / "branch_guard.sh"], cwd=project, text=True, capture_output=True,
+            input=json.dumps({"cwd": str(project), "tool_input": {"command": "git switch -c invalid"}}),
+        ).returncode
+
+    assert check() == 0
+    config = json.loads(policy.read_text())
+    config["skipWhenOff"].remove("branch")
+    policy.write_text(json.dumps(config))
+    assert check() == 2
+
+
 @pytest.mark.parametrize(("stage", "value", "file"), [
     ("all", "git reset --hard", False),
     ("all", ".env", True),
@@ -121,6 +216,9 @@ def test_distribution_schema(install):
     for change in (
         {"version": 2},
         {"skipWhenOff": ["unknown"]},
+        {"skipWhenOff": ["heavy"]},
+        {"source": {**original["source"], "template": "../template"}},
+        {"owner": {**original["owner"], "directory": "/absolute"}},
         {"recursive": {**original["recursive"], "maxDepth": -1}},
         {"commands": [{**original["commands"][0], "message": ["missing hint"]}]},
         {"paths": {**original["paths"], "extra": True}},

@@ -1,6 +1,18 @@
 {
   "version": 1,
-  "skipWhenOff": ["file", "write", "delete", "worktree", "commands"],
+  "skipWhenOff": ["file", "write", "delete", "worktree", "commands", "frame", "branch"],
+  "source": {
+    "template": "template",
+    "package": "package.json",
+    "packageName": "muagba-opencode",
+    "scripts": "scripts",
+    "legacyPlugin": "plugins/muagba-base"
+  },
+  "owner": {
+    "directory": ".opencode",
+    "entry": ".git",
+    "file": ".muagba/manifest.json"
+  },
   "locks": {
     "frame-unlock": ["frame_lock\\.py", "(?:^|\\s)unlock(?:\\s|$)"],
     "guards-off": [

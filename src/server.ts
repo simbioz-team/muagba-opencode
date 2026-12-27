@@ -777,8 +777,8 @@ export default Plugin.define({
                   sessionID: data.sessionID,
                   key: "muagba-guards-off",
                   value:
-                    "⚠ Ограничения агентов muagba сняты человеком: protect-paths, guard-bash, " +
-                    "heavy_guard, frame_lock и гейт не действуют. Вернуть — человек: " +
+                    "⚠ Ограничения агентов muagba сняты человеком: пропускаются проверки из skipWhenOff " +
+                    "и гейт. Обязательные проверки действуют. Вернуть — человек: " +
                     "! ./.opencode/guards on",
                 })
               } else {

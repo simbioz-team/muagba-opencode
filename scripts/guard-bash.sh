@@ -60,7 +60,7 @@ danger_check() {
   fi
 }
 RM_TARGET=$(danger_check rm_danger.py) || exit 2
-if guard_enabled recursive && [ -n "$RM_TARGET" ]; then
+if [ -n "$RM_TARGET" ]; then
   CLASS=rm-recursive; TARGET="$RM_TARGET"
   block "рекурсивное удаление '$RM_TARGET'" \
         "это корень, домашний каталог или каталог первого уровня. Укажи путь внутри проекта."
@@ -71,7 +71,7 @@ fi
 # в открытом окне молчит. Порог, а не стена: собранную в переменной команду
 # хук не увидит, — но и окно тогда останется в журнале сессии.
 LOCK=$(printf '%s' "$CMD" | guard_policy locks) || exit 2
-if guard_enabled locks && [ "$LOCK" = frame-unlock ]; then
+if [ "$LOCK" = frame-unlock ]; then
   CLASS=frame-unlock; TARGET=""
   block "снятие блокировки файлов базы" \
         "это делает человек: попроси его выполнить команду через '!' в сессии."
@@ -79,7 +79,7 @@ fi
 
 # Снять ограничения агентов может только человек (guards_switch.py). Агенту
 # запрещены и `off`, и запись пометки руками; `on` и `status` — можно.
-if guard_enabled locks && [ -n "$LOCK" ]; then
+if [ -n "$LOCK" ]; then
   CLASS=guards-off; TARGET=""
   block "снятие ограничений агентов" \
         "это делает человек: попроси его выполнить '! ./.opencode/guards off' в сессии."
@@ -89,7 +89,7 @@ fi
 # снятых ограничений: их снимают ради свободы правок, а падение по памяти
 # убивает и сессии человека. Подробности — cmd_danger.py, machine_reason.
 MACHINE=$(danger_check cmd_danger.py --machine) || exit 2
-if guard_enabled machine && [ -n "$MACHINE" ]; then
+if [ -n "$MACHINE" ]; then
   CLASS=machine; TARGET=$(printf '%s' "$MACHINE" | sed -n 1p)
   block "$(printf '%s' "$MACHINE" | sed -n 1p)" "$(printf '%s' "$MACHINE" | sed -n 2p)"
 fi
@@ -97,31 +97,25 @@ fi
 # Тяжёлый прогон без слота (.opencode/heavy-commands проекта, ADR-0021) — тоже
 # до снятых ограничений: перерасход памяти закрывает вкладки с сессиями.
 # Список берём у проекта рабочей директории; нет файла — no-op.
-HEAVY_ROOT=$(owner_dir "$WORK/.") || HEAVY_ROOT="$WORK"
-HEAVY=$(danger_check heavy_guard.py "$HEAVY_ROOT") || exit 2
-if guard_enabled heavy && [ -n "$HEAVY" ]; then
+HEAVY_ROOT=$(guard_policy owner "$WORK") || exit 2
+HEAVY=$(danger_check heavy_guard.py "${HEAVY_ROOT:-$WORK}") || exit 2
+if [ -n "$HEAVY" ]; then
   CLASS=heavy; TARGET=""
   block "$(printf '%s' "$HEAVY" | sed -n 1p)" "$(printf '%s' "$HEAVY" | sed -n 2p)"
 fi
 
 # Один процесс на пакет. Правила принадлежат проекту цели, не сессии.
 send_targets() {
-  local mode="$1" target abs owner="" dir last=""
+  local mode="$1" target abs
   printf '%s\0' "$CMD" || return 2
   for target in "${paths[@]}"; do
     if [ -z "$target" ] || { [ "$mode" = write ] && [ "$target" = "?" ]; }; then
-      printf '\0%s\0' "$target" || return 2
+      printf '%s\0' "$target" || return 2
       continue
     fi
     abs="$target"
     [[ "$abs" == /* ]] || abs="$WORK/$target"
-    dir="${abs%/*}"
-    if [ -z "$last" ] || [ "$dir" != "$last" ] || [[ "$abs" == */ ]]; then
-      owner=$(owner_dir "$abs") || owner=""
-      last="$dir"
-      [[ "$abs" == */ ]] && last=""
-    fi
-    printf '%s\0%s\0' "$owner" "$abs" || return 2
+    printf '%s\0' "$abs" || return 2
   done
 }
 
