@@ -260,21 +260,32 @@ def check_inputs_key(root, inputs):
     return sha256(json.dumps({"env": env, "files": files}, sort_keys=True).encode()).hexdigest()
 
 
-def evidence_key(root, configuration, args, changed, *, head=None, artifacts=()):
-    if head is None:
-        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
-    base = subprocess.check_output(["git", "rev-parse", args.base], cwd=root) if args.base else None
+def snapshot_key(root, head, artifacts):
     diff = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--")
     staged = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--cached", "HEAD", "--")
     digest = sha256(head)
-    if base:
-        digest.update(base)
     digest.update(sha256(diff).digest())
     digest.update(sha256(staged).digest())
     for name in untracked_paths(root, artifacts):
         file = root / os.fsdecode(name)
-        content = os.fsencode(file.readlink()) if file.is_symlink() else file.read_bytes()
-        digest.update(sha256(name + b"\0" + str(file.lstat().st_mode).encode() + b"\0" + content).digest())
+        mode = file.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            content = sha256(os.fsencode(file.readlink())).digest()
+        elif stat.S_ISREG(mode):
+            with file.open("rb") as stream:
+                content = file_digest(stream, "sha256").digest()
+        else:
+            raise ValueError(f"{file}: не удалось подтвердить содержимое нового пути")
+        digest.update(sha256(name + b"\0" + str(mode).encode() + b"\0" + content).digest())
+    return digest.digest()
+
+
+def evidence_key(root, configuration, args, changed, *, head=None, artifacts=(), snapshot=None):
+    if snapshot is None:
+        snapshot = snapshot_key(root, head if head is not None else git(root, "rev-parse", "HEAD"), artifacts)
+    digest = sha256(snapshot)
+    if args.base:
+        digest.update(git(root, "rev-parse", args.base))
     tools = {}
     for name in ("git", "bash", "node", "npm", "uv"):
         path = shutil.which(name)
@@ -459,11 +470,11 @@ def main(argv=None):
             print("В списке есть путь не в UTF-8; используется вся группа проверок.", flush=True)
         key = None
         start_head = candidate or comparison_revision(root, "HEAD", allow_unavailable=True)
-        local_paths = None if candidate else changed_files(root, start_head, artifacts)
+        snapshot = snapshot_key(root, start_head.encode(), artifacts) if start_head else None
         if report_path or reuse_path:
             head = candidate.encode("ascii") if candidate else git(root, "rev-parse", "HEAD")
             report["head"] = head.decode("ascii").strip()
-            key = evidence_key(root, configuration, args, changed, head=head, artifacts=artifacts)
+            key = evidence_key(root, configuration, args, changed, head=head, artifacts=artifacts, snapshot=snapshot)
         dependencies = {item: dependency_fingerprint(root, item) for item in required} if key else {}
         declarations = {
             name: configuration["checks"][name]["inputs"] for name in selected
@@ -496,7 +507,7 @@ def main(argv=None):
             final_config = load_configuration(root)
             final_changed = paths_for_plan(root, args, artifacts, candidate)
             if (final_head != start_head or final_config != configuration or final_changed != changed
-                    or changed_files(root, final_head, artifacts) != local_paths
+                    or (final_head and snapshot_key(root, final_head.encode(), artifacts) != snapshot)
                     or decisions(final_config, args.event, args.level, final_changed, root) != selection):
                 status = "invalidated"
                 reason = "Выбор проверок или состояние рабочего дерева изменились во время прогона"

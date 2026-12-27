@@ -68,7 +68,8 @@ def check_paths(check, root, tracked):
                 external = True
             else:
                 internal.add(target)
-                external |= target not in tracked or str(path) not in tracked
+                # The final target alone cannot explain changes to links along the way.
+                external |= target != str(path) or target not in tracked
     return check.get("paths", []), internal, external
 
 
@@ -119,7 +120,7 @@ def decisions(configuration, event, level=None, changed=None, root=None):
         if full:
             reason = full
         elif external:
-            reason = "external-input"
+            reason = "unproven-input"
         elif not masks:
             reason = "always"
         else:

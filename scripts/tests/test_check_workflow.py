@@ -387,7 +387,31 @@ def test_symbolic_link_to_external_input_is_not_filtered_by_git_paths(check_proj
     result = cli(root, "--base", "HEAD", "--explain-json")
     plan = json.loads(result.stdout)
     assert result.returncode == 0 and plan["changed"] == []
-    assert [(entry["check"], entry["reason"]) for entry in plan["checks"]] == [("outside", "external-input")]
+    assert [(entry["check"], entry["reason"]) for entry in plan["checks"]] == [("outside", "unproven-input")]
+
+
+def test_changed_intermediate_link_cannot_hide_a_check(check_project):
+    root = check_project
+    (root / "redirects").mkdir()
+    (root / "before.txt").write_text("before")
+    (root / "after.txt").write_text("after")
+    link = root / "redirects/current.txt"
+    link.symlink_to("../before.txt")
+    (root / "input.txt").symlink_to("redirects/current.txt")
+    configure_check_project(root, {
+        "input": check_command("-c", "assert open('input.txt').read() == 'before'",
+                               paths=["input.txt"], inputs={"files": ["input.txt"]}),
+        "docs": check_command("-c", "pass", paths=["redirects/**"]),
+    })
+    link.unlink()
+    link.symlink_to("../after.txt")
+    result = cli(root, "--base", "HEAD", "--explain-json")
+    plan = json.loads(result.stdout)
+    assert result.returncode == 0 and plan["changed"] == ["redirects/current.txt"]
+    assert [(entry["check"], entry["reason"]) for entry in plan["checks"]] == [
+        ("input", "unproven-input"), ("docs", "affected"),
+    ]
+    assert cli(root, "--base", "HEAD").returncode == 1
 
 
 def test_a_check_creating_a_new_input_invalidates_the_executed_plan(check_project, tmp_path):
@@ -401,6 +425,20 @@ def test_a_check_creating_a_new_input_invalidates_the_executed_plan(check_projec
     data = read_report(report)
     assert result.returncode == 1 and data["status"] == "invalidated"
     assert data["key"] is None and [entry["check"] for entry in data["checks"]] == ["first"]
+
+
+def test_rewrite_of_an_already_changed_path_invalidates_report(check_project, tmp_path):
+    configure_check_project(check_project, {"rewrite": check_command(
+        "-c", "from pathlib import Path; f = Path('test_sample.py'); "
+              "assert f.read_text() == 'before'; f.write_text('after')", paths=["*.py"],
+    )})
+    (check_project / "test_sample.py").write_text("before")
+    report = tmp_path / "report.json"
+    result = cli(check_project, "--base", "HEAD", "--report", report)
+    data = read_report(report)
+    assert result.returncode == 1 and data["status"] == "invalidated"
+    assert data["changed"] == ["test_sample.py"] and data["key"] is None
+    assert cli(check_project, "--base", "HEAD", "--reuse", report).returncode == 1
 
 
 def test_missing_declared_dependency_does_not_execute_the_command(check_project, tmp_path):
