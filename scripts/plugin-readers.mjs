@@ -5,11 +5,10 @@ import {join} from "node:path"
 
 const dir = join(import.meta.dirname, "../src/permissions/legacy")
 const policy = readFileSync(join(dir, "policy.yaml"))
-const {readerDenials, readers} = await import("../src/permissions.ts")
+const {requiresWriterIsolation, readers} = await import("../src/permissions.ts")
 const evidence = {
   sha256: createHash("sha256").update(policy).digest("hex"),
-  readers: readerDenials.some(rule => rule.action === "edit" && rule.resource === "*")
-    ? [...readers] : [],
+  readers: [...readers].filter(role => !requiresWriterIsolation(role)),
 }
 const file = join(dir, "plugin-readers.generated.json")
 const text = JSON.stringify(evidence, null, 2) + "\n"

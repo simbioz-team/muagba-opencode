@@ -10,7 +10,7 @@ import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
-import { projectRoot, loadPolicy, writers } from "./permissions"
+import { projectRoot, loadPolicy } from "./permissions"
 import { hasCompiledPermissions } from "./permissions-config.ts"
 import { activeTemplate } from "./permissions/update.ts"
 import { createPermissionHooks } from "./permission-hooks.ts"
@@ -33,6 +33,7 @@ import {
   markGreen,
   recordGateFailure,
   runGate,
+  shouldGateSession,
   treeState,
   unmarkGreen,
 } from "./gate"
@@ -942,7 +943,7 @@ export default Plugin.define({
                 continue
               }
             }
-            if (meta.parentID && !writers.has(String(meta.agent))) continue
+            if (!shouldGateSession(meta)) continue
             await gateSession(sessionID, meta, meta.location || root)
             continue
           }

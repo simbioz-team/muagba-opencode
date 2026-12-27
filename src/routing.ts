@@ -1,4 +1,4 @@
-import {readers, writers} from "./permissions.ts"
+import {readers, requiresWriterIsolation} from "./permissions.ts"
 
 export const kinds = ["lookup", "research", "design", "mechanical", "implementation",
   "fix", "diagnosis", "review", "acceptance"] as const
@@ -178,7 +178,7 @@ export function select(work: Work, repeatedDefect = false, overrides?: Selection
       (work.minContext != null && (!Number.isSafeInteger(work.minContext) || work.minContext < 0)))
     throw new Error("Invalid work kind, risk or context")
   let [agent, profile, effort] = base[work.kind]
-  const writer = writers.has(agent)
+  const writer = requiresWriterIsolation(agent)
   const alternative = overrides?.[work.kind as keyof SelectionOverrides]
   if (alternative && alternative !== agent) {
     agent = alternative
@@ -196,7 +196,7 @@ export function select(work: Work, repeatedDefect = false, overrides?: Selection
       ? "expert" : "advanced"
     effort = "high"
   }
-  if (writer !== writers.has(agent) || (!writer && !readers.has(agent)))
+  if (writer !== requiresWriterIsolation(agent) || (!writer && !readers.has(agent)))
     throw new Error(`Inconsistent legacy role permissions for ${work.kind}: ${agent}`)
   return { agent, writer, profile, effort, reasons: [work.kind, ...work.risk,
     ...(work.complexity === "high" ? ["complex"] : []), ...(repeatedDefect ? ["repeated-defect"] : [])] }

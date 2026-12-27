@@ -122,6 +122,22 @@ test("V1: malformed grants do not fall back to defaults", async t => {
 const denies = () => ["sample.txt","private/*.md"].map(resource => ({action:"edit",resource,effect:"deny"}))
 const scoped = {policy(p) { p.readerRules = denies() }}
 
+for (const [mode, rules, writer] of [
+  ["edit allow", [{action:"edit", resource:"*", effect:"allow"}], true],
+  ["scoped deny", denies(), true],
+  ["wildcard deny", [{action:"*", resource:"*", effect:"deny"}], false],
+]) test(`V1: isolation and child gate agree for ${mode}`, async t => {
+  const load = fixture(t, {policy(p) { p.readerRules = rules }})
+  const {select} = await load("routing")
+  const {readerDenied} = await load("permissions")
+  assert.equal(readerDenied("reviewer", "edit", ["public.md"]), !writer)
+  assert.equal(select({kind:"review", risk:[]}).writer, writer)
+  const {shouldGateSession} = await load("gate")
+  assert.equal(shouldGateSession({parentID:"root", agent:"reviewer"}), writer)
+  assert.equal(shouldGateSession({parentID:"root", agent:"build"}), true)
+  assert.equal(shouldGateSession({agent:"reviewer"}), true)
+})
+
 test("V1: scoped reader denies apply to any matching resource, not unrelated files", async t => {
   const load = fixture(t,scoped)
   const {createPermissionHooks} = await load("permission-hooks")

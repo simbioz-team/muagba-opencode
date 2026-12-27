@@ -5,6 +5,11 @@ import { dirname, join } from "node:path"
 import { agentDir } from "./config.ts"
 import { checkReportDirectory } from "./shared/runtime-paths.ts"
 import { runScript } from "./adapter.ts"
+import { requiresWriterIsolation } from "./permissions.ts"
+
+export function shouldGateSession(meta: {parentID?: string; agent?: string}) {
+  return !meta.parentID || requiresWriterIsolation(meta.agent ?? "")
+}
 
 export interface GateResult {
   ok: boolean

@@ -37,6 +37,15 @@ export function hasAccess(operation: keyof typeof schema.properties.access.prope
 }
 export const readerDenials = legacy.readerRules.filter(rule => rule.effect === "deny")
 
+// A scoped denial still leaves other files writable. This classification
+// controls isolation only: never grant a reader the permissions of a writer.
+const deniesAllEdits = readerDenials.some(rule =>
+  permissionMatches(rule.action, "edit") && /^\*+$/.test(rule.resource))
+
+export function requiresWriterIsolation(role: string) {
+  return writers.has(role) || (readers.has(role) && !deniesAllEdits)
+}
+
 export function readerDenied(role: string, action: string, resources: string[]) {
   return readers.has(role) && readerDenials.some(rule => permissionMatches(rule.action,action) &&
     (!resources.length || resources.some(value => permissionMatches(rule.resource,value,true))))
