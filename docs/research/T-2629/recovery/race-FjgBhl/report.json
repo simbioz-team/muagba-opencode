@@ -1,0 +1,9 @@
+{
+  "plan: Run exists or session is already bound; request status / ok": 30,
+  "transfer: Unknown run for this coordinator / ok": 30,
+  "reserve: Step is not ready / ok": 30,
+  "pause/reserve: ok / ok": 19,
+  "pause/reserve: Step is not ready / ok": 11,
+  "old -> new -> old: delayed patch applied": true,
+  "existing attempt mutable after pause": true
+}
