@@ -332,15 +332,25 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   }
   let base: string | undefined
   if (loaded.fromProject && rules.delivery && branch) {
-    const kind = matchBranch(rules, branch).kind
-    const task = kind === "taskFeature" || kind === "taskFix"
-    if ((!task && !["feature", "short"].includes(kind)) || (given && given !== input.branch))
+    if (given && given !== input.branch)
       throw new BranchRulesError("Ожидается приёмник или локальная ветка задачи")
-    const parent = task ? branch.slice(5, branch.lastIndexOf("/")) : rules.delivery.base
+    // Тот же разбор маршрута, что и у reference-transaction и land.
+    const script = join(input.pluginRoot ?? PLUGIN_ROOT, "scripts", "branch_rules.py")
+    let taskParent: string | null
+    try {
+      const route = JSON.parse(execFileSync("python3", [script, "--cwd", input.projectDir, "dispatch-parent", branch],
+        {encoding: "utf8", stdio: ["ignore","pipe","pipe"]}))
+      if (route.base !== rules.delivery.base ||
+          (route.taskParent !== null && (typeof route.taskParent !== "string" || !route.taskParent)))
+        throw new BranchRulesError("Некорректный ответ dispatch-parent")
+      taskParent = route.taskParent
+    } catch (error) {
+      throw new BranchRulesError(`Не удалось проверить маршрут ${branch}: ${String(error)}`)
+    }
+    const parent = taskParent ?? rules.delivery.base
     const git = (...args: string[]) => execFileSync("git", ["-C", input.projectDir, ...args],
       {encoding: "utf8", stdio: ["ignore","pipe","pipe"]}).trim()
-    if (task && (git("branch", "--show-current") !== parent ||
-        !["feature","short"].includes(matchBranch(rules, parent).kind)))
+    if (taskParent && git("branch", "--show-current") !== parent)
       throw new BranchRulesError(`Запускай задачу из ${parent}`)
     base = git("rev-parse", "--verify", `refs/heads/${parent}^{commit}`)
   }

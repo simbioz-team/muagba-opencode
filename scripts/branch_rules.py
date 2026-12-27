@@ -54,6 +54,13 @@ sys.path.insert(0, str(HERE))
 
 PLUGIN = HERE.parent
 PUBLICATION = HERE / "git-publication.json"
+HOOK_BRANCHES = HERE / "delivery-branches.json"
+# Проверка push реконструирует команду только из позиционных аргументов.
+# Эти флаги можно отбросить без изменения набора refs, remote и защит Git.
+PROBE_SAFE_FLAGS = frozenset({
+    "-u", "--set-upstream", "--atomic", "--porcelain", "--dry-run", "-n",
+    "-q", "--quiet", "-v", "--verbose", "--progress",
+})
 DEFAULT_REL = Path("template") / ".opencode" / "branch-rules.json"
 PROJECT_REL = Path(".opencode") / "branch-rules.json"
 # Номер версии в `release-1.2.3`: цифры и точки. `v` не допускается — тег
@@ -124,30 +131,52 @@ def _is_str_list(value) -> bool:
     return isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
 
 
+def unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"повтор ключа {key}")
+        fields[key] = value
+    return fields
+
+
 def publication_policy() -> dict:
     """Политика поставки, не переопределяется данными рабочего дерева."""
     try:
-        p = json.loads(PUBLICATION.read_text(encoding="utf-8"))
+        p = json.loads(PUBLICATION.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     except (OSError, ValueError) as e:
         raise RulesError(f"{PUBLICATION}: {e}") from e
     lists = {"landProtected", "additionalPushProtected", "targetKinds", "taskKinds",
              "blockedCommands", "probeFlags"}
-    required = lists | {"defaultRemote", "pushEveryTasks", "taskPrefix", "effects",
+    required = lists | {"schemaVersion", "defaultRemote", "pushEveryTasks", "taskPrefix", "effects",
                         "guardWithoutProject", "requireReviewApproval"}
     if not isinstance(p, dict) or set(p) != required:
         raise RulesError(f"{PUBLICATION}: неверный набор полей")
     for key in lists:
         if not _is_str_list(p[key]) or not p[key] or len(set(p[key])) != len(p[key]):
             raise RulesError(f"{PUBLICATION}: {key}: нужен непустой список без повторов")
-    if (p["guardWithoutProject"] not in ("skip", "template") or
+    if (type(p["schemaVersion"]) is not int or p["schemaVersion"] != 1 or
+            p["guardWithoutProject"] not in ("skip", "template") or
             type(p["requireReviewApproval"]) is not bool or
             type(p["pushEveryTasks"]) is not int or p["pushEveryTasks"] < 1 or
-            not isinstance(p["defaultRemote"], str) or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*", p["defaultRemote"]) or
-            not isinstance(p["taskPrefix"], str) or not re.fullmatch(r"[\w.-]+/", p["taskPrefix"]) or
+            not isinstance(p["defaultRemote"], str) or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*", p["defaultRemote"], re.ASCII) or
+            not isinstance(p["taskPrefix"], str) or not re.fullmatch(r"[\w.-]+/", p["taskPrefix"], re.ASCII) or
             set(p["targetKinds"]) & set(p["taskKinds"]) or
-            "protected" in p["targetKinds"] + p["taskKinds"] or
-            any(not flag.startswith("-") for flag in p["probeFlags"])):
+            "protected" in p["targetKinds"] + p["taskKinds"]):
         raise RulesError(f"{PUBLICATION}: неверные параметры публикации")
+    if not set(p["probeFlags"]) <= PROBE_SAFE_FLAGS:
+        raise RulesError(f"{PUBLICATION}: probeFlags меняют семантику git push")
+    # Установленный хук хранит снимок той же схемы рядом со скриптами.
+    schema = HOOK_BRANCHES if HOOK_BRANCHES.is_file() else default_file()
+    try:
+        branches = json.loads(schema.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)["branches"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise RulesError(f"{schema}: {e}") from e
+    if not isinstance(branches, dict) or not _is_str_list(list(branches.values())):
+        raise RulesError(f"{schema}: неверные branches")
+    if not set(p["targetKinds"] + p["taskKinds"]) <= branches.keys():
+        raise RulesError(f"{PUBLICATION}: неизвестный вид ветки в targetKinds или taskKinds")
+    validate_task_routes(p, branches)
     # Конфигурация может ужесточить решение, но не разрешить непроверенный маршрут.
     verified = {"verifiedPush", "verifiedCreate", "verifiedMerge"}
     unresolved = {"unverifiedPush", "missingBase", "unverifiedCreate"}
@@ -158,6 +187,18 @@ def publication_policy() -> dict:
                 or (k in veto and v != "deny") for k, v in effects.items())):
         raise RulesError(f"{PUBLICATION}: недопустимые effects")
     return p
+
+
+def validate_task_routes(policy: dict, branches: dict[str, str]) -> None:
+    """Проект может не использовать все виды, но задача не может стать обычной веткой."""
+    templates = {policy["taskPrefix"] + branches[k] + "/<task>"
+                 for k in policy["targetKinds"] if k in branches}
+    for kind, template in branches.items():
+        task = kind in policy["taskKinds"]
+        if task != ("<task>" in template):
+            raise RulesError(f"{PUBLICATION}: taskKinds не согласованы с branches.{kind}")
+        if task and template not in templates:
+            raise RulesError(f"{PUBLICATION}: нет приёмника для branches.{kind}")
 
 
 def push_protected(rules: Rules) -> set[str]:
@@ -270,6 +311,9 @@ def build(data, source: str, from_project: bool) -> Rules:
         raise RulesError(f"{source}: " + "; ".join(errors))
     worktrees = {group: tuple(data.get("worktrees", {}).get(group) or ())
                  for group in GROUPS}
+    publication = publication_policy()
+    if from_project and "delivery" in data:
+        validate_task_routes(publication, data["branches"])
     return Rules(
         protected=tuple(data["protected"]),
         branches=dict(data["branches"]),
@@ -277,7 +321,7 @@ def build(data, source: str, from_project: bool) -> Rules:
         worktrees=worktrees,
         source=source,
         from_project=from_project,
-        publication=publication_policy(),
+        publication=publication,
         delivery=data.get("delivery") if from_project else None,
     )
 
@@ -286,7 +330,7 @@ def load(root: str | os.PathLike | None = None,
          fallback: bool = True) -> Rules:
     path, from_project = find_file(root, fallback)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     except OSError as e:
         raise RulesError(f"{path}: не читается ({e})") from e
     except ValueError as e:
@@ -565,6 +609,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"правила веток битые: {e}", file=sys.stderr)
         return 2
 
+    if command == "dispatch-parent":
+        if len(rest) != 1 or not rules.delivery:
+            return 2
+        try:
+            parent = task_parent(rules, rest[0])
+            if not parent and not delivery_target(rules, rest[0]):
+                raise RulesError("Ожидается приёмник или локальная ветка задачи")
+        except RulesError as e:
+            print(e, file=sys.stderr)
+            return 2
+        print(json.dumps({"taskParent": parent, "base": rules.delivery["base"]}))
+        return 0
     if command in ("guard", "project-guard"):
         if command == "project-guard" and not rules.from_project and rules.publication["guardWithoutProject"] == "skip":
             return 0

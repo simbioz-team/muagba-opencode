@@ -60,6 +60,19 @@ class LegacyPublication(unittest.TestCase):
             local.write_text(json.dumps(policy))
             self.assertIn("effects", self.assert_decision(cmd, "deny"))
 
+    def test_probe_cannot_discard_flags_that_change_destination_or_checks(self):
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        schema = json.loads(branch_rules.PUBLICATION.with_suffix(".schema.json").read_text())
+        self.assertEqual(set(schema["properties"]["probeFlags"]["items"]["enum"]), branch_rules.PROBE_SAFE_FLAGS)
+        local = self.repo / "policy.json"
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for flag in ("--mirror", "--all", "--force", "--no-verify", "--repo=other", "--delete"):
+                with self.subTest(flag=flag), self.assertRaises(branch_rules.RulesError):
+                    local.write_text(json.dumps({**policy, "probeFlags": [flag]}))
+                    branch_rules.publication_policy()
+            local.write_text(json.dumps({**policy, "probeFlags": ["--quiet"]}))
+            self.assertEqual(branch_rules.publication_policy()["probeFlags"], ["--quiet"])
+
     def test_missing_rules_do_not_change_unrelated_decisions(self) -> None:
         for cmd in ("git status", "git push", "git push origin feature/example",
                     "git push origin main-preview", "git push origin main:feature/example",

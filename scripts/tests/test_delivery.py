@@ -138,6 +138,23 @@ test ! -f bad
         self.assertEqual(self.cmd("git", "rev-parse", "HEAD") + "\trefs/heads/" + self.target,
                          self.cmd("git", "ls-remote", "--heads", "origin"))
 
+    def test_installed_hook_cannot_skip_parent_on_bad_task_kind(self):
+        installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
+        policy = json.loads(installed.read_text())
+        for i, kinds in enumerate((["typo"], ["taskFix"], ["taskFeature", "taskFix", "typo"])):
+            with self.subTest(kinds=kinds):
+                installed.write_text(json.dumps({**policy, "taskKinds": kinds}))
+                self.cmd("git", "branch", f"task/feature/missing/t0{i}1", fail=True)
+                self.cmd("git", "branch", f"task/feature/demo/t0{i}2", fail=True)
+
+    def test_installed_policy_rejects_duplicate_keys(self):
+        installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
+        original = installed.read_text()
+        for key in ("defaultRemote", "verifiedPush"):
+            with self.subTest(key=key):
+                installed.write_text(original.replace(f'"{key}":', f'"{key}": "ignored", "{key}":'))
+                self.cmd("git", "branch", f"feature/{key.lower()}", fail=True)
+
     def test_failed_publication_is_retried_without_rechecking(self):
         task = self.task(1)
         hook = self.path.parent / "remote/hooks/pre-receive"

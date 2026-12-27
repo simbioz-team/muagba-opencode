@@ -5,7 +5,8 @@ import shutil
 import subprocess
 import sys
 
-from branch_rules import PUBLICATION, delivery_target, load, match_branch, project_file, RulesError, task_parent
+from branch_rules import (HOOK_BRANCHES, PUBLICATION, default_file, delivery_target,
+                          load, match_branch, project_file, RulesError, task_parent)
 
 
 def install():
@@ -20,8 +21,8 @@ def install():
     # checkout установщика или инвалидирования кэша пакета OpenCode.
     lib = hooks / "muagba-delivery"
     lib.mkdir(exist_ok=True)
-    for source in (PUBLICATION, Path(__file__).with_name("branch_rules.py"), Path(__file__)):
-        dest = lib / source.name
+    for source in (default_file(), PUBLICATION, Path(__file__).with_name("branch_rules.py"), Path(__file__)):
+        dest = lib / (HOOK_BRANCHES.name if source == default_file() else source.name)
         shutil.copyfile(source, dest.with_suffix(".tmp"))
         dest.with_suffix(".tmp").replace(dest)
     for kind in ("reference-transaction", "pre-push"):
