@@ -10,6 +10,17 @@ function invocation(session: string, source: any) {
   if (session && source?.messageID && source.id) return JSON.stringify([session,source.messageID,source.id])
 }
 
+function toolDigest(action: string, input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return
+  return createHash("sha256").update(JSON.stringify([action,input])).digest("hex")
+}
+
+function nativeToolDigest(data: any) {
+  if (data.source?.type !== "tool" || data.resources?.length !== 1 ||
+      data.resources[0] !== "*") return
+  return toolDigest(data.action,data.metadata?.input)
+}
+
 function receipt(command: string, cwd: string) {
   return createHash("sha256").update(JSON.stringify([command,cwd])).digest("hex")
 }
@@ -52,9 +63,22 @@ function provenance(decision?: Decision) {
 export type Monitor = ReturnType<typeof createMonitor>
 export function createMonitor(options: Options) {
   const { main, root, layers, mode, connection } = options
-  const questions = new Map<string, {row:AuditEvent; shell?:string}>()
+  const questions = new Map<string, {row:AuditEvent; shell?:string; project?:string}>()
   const confirmed = new Set<string>()
   const receipts = new Map<string,string>()
+  // Code Mode can ask before execute.before. Each phase consumes the
+  // previous one, even on a mismatch, a policy veto or a failed assertion.
+  type ProjectCall = {phase:"pending"; request:string; digest:string} |
+    {phase:"confirmed" | "admitted"; digest:string}
+  const projectCalls = new Map<string, ProjectCall>()
+  function remember(call: string, state: ProjectCall) {
+    if (projectCalls.size >= 512) projectCalls.delete(projectCalls.keys().next().value!)
+    projectCalls.set(call,state)
+  }
+  function finish(event: any) {
+    const call = invocation(event.sessionID,event)
+    if (call) projectCalls.delete(call)
+  }
   const warn = () => console.warn("MUAGBA: журнал разрешений неполон")
   function record(row: AuditEvent) {
     try {
@@ -75,6 +99,8 @@ export function createMonitor(options: Options) {
   }
   function before(next: Hook): Hook {
     return async event => {
+      const project = options.projectMode && invocation(event.sessionID,event)
+      if (project && projectCalls.get(project)?.phase === "admitted") projectCalls.delete(project)
       const call = !options.projectMode && event.tool === "shell" && invocation(event.sessionID,event)
       if (call) receipts.delete(call)
       const row = base(event, event.tool, event.input?.command)
@@ -100,10 +126,21 @@ export function createMonitor(options: Options) {
         stage = "guard"
         let approved = false
         await next(event, result?.trace.length ? result : undefined, () => {
+          if (project) {
+            // The async event stream may deliver the reply during policy checks.
+            const state = projectCalls.get(project)
+            projectCalls.delete(project)
+            return state?.phase === "confirmed" && state.digest === toolDigest(event.tool,event.input)
+          }
           const key = !options.projectMode && event.tool === "shell" &&
             shellKey(event.sessionID,event,event.input)
           return !!key && confirmed.delete(key)
         }, () => { approved = true })
+        if (project) projectCalls.delete(project)
+        if (approved && project) {
+          const digest = toolDigest(event.tool,event.input)
+          if (digest) remember(project,{phase:"admitted",digest})
+        }
         // Some SDK paths evaluate shell after execute.before. Bind the
         // completed one-shot assertion to the same call and exact command.
         if (approved && call && typeof event.input?.command === "string") {
@@ -111,6 +148,7 @@ export function createMonitor(options: Options) {
           receipts.set(call,receipt(event.input.command,resolve(root,event.input.workdir || ".")))
         }
       } catch (error) {
+        if (project) projectCalls.delete(project)
         const deferred = mode === "night" && error instanceof Error && /отложен/.test(error.message)
         record({...row, stage, kind: deferred ? "deferred" : stage === "configuration" ? "error" :
           stage === "policy" ? "decision" : "blocked",
@@ -124,6 +162,9 @@ export function createMonitor(options: Options) {
       const resources: string[] = (event.resources ?? []).map(String)
       const row = base(event, event.action, resources[0])
       const original = event.effect
+      const project = options.projectMode && invocation(event.sessionID,event.source)
+      const state = project ? projectCalls.get(project) : undefined
+      if (project && state?.phase === "admitted") projectCalls.delete(project)
       const call = event.action === "shell" && event.source?.type === "tool" && invocation(event.sessionID,event.source)
       const input = event.metadata?.input
       // The native shell assertion can omit input. Only infer the default
@@ -164,7 +205,8 @@ export function createMonitor(options: Options) {
           }
         }
         const proposed = event.effect
-        if (proposed !== "deny") await next(event, result)
+        if (proposed !== "deny") await next(event, result, () =>
+          state?.phase === "admitted" && state.digest === nativeToolDigest(event))
         if (original === "deny" || proposed === "deny") event.effect = "deny"
         else if (!options.projectMode && result?.effect === "ask" && event.effect === "allow") event.effect = "ask"
         if (proposed !== event.effect) source = "guard"
@@ -181,6 +223,7 @@ export function createMonitor(options: Options) {
         event.effect = "deny"
         event.message = "MUAGBA: ошибка проверки разрешений, доступ закрыт"
       }
+      if (project && event.effect === "deny") projectCalls.delete(project)
       record({...row, kind, source, stage:"evaluate", saved:saved && event.effect === "allow",
         decision:kind === "deferred" ? "ask" : event.effect,
         rules: provenance(result)})
@@ -196,14 +239,27 @@ export function createMonitor(options: Options) {
       const shell = !options.projectMode && data.action === "shell" && data.source?.type === "tool" &&
           data.resources?.length === 1 && data.resources[0] === input?.command
         ? shellKey(data.sessionID,data.source,input) : undefined
-      questions.set(data.id, {row,shell})
+      const project = options.projectMode ? invocation(data.sessionID,data.source) : undefined
+      questions.set(data.id, {row,shell,project})
+      if (project) {
+        projectCalls.delete(project)
+        const digest = nativeToolDigest(data)
+        if (digest && data.id) remember(project,{phase:"pending",request:data.id,digest})
+      }
       record(row)
     } else if (event.type === "permission.replied") {
       const pending = questions.get(data.requestID)
       const question = pending?.row
       if (question && question.session !== data.sessionID) return
       questions.delete(data.requestID)
-      if (pending?.shell && data.reply === "once") {
+      if (pending?.project) {
+        const state = projectCalls.get(pending.project)
+        if (state?.phase === "pending" && state.request === data.requestID) {
+          projectCalls.delete(pending.project)
+          if (data.reply === "once" || data.reply === "always")
+            remember(pending.project,{phase:"confirmed",digest:state.digest})
+        }
+      } else if (pending?.shell && data.reply === "once") {
         if (confirmed.size >= 512) confirmed.delete(confirmed.values().next().value!)
         confirmed.add(pending.shell)
       }
@@ -211,5 +267,5 @@ export function createMonitor(options: Options) {
         request:data.requestID, answer:data.reply, at:event.created, id:event.id})
     }
   }
-  return {before, evaluate, observe}
+  return {before, evaluate, observe, finish}
 }

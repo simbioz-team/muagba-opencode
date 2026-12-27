@@ -50,7 +50,6 @@ export async function registerProjectPermissions(ctx: any, options: {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
   const branchChecker = join(pluginRoot, "scripts", "branch_policy.py")
   const admitted = new Map<string, true | ReadonlySet<string>>()
-  const nativePrompts = new Map<string, number>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
   const common = root === main ? undefined : join(main, ".git")
@@ -89,8 +88,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
-  const nativeKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string, input: unknown) =>
-    JSON.stringify([toolKey(sessionID, call, tool), input])
+  const external = (tool: string) => !localTools.has(tool) && tool !== "shell"
   // Extra runtimes are provisioned by the OpenCode service owner, never by
   // a task checkout. This is for installed tools and dependencies, not credentials.
   const runtimePaths: unknown = JSON.parse(process.env.MUAGBA_SANDBOX_READONLY ?? "[]")
@@ -112,7 +110,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     instructions.set(event.sessionID, instruction)
   })
 
-  const before = async (event: any, layer?: Decision) => {
+  const before = async (event: any, layer?: Decision, confirmed?: () => boolean, approved?: () => void) => {
     const { tool, sessionID, input = {} } = event
     const isNight = await night(sessionID)
     if (tools.coordinatorOnly.includes(tool))
@@ -156,16 +154,12 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (branch?.decision === "deny") deny(`branch_policy: ${branch.reason}`)
       if (branch?.decision === "ask") effect = "ask"
     }
-    const prompt = nativeKey(sessionID, event, tool, input)
-    const alreadyPrompted = nativePrompts.get(prompt) ?? 0
-    if (alreadyPrompted === 1) nativePrompts.delete(prompt)
-    else if (alreadyPrompted > 1) nativePrompts.set(prompt, alreadyPrompted - 1)
-    if (effect === "ask" && !alreadyPrompted) {
+    if (effect === "ask") {
       if (isNight) {
         defer(tool, [resource], sessionID, event.agent)
         deny(`действие ${tool} отложено до утра`)
       }
-      await ctx.permission.assert({
+      if (!external(tool) || !confirmed?.()) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
         action: approval, resources: [resource], save: [],
       })
@@ -176,14 +170,18 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     if (event.id && event.messageID) {
       const call = toolKey(sessionID, event, tool)
-      if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
+      if (effect === "ask" && external(tool)) approved?.()
+      else if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
     }
   }
   await ctx.tool.hook("execute.before", options.monitor?.before(before) ?? before)
 
-  await ctx.tool.hook("execute.after", (event: any) => { admitted.delete(toolKey(event.sessionID, event, event.tool)) })
-  const evaluate = async (event: any, layer?: Decision) => {
+  await ctx.tool.hook("execute.after", (event: any) => {
+    options.monitor?.finish(event)
+    admitted.delete(toolKey(event.sessionID, event, event.tool))
+  })
+  const evaluate = async (event: any, layer?: Decision, confirmed?: () => boolean) => {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
@@ -198,7 +196,8 @@ export async function registerProjectPermissions(ctx: any, options: {
         ? receipt && receipt !== true && resources.length > 0 && resources.every(resource => receipt.has(resource.trim()))
         : receipt === true
     }
-    const approved = approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
+    const approved = external(event.action) ? confirmed?.() :
+      approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
     const base = layer?.effect === "allow" ? "allow" : defaultEffect(event.action, resources, isNight)
     const decision = await resolveEffect(event.action, resources, base, isNight)
     if (decision === "deny") {
@@ -213,13 +212,6 @@ export async function registerProjectPermissions(ctx: any, options: {
       defer(event.action, resources, event.sessionID, event.agent)
       event.effect = "deny"
       event.message = `MUAGBA: действие ${event.action} отложено до утра`
-    } else if (event.effect === "ask" && source && event.metadata?.input &&
-        !localTools.has(event.action) && event.action !== "shell") {
-      // Code Mode can prompt before execute.before. Record that exact call
-      // for de-duplication, never as evidence of a different rule or session.
-      const prompt = nativeKey(event.sessionID, source, event.action, event.metadata.input)
-      if (nativePrompts.size >= 512) nativePrompts.delete(nativePrompts.keys().next().value!)
-      nativePrompts.set(prompt, (nativePrompts.get(prompt) ?? 0) + 1)
     }
   }
   await ctx.permission.hook("evaluate", options.monitor?.evaluate(evaluate) ?? evaluate)

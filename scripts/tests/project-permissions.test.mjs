@@ -268,18 +268,99 @@ test("direct instruction is limited to one exact operation in the originating se
   await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "ask")
   await before("fixture_update", externalAsk.metadata.input)
-  assert.equal(prompted.length, 0)
+  assert.equal(prompted.length, 1, "evaluation alone is not consent")
   await before("fixture_update", {})
-  assert.equal(prompted.length, 1)
+  assert.equal(prompted.length, 2)
   assert.deepEqual(prompted[0].save, [])
   isNight = true
   await assert.rejects(before("fixture_update", {}), /до утра/)
   assert.equal(deferred.length, 1)
-  assert.equal(prompted.length, 1)
+  assert.equal(prompted.length, 2)
   hooks["execute.after"]({ tool: "fixture_update", sessionID: "user-session", id: "call", messageID: "message" })
   await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "deny")
   assert.equal(deferred.length, 2)
+})
+
+test("V2 replaced MCP requires a real answer for this invocation only", async t => {
+  const {root} = fixture(t)
+  const hooks = {}
+  let night = false, blocked = false, prompts = 0
+  const domain = {
+    hook:(name, fn) => {hooks[name] = fn},
+    assert:async () => { prompts++; throw new Error("rejected") },
+  }
+  const options = {root, main:root, pluginRoot:root, policy, night:()=>night, defer:()=>{},
+    mode:"day", projectMode:true, metadata:()=>({}), write:()=>{},
+    connection:async () => ({authoritative:true, effect:blocked ? "deny" : "ask"})}
+  const monitor = permissionMonitor(options)
+  await registerProjectPermissions({tool:domain, session:domain, permission:domain, shell:domain}, {...options, monitor})
+  const source = {type:"tool",messageID:"m",id:"c"}
+  const request = {sessionID:"s", source, action:"fixture_lookup", resources:["*"], metadata:{input:{id:1}}}
+  const evaluate = async extra => {
+    const event = {...request, effect:"allow", ...extra}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  const before = extra => hooks["execute.before"]({...source, sessionID:"s", tool:request.action,
+    input:request.metadata.input, ...extra})
+  let sequence = 0
+  const answer = (reply, extra, sessionID = "s") => {
+    const id = String(++sequence)
+    monitor.observe({type:"permission.asked",data:{...request,id,...extra}})
+    if (reply) monitor.observe({type:"permission.replied",data:{sessionID,requestID:id,reply}})
+  }
+  assert.equal(await evaluate(), "ask")
+  await assert.rejects(before(), /rejected/)
+  assert.equal(await evaluate(), "ask")
+  for (const reply of [undefined, "reject"]) {
+    answer(reply)
+    await assert.rejects(before(), /rejected/)
+  }
+  answer("once", {}, "another")
+  await assert.rejects(before(), /rejected/)
+  for (const extra of [{input:{id:2}}, {id:"other"}, {messageID:"other"}, {sessionID:"other"}, {tool:"other"}]) {
+    answer("once")
+    await assert.rejects(before(extra), /rejected/)
+  }
+  answer("once", {resources:["unrelated"]})
+  await assert.rejects(before(), /rejected/)
+  for (const reply of ["once","always"]) {
+    answer(reply)
+    const previous = prompts
+    await before()
+    assert.equal(prompts, previous)
+    assert.equal(await evaluate(), "allow")
+    assert.equal(await evaluate(), "ask")
+    await assert.rejects(before(), /rejected/)
+  }
+  for (const extra of [{metadata:{input:{id:2}}}, {metadata:undefined}, {effect:"ask"}, {effect:"deny"}]) {
+    answer("once")
+    await before()
+    assert.equal(await evaluate(extra), extra.effect ?? "ask")
+    assert.equal(await evaluate(), "ask")
+  }
+  answer("once")
+  await before()
+  hooks["execute.after"]({...source, sessionID:"s", tool:request.action})
+  assert.equal(await evaluate(), "ask")
+  answer("once")
+  answer("reject")
+  await assert.rejects(before(), /rejected/)
+  answer("once")
+  const attempts = await Promise.allSettled([before(),before()])
+  assert.deepEqual(attempts.map(result => result.status).sort(), ["fulfilled","rejected"])
+  answer("once")
+  blocked = true
+  await assert.rejects(before(), /запрещено/)
+  blocked = false
+  await assert.rejects(before(), /rejected/)
+  answer("once")
+  night = true
+  await assert.rejects(before(), /до утра/)
+  assert.equal(await evaluate(), "deny")
+  night = false
+  await assert.rejects(before(), /rejected/)
 })
 
 test("v2 evaluation preserves native decisions and checks project and night denies without a tool source", async t => {
