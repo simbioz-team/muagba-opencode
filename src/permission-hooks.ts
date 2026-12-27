@@ -1,7 +1,7 @@
 import { daytime, rx, settings, secretRead } from "./permissions/legacy/settings.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { claudeToolInput, runScript } from "./adapter.ts"
 import { loadRules } from "./branches.ts"
 import { agentDir } from "./config.ts"
@@ -18,7 +18,7 @@ import {
   registeredPushWorktree, shellParts, shellRule, timeoutCommand,
 } from "./policy.ts"
 import { routineShell } from "./routine-shell.ts"
-import { isInside } from "./project-permissions.ts"
+import { canonicalPath, isInside, permissionsFile } from "./project-permissions.ts"
 import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
@@ -105,10 +105,13 @@ export function createPermissionHooks(ctx: any, options: Options) {
           : [payload.tool_input.file_path]
       for (const path of paths) {
         if (!path) continue
+        const absolute = resolve(root,path)
+        const target = canonicalPath(isAbsolute(path) ? path : `${root}/${path}`)
+        if (target !== canonicalPath(absolute)) throw new Error("muagba: неоднозначный путь редактирования")
         if ([main, root].some(dir => [connectionPolicyDir, legacyMcpPolicyDir].some(setting =>
-          isInside(join(dir, setting), resolve(root, path)))))
+          [absolute,target].some(file => isInside(join(dir, setting),file)))))
           throw new Error("muagba: правила подключений меняет владелец проекта")
-        if (permissions && resolve(root,path) === join(main,".opencode","permissions.json"))
+        if (permissions && [absolute,target].includes(join(main,permissionsFile)))
           throw new Error("muagba: политику разрешений меняет владелец проекта")
         const result = await runScript(join(pluginRoot, "scripts", "protect-paths.sh"), {
           cwd: root,

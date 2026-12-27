@@ -254,11 +254,11 @@ export function createMonitor(options: Options) {
           data.resources?.length === 1 && data.resources[0] === input?.command
         ? shellKey(data.sessionID,data.source,input) : undefined
       const project = options.projectMode ? invocation(data.sessionID,data.source) : undefined
-      if (options.projectMode && data.id) {
+      if (data.id) {
         if (seenRequests.has(data.id)) return
         if (seenRequests.size < 65536) seenRequests.add(data.id)
       }
-      questions.set(data.id, {row,shell,project})
+      questions.set(data.id, {row,shell:seenRequests.has(data.id) ? shell : undefined,project})
       if (project) {
         const state = projectCalls.get(project)
         projectCalls.delete(project)

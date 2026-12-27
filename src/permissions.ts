@@ -720,17 +720,20 @@ export function projectPython(policy:Policy, role:string, command:string, main:s
     if (realpathSync.native(root) !== root || !lstatSync(root).isDirectory()) return
     const records = execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
       {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).split("\0\0")
-    if (!records.some(r => {
+    const record = records.find(r => {
       if (r.includes("\0prunable")) return false
       const checkout = r.split("\0",1)[0].slice("worktree ".length)
       return source ? checkout === cwd : roots.some(dir => join(checkout,dir) === cwd &&
         realpathSync.native(checkout) === checkout)
-    })) return
+    })
+    if (!record) return
+    const checkout = record.split("\0",1)[0].slice("worktree ".length)
+    if (rx.protectedPath.test(relative(checkout,root))) return
     for (const target of unit?.[1].split(" ") ?? []) {
       const module = rx.testModule.exec(target)
       if (!module) return
       const file = join(root,module[1].replaceAll(".","/")+".py")
-      if (rx.protectedPath.test(relative(cwd,file)) ||
+      if (rx.protectedPath.test(relative(checkout,file)) || rx.protectedPath.test(relative(root,file)) ||
           realpathSync.native(file) !== file || !lstatSync(file).isFile()) return
     }
     return inner

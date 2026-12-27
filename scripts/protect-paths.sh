@@ -13,14 +13,23 @@ FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители
 # вышло — у рабочей директории. Порядок именно такой: правила на файл
 # накладывает его проект, а не тот, из которого запущена сессия.
 WORK=$(work_dir guard) || exit 2
-OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys.argv[1:])))' "$WORK" "$FILE_PATH") || exit 2
-[ -n "$OWNER_PATH" ] || exit 2
-OWNER=$(guard_policy owner "$(dirname -- "$OWNER_PATH")") || exit 2
-WORK=${OWNER:-$WORK}
-# Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
-SKIP=$(guard_skips "$WORK") || exit 2
-guard_enabled file || exit 0
-p=$(printf '%s' "$OWNER_PATH" | guard_policy file "$WORK") || exit 2
+PATHS=$(python3 -c 'import os, sys, pathlib
+raw = os.path.join(*sys.argv[1:])
+for path in dict.fromkeys((os.path.abspath(raw), str(pathlib.Path(raw).resolve()))):
+    if "\n" in path or "\r" in path: sys.exit(2)
+    print(path)' "$WORK" "$FILE_PATH") || exit 2
+[ -n "$PATHS" ] || exit 2
+# Сохраняем ограничения как имени ссылки, так и её фактической цели.
+SESSION_WORK=$WORK
+p=
+while IFS= read -r OWNER_PATH; do
+  OWNER=$(guard_policy owner "$(dirname -- "$OWNER_PATH")") || exit 2
+  WORK=${OWNER:-$SESSION_WORK}
+  SKIP=$(guard_skips "$WORK") || exit 2
+  guard_enabled file || continue
+  p=$(printf '%s' "$OWNER_PATH" | guard_policy file "$WORK") || exit 2
+  [ -z "$p" ] || break
+done <<< "$PATHS"
 if [ -n "$p" ]; then
   if [[ "$p" == +* ]]; then
     p="${p#+}"

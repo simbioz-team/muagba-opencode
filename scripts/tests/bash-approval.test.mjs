@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import {execFileSync} from "node:child_process"
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {test} from "node:test"
@@ -47,6 +47,16 @@ test("off skips only configured checks, not mandatory shell checks", async t => 
   const secret = {action:"read", resources:[join(root,".env")], sessionID:"s", effect:"allow"}
   await evaluate(secret)
   assert.equal(secret.effect,"deny")
+})
+
+test("V1 checks actual targets of linked permission files", async t => {
+  const {root,ctx,options} = fixture(t)
+  const {before} = createPermissionHooks(ctx,{...options,permissions:{version:1,profiles:[]}})
+  writeFileSync(join(root,".opencode/permissions.json"),"{}")
+  symlinkSync(".opencode/permissions.json",join(root,"alias"))
+  for (const path of ["alias",".opencode/permissions.json"])
+    await assert.rejects(before({...event,tool:"edit",input:{path}}),/владелец/)
+  await before({...event,tool:"edit",input:{path:"ordinary.txt"}})
 })
 
 test("real guard asks once for this call even with native allow; no command is executed", async t => {
@@ -116,8 +126,11 @@ test("only an answered one-time preliminary question for this exact input counts
   reply("4","once")
   await before(event)
   assert.equal(requests.length,1)
+  reply("4","once")
   await before(event)
-  assert.equal(requests.length,2)
+  assert.equal(requests.length,2,"replayed events do not restore consumed Bash consent")
+  await before(event)
+  assert.equal(requests.length,3)
 })
 
 test("a guard closing stdin before consuming the payload fails closed", async t => {

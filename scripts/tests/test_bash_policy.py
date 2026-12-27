@@ -73,6 +73,9 @@ def test_off_stops_at_project_boundary(install, command):
     hook(install, f"{command} alias/private", 2, reason="alias/private")
     (project / "shortcut").symlink_to(other / "private")
     hook(install, f"{command} shortcut", 0 if command == "rm" else 2)
+    for path in ("../other/private", "alias/private", "shortcut"):
+        hook(install, path, 2, file=True)
+    hook(install, "alias/public", 0, file=True)
     if command == "rm":
         (other / ".gitignore").write_text("*.data\n")
         (other / "db.data").touch()

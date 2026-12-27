@@ -9,6 +9,22 @@ import { parse, stringify } from "yaml"
 const repo = resolve(import.meta.dirname, "../..")
 const policy = {version: 1, profiles: []}
 
+test("V1: protected unittest targets retain their checkout path after changing cwd", async t => {
+  const root = mkdtempSync(join(tmpdir(),"unit-cwd-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync("git",["init","-q",root])
+  const dir = join(root,"scripts")
+  mkdirSync(dir)
+  writeFileSync(join(dir,"test_probe.py"),"")
+  const config = {profiles:[{roles:["implementer"],unittestRoots:["scripts"],unittestFlags:["REAL_TESTS=1"]}]}
+  const cmd = "REAL_TESTS=1 python3 -m unittest test_probe -q"
+  for (const [pattern,allowed] of [["^other/",true],["^scripts(?:/|$)",false],["^scripts/test_probe",false]]) {
+    const {projectPython} = await fixture(t,{shell({patterns}) { patterns.protectedPath.source = pattern }})("permissions")
+    for (const [cwd,command] of [[dir,cmd],[root,"PYTHONPATH=scripts "+cmd]])
+      assert.equal(!!projectPython(config,"implementer",command,root,cwd),allowed,pattern+" "+cwd)
+  }
+})
+
 test("V1: configured paths apply to staging, Ruff and test runners", async t => {
   for (const changed of [false,true]) {
     const {needsApproval} = await fixture(t,changed ? {shell({patterns}) {
