@@ -42,7 +42,13 @@ const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank
 const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
 const requireConfirmation = new Set(defaults.requireConfirmation as string[])
 export const trustedFallback = defaults.trustedFallback as Effect
-export const groupedFallback = defaults.groupedFallback as "ask" | "deny"
+const groupedFallback = defaults.groupedFallback as "ask" | "deny"
+export type ProfileMode = "fixed" | "grouped" | "none"
+export function profileFallback(project:ProfileMode, installed:ProfileMode, fixed:Effect) {
+  if (project === "fixed") return fixed
+  if (installed === "fixed") return "ask"
+  return project === "grouped" || installed === "grouped" ? groupedFallback : trustedFallback
+}
 export const connectionPolicyDir = ".muagba/permissions"
 export const installedPolicyDir = ".muagba/defaults/permissions"
 export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
@@ -182,6 +188,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     const prefix = namespace(name)
     let rules: Rule[] | undefined
     let grouped = false
+    let projectMode:ProfileMode = "fixed"
+    let installedMode:ProfileMode = "none"
     let lower: {file:string; rules:Rule[]} | undefined
     let source = file
     let fallback: Effect = "ask"
@@ -202,8 +210,10 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           rules = scopedRules(saved.rules, prefix, name)
           grouped = saved.pinOnly === false
           if (grouped) {
+            if (canAllow && !legacy.length) projectMode = "grouped"
             const installed = installedRules(policyRoot, "mcp", name, identity)
             if (installed) {
+              installedMode = installed.grouped ? "grouped" : "fixed"
               lower = {file:installed.file, rules:scopedRules(installed.rules, prefix, name)}
               grouped = installed.grouped
             }
@@ -213,19 +223,21 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           authoritative = true
           source = `${legacy.map(entry => entry.file).join(", ")}: старые разрешения allow требуют привязки`
         } else {
+          if (canAllow) projectMode = "none"
           const installed = installedRules(policyRoot, "mcp", name, identity)
           if (installed) {
+            installedMode = installed.grouped ? "grouped" : "fixed"
             rules = scopedRules(installed.rules, prefix, name)
             grouped = installed.grouped
             authoritative = true
             source = installed.file
           } else {
-            if (canAllow) fallback = trustedFallback
             authoritative = !canAllow
             source = `MCP ${name}: базовое правило`
           }
         }
       } catch (error) {
+        projectMode = "fixed"
         rules = lower = undefined
         grouped = false
         fallback = "deny"
@@ -233,8 +245,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         source += `: ${error instanceof Error ? error.message : String(error)}`
       }
     }
-    if (grouped && canAllow && !legacy.length) fallback = groupedFallback
-    return {name, identity, file, prefix, rules, lower, grouped, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
+    fallback = profileFallback(projectMode, installedMode, fallback)
+    return {name, identity, file, prefix, rules, lower, grouped, projectMode, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
   })
 
   const pluginRules = plugins.flatMap(plugin => {
@@ -250,8 +262,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
   })
   return {
     connections: [
-      ...mcp.map(({name, identity, file, status, fallback, canAllow}) =>
-        ({kind:"mcp", name, identity, file, status, fallback, canAllow})),
+      ...mcp.map(({name, identity, file, status, fallback, canAllow, projectMode}) =>
+        ({kind:"mcp", name, identity, file, status, fallback, canAllow, projectMode})),
       ...pluginRules.map(({name, identity, file}) => ({kind:"plugin", name, identity, file})),
     ],
     decision(action: string, resources: readonly string[]): ConnectionDecision | undefined {

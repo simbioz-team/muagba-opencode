@@ -69,7 +69,7 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
     policy.workerPermissions(parent, true).map((rule) => rule.action),
     ["shell", "shell", "shell", "fixture", "run"],
   );
-  set("connections", "requireConfirmation: [owner]\ntrustedFallback: deny\ngroupedFallback: deny");
+  set("connections", "requireConfirmation: [owner]\ntrustedFallback: deny\ngroupedFallback: ask");
   const { connectionPermissions } = await load("connection-rules");
   const names = ["docs", "owner"];
   const state = connectionPermissions(
@@ -100,8 +100,15 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
   writeFileSync(docs.file, `version: 1\nidentity: ${docs.identity}\nask: [{tool: docs_write}]\n`);
   const grouped = connectionPermissions(root, [], [{name:"docs",status:{status:"connected"}}],
     new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]));
-  assert.equal(grouped.decision("docs_read", ["*"]).effect, "deny");
+  assert.equal(grouped.decision("docs_read", ["*"]).effect, "ask");
   assert.equal(grouped.decision("docs_write", ["*"]).effect, "ask");
+  const strict = copy(t);
+  strict.set("connections", "requireConfirmation: [owner]\ntrustedFallback: allow\ngroupedFallback: deny");
+  const strictPolicy = await strict.load("connection-rules");
+  const denied = strictPolicy.connectionPermissions(root, [], [{name:"docs",status:{status:"connected"}}],
+    new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]));
+  assert.equal(denied.decision("docs_read", ["*"]).effect, "deny");
+  assert.equal(denied.decision("docs_write", ["*"]).effect, "ask");
   const { loadLayers } = await load("layers");
   mkdirSync(join(root, ".muagba/permissions"), { recursive: true });
   writeFileSync(

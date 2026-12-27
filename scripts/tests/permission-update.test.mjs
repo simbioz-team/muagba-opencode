@@ -84,6 +84,20 @@ test("MCP changed identity cannot regain allow through rollback; plugin profile 
   assert.ok(readSafe(root,".muagba/defaults/permissions/plugins/fixture.yaml"))
 })
 
+test("installing an identity pin preserves the project MCP fallback in the report and runtime",t=>{
+  const {root,write} = fixture(t)
+  const state = ()=>connectionPermissions(root,[],[{name:"docs",status:{status:"connected"}}],
+    new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]))
+  fs.mkdirSync(join(root,".muagba/permissions/mcp"))
+  write(".muagba/permissions/mcp/docs.yaml",`version: 1\nidentity: ${state().connections[0].identity}\nask: [{tool: docs_write}]\n`)
+  const read = ()=>state().decision("docs_read",["*"]).effect
+  assert.equal(read(),"ask")
+  const plan = updatePlan(root,permissionSupply(pluginRoot,state().connections))
+  assert.ok(plan.diff.some(line=>line.includes("mcp/docs.yaml") && line.includes("ask → ask")))
+  plan.apply(true)
+  assert.equal(read(),"ask")
+})
+
 test("owner-approved MCP upgrade restores defaults only for live, matching agent connections",t=>{
   const {root} = fixture(t)
   const names = ["narta-agent","narta"]
