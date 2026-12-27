@@ -82,7 +82,36 @@ for (const changed of [false,true]) test(`V1: shipped overrides=${changed}`, asy
   assert.equal(local("deny"),"deny")
 })
 
+for (const [key,commands] of Object.entries({
+  gitReview:["git status --short","git -C . status --short","git -c color.ui=false status --short","git ls-files '*.ts'"],
+  logOptions:["git log -G 'abc'","git log -S 'abc'"],
+  treeOptions:["git ls-tree --format=abc HEAD","git ls-tree --format 'abc' HEAD"],
+  gitFormat:["git ls-tree --format=abc HEAD","git log --format=abc"],
+  searchOptions:["rg -g '*.ts' abc","rg --glob '*.ts' abc"],
+  protectedPath:["cat README.md","git show HEAD:README.md","git -C . show HEAD:README.md",
+    "git -c color.ui=false show HEAD:README.md","git diff -- README.md","git blame README.md",
+    "git ls-files 'README.md'","git grep abc -- 'README.md'","git ls-tree HEAD:README.md",
+    "sed -n '1p' README.md","wc README.md","rg abc README.md","head README.md","ls README.md"],
+})) test(`V1: no alternate grants for ${key}`, async t => {
+  for (const changed of [false,true]) {
+    const load = fixture(t,changed ? {shell({patterns}) {
+      if (key==="gitReview") patterns.gitReview.source = patterns.gitReview.source.replace("status|","").replace("ls-files|","")
+      else patterns[key].source = key==="protectedPath" ? "^README" : "^NEVER$"
+    }} : {})
+    const {needsApproval,inspectionCommand} = await load("permissions")
+    for (const cmd of commands) {
+      assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),changed,cmd)
+      if (changed) assert.equal(inspectionCommand(cmd,repo),false,cmd)
+    }
+    assert.equal(needsApproval(policy,"reviewer","git rev-parse HEAD",repo,true),false)
+    if (!changed) for (const cmd of ["git log -S","rg -g abc","grep -g '*.ts' abc",
+      "git ls-tree --format HEAD:docs/README.md ../outside","cat .env","git show HEAD:.env"])
+      assert.equal(needsApproval(policy,"reviewer",cmd,repo,true),true,cmd)
+  }
+})
+
 test("V1: malformed grants do not fall back to defaults", async t => {
+  await assert.rejects(fixture(t,{shell:p=>{delete p.patterns.gitGeneric}})("permissions"),/gitGeneric/)
   await assert.rejects(fixture(t,{shell:p=>{p.patterns.uv.source="["}})("permissions"),/patterns\/uv/)
   await assert.rejects(fixture(t,{shell:p=>{p.patterns.lsRemote.source="^git ls-remote$"}})("permissions"),/captures/)
   await assert.rejects(fixture(t,{policy:p=>{delete p.access.publication}})("permissions"),/publication/)

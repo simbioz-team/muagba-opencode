@@ -61,6 +61,14 @@ export const rx = Object.fromEntries(Object.entries(settings.patterns).map(([key
     throw new Error(`${file}: patterns/${key}: expected ${count} captures`)
   return [key, pattern]
 })) as Record<Pattern, RegExp>
+
+// Generic inspection historically permits the configured secret samples.
+// An exception at the end must not hide a protected parent directory.
+export function protectedOperand(path: string) {
+  const match = rx.protectedPath.exec(path)
+  return !!match && !settings.secretExceptions.some(suffix =>
+    path.slice(match.index) === suffix && match[0].startsWith(settings.secretName))
+}
 const diagnostics = settings.diagnostics.map((value, i) => {
   if (!value.source.startsWith("^") || !value.source.endsWith("$"))
     throw new Error(`${file}: diagnostics/${i}: expected a full command`)

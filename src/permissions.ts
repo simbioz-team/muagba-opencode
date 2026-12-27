@@ -1,4 +1,4 @@
-import { daytime, rx, settings, simpleDiagnostic, secretArgument } from "./permissions/legacy/settings.ts"
+import { daytime, protectedOperand, rx, settings, simpleDiagnostic, secretArgument } from "./permissions/legacy/settings.ts"
 import { fallbackOffset, permissionMatches } from "./policy.ts"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -225,23 +225,23 @@ function gitReview(cmd: string): boolean {
   let paths = false
   for (let i=0; i<tokens.length; i++) {
     const word = tokens[i]
+    if (!word.startsWith("-") && protectedOperand(word.replace(/^'|'$/g,""))) return false
     if (paths) {
       if (!file(word)) return false
     } else if (word === "--") paths = true
     else if (m[1] === "ls-files" && /^'[\w*./-]+'$/.test(word) && !word.includes("..") &&
         !word.startsWith("'-") && !word.startsWith("'/")) continue
-    else if ((word === "-G" || word === "-S") && m[1] === "log") {
-      if (!/^'[\p{L}\p{N} .,|*_-]+'$/u.test(tokens[++i] ?? "")) return false
+    else if (m[1] === "log" && tokens[i+1]?.startsWith("'") && rx.logOptions.test(`${word} ${tokens[i+1]}`)) {
+      i++
     } else if (word.startsWith("-")) {
       if (tree) {
         // ls-tree only inspects an object. Accept its documented traversal and
         // formatting switches, including short flag bundles and literal formats.
-        if (rx.treeOptions.test(word))
-          continue
-        const format = word === "--format" ? tokens[++i] :
-          word.startsWith("--format=") ? word.slice("--format=".length) : undefined
-        if (format && /^(?:'[^']*'|"[^"]*"|[\w%:,.@/-]+)$/.test(format)) continue
-        return false
+        if (word === "--format" || word.startsWith("--format=")) {
+          const format = word === "--format" ? tokens[++i] : word.slice("--format=".length)
+          if (!format || !rx.treeOptions.test("--format") || !rx.gitFormat.test(`${m[1]} --format=${format}`)) return false
+        } else if (!rx.treeOptions.test(word)) return false
+        continue
       }
       if (m[1] === "status" && rx.statusOptions.test(word)) continue
       if (rx.gitOptions.test(word)) continue
@@ -249,7 +249,8 @@ function gitReview(cmd: string): boolean {
       if (!rx.gitFormat.test(word)) return false
     } else if (!ref.test(word) && !file(word)) {
       const parts = word.split(":")
-      if ((!tree && m[1] !== "show") || parts.length !== 2 || !ref.test(parts[0]) || !file(parts[1])) return false
+      if ((!tree && m[1] !== "show") || parts.length !== 2 || !ref.test(parts[0]) ||
+          !file(parts[1]) || protectedOperand(parts[1])) return false
     }
   }
   return true
@@ -290,8 +291,8 @@ function searchStage(policy: Policy, role:string, root:string, stage:string) {
       if (!/^\d+$/.test(words[++i] ?? "")) return false
       continue
     }
-    if (rg && (word === "-g" || word === "--glob")) {
-      if (!/^'!?[\w*.-]+'$/.test(words[++i] ?? "")) return false
+    if (words[i+1]?.startsWith("'") && rx.searchOptions.test(`${words[0]} ${word} ${words[i+1]}`)) {
+      i++
       continue
     }
     const value = word.replace(/^['"]|['"]$/g,"")
@@ -395,9 +396,10 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   }
   if (/^git grep /.test(stage)) {
     const m = rx.gitGrep.test(stage)
-    return m && !stage.includes("..") && !stage.split(" ").some(word => rx.protectedPath.test(word))
+    return m && !stage.includes("..") && !stage.split(" ").some(word => rx.protectedPath.test(word.replace(/^'|'$/g,"")))
   }
-  if (rx.gitFiles.test(stage)) return !stage.includes("..")
+  if (rx.gitFiles.test(stage)) return rx.gitReview.test(stage) && !stage.includes("..") &&
+    !stage.split(" ").slice(2).some(word => protectedOperand(word.slice(1,-1)))
   if (counters(stage)) return true
   if (rx.mergeTree.test(stage))
     return hasAccess("mergeTree",role)
@@ -485,6 +487,7 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
   const match = /^git -C (?:'([\w./ -]+)'|([\w./-]+)) ([a-z][a-z-]*(?: .*)?)$/.exec(cmd)
   if (!match) return
   const path = match[1] ?? match[2]
+  if (protectedOperand(path)) return
   try {
     const dir = realpathSync.native(path.startsWith("/") ? path : `${root}/${path}`)
     if (dir !== resolve(root,path)) return
@@ -524,7 +527,7 @@ export function inspectionCommand(raw: string, root: string): boolean {
   if (cmd.startsWith("git -c ")) return false
   const at = /^git -C ([\w./-]+) (.+)$/.exec(raw)
   if (at) {
-    if (!inside(root, at[1])) return false
+    if (protectedOperand(at[1]) || !inside(root, at[1])) return false
     cmd = "git " + at[2]
   }
   if (cmd !== raw && !inspectionGrant(cmd)) return false
@@ -541,14 +544,15 @@ export function inspectionCommand(raw: string, root: string): boolean {
   if (legacy.dates.includes(cmd)) return true
   if (cmd.startsWith("sed ")) {
     const m = rx.sed.exec(cmd)
-    return !!m && !m[2].startsWith("-") && inside(root,m[2])
+    return !!m && !m[2].startsWith("-") && !protectedOperand(m[2]) && inside(root,m[2])
   }
   if (!/^[\w./:@= +,[\]-]+$/.test(cmd)) return false
+  if (cmd.split(" ").slice(1).some(protectedOperand)) return false
   if (cmd.startsWith("[ ")) return rx.test.test(cmd)
   if (/^git (branch|tag) /.test(cmd))
     return rx.refs.test(cmd)
   if (/^git /.test(cmd))
-    return cmd.split(" ").slice(2).every(word => rx.gitArgument.test(word))
+    return rx.gitGeneric.test(cmd) && cmd.split(" ").slice(2).every(word => rx.gitArgument.test(word))
   if (/^(gh|docker) /.test(cmd))
     return cmd.split(" ").slice(2).every(word => rx.serviceArgument.test(word))
   return cmd.split(" ").slice(1).every(word => {

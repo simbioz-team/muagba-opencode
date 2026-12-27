@@ -45,13 +45,14 @@ patterns:
   metadataMarker: {"source":"(?:\\.venv|node_modules)"}
   gitReview: {"source":"^git (status|show|diff|log|ls-files|ls-tree)(?: (.*))?$"}
   chmod: {"source":"^chmod +(?:-[Rvcf]+ +)*(?:-- +)?(?:[0-7]{3,4}|[ugoa]*[+=-][rwxXstugo]+(?:,[ugoa]*[+=-][rwxXstugo]+)*)(?: +--)? +(.+)$"}
-  treeOptions: {"source":"^(?:-[drtlz]+|--(?:long|name-only|name-status|object-only|(?:no-)?full-(?:name|tree)|no-abbrev|abbrev(?:=\\d+)?))$"}
+  treeOptions: {"source":"^(?:-[drtlz]+|--(?:format|long|name-only|name-status|object-only|(?:no-)?full-(?:name|tree)|no-abbrev|abbrev(?:=\\d+)?))$"}
   statusOptions: {"source":"^(?:-[sbvzu]+(?:no|normal|all)?|--(?:ignored(?:=matching|=traditional|=no)?|ahead-behind|no-ahead-behind|show-stash|no-renames|renames|verbose|long|null|untracked-files|ignore-submodules(?:=all|=none|=dirty|=untracked)?))$"}
   gitOptions: {"source":"^(?:--(?:branch|stat|short|cached|staged|name-only|name-status|oneline|check|porcelain(?:=v[12])?|quiet|exit-code|no-patch|no-color|graph|all|decorate|untracked-files=(?:all|normal|no)|unified=\\d+)|-uno|-[sbpt]|-n\\d*|-\\d+|-U\\d+)$"}
-  logOptions: {"source":"^(?:--(?:ancestry-path|first-parent|no-merges|merges|reverse|no-decorate|follow|author-date-order|date-order|topo-order|patch|numstat|summary|left-right|cherry-pick|max-count=\\d+|skip=\\d+|date=[\\w-]+|since=[\\w:.-]+|until=[\\w:.-]+)|-[pU]\\d*)$"}
-  gitFormat: {"source":"^--(?:pretty|format)=(?:fuller|short|medium|full|oneline|[\\w%:,.@/-]*|'[\\w%:,.@ /()-]*')$"}
+  logOptions: {"source":"^(?:--(?:ancestry-path|first-parent|no-merges|merges|reverse|no-decorate|follow|author-date-order|date-order|topo-order|patch|numstat|summary|left-right|cherry-pick|max-count=\\d+|skip=\\d+|date=[\\w-]+|since=[\\w:.-]+|until=[\\w:.-]+)|-[pU]\\d*|-[GS] '[\\p{L}\\p{N} .,|*_-]+')$","flags":"u"}
+  # ls-tree has a distinct literal syntax; do not extend log/show to accept it.
+  gitFormat: {"source":"^(?:--(?:pretty|format)=(?:fuller|short|medium|full|oneline|[\\w%:,.@/-]*|'[\\w%:,.@ /()-]*')|ls-tree --format=(?:'[^']*'|\"[^\"]*\"|[\\w%:,.@/-]+))$"}
   protectedPath: {"source":"\\.(?:env|ssh|aws|git)(?:[./]|$)"}
-  searchOptions: {"source":"^(?:-[EFivnxwlo]+|-m\\d+|--max-count=\\d+)$"}
+  searchOptions: {"source":"^(?:-[EFivnxwlo]+|-m\\d+|--max-count=\\d+|rg (?:-g|--glob) '!?[\\w*.-]+')$"}
   contextOptions: {"source":"^(?:-[EFivnxw]*[ABC]\\d+|--(?:after-context|before-context|context)=\\d+)$"}
   contextArgument: {"source":"^(?:-[EFivnxw]*[ABC]|--(?:after-context|before-context|context))$"}
   metadataList: {"source":"^ls -(?:ld|dl|d) ([\\w./{},-]+(?: [\\w./{},-]+)*)$"}
@@ -89,6 +90,7 @@ patterns:
   sed: {"source":"^sed -n (['\"]?)\\d+(?:,\\d+)?p\\1 ([\\w./-]+)$"}
   test: {"source":"^\\[ -[df] [\\w./-]+ \\]$"}
   refs: {"source":"^git (?:branch --show-current|(?:branch|tag) --list(?: [\\w][\\w./-]*)?|branch (?:-a )?--contains [\\w./]+)$"}
+  gitGeneric: {"source":"^git (?:rev-parse|rev-list|merge-base|cat-file|blame|worktree)(?: |$)"}
   gitArgument: {"source":"^(?:--|--(?:stat|short|cached|staged|name-only|name-status|oneline|check|porcelain|show-toplevel|abbrev-ref|verify|quiet|no-patch|no-color|is-ancestor|graph|all)|-[sbpt]|-n\\d*|-\\d+|[\\w.][\\w./-]*)$"}
   serviceArgument: {"source":"^(?:--(?:limit|json|services|images|help|all)|-a|[\\w.][\\w.-]*)$"}
   inspectionOption: {"source":"^(?:-[nulgahdr]+|-\\d+|-name|-type|-maxdepth|-print|-v)$"}
