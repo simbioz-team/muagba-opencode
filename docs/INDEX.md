@@ -13,8 +13,8 @@
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
 | (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
-| docs | 10 | 0 | 0 | 0 | 0 | 0 | 10 |
-| **Итого** | **14** | **0** | **0** | **0** | **0** | **0** | **14** |
+| docs | 11 | 1 | 0 | 0 | 0 | 0 | 12 |
+| **Итого** | **15** | **1** | **0** | **0** | **0** | **0** | **16** |
 
 ## Документы
 
@@ -23,6 +23,7 @@
 | [Конституция MUAGBA](constitution.md) | spec | foundation | active | Обязательные принципы продукта и разработки MUAGBA. | #foundation #architecture |
 | [ADR-0023. Границы настройки и управления мультиагентной разработкой](decisions/adr-0023-muagba-product-boundary.md) | adr | foundation | active | Разделение ответственности MUAGBA и подключённых систем. | #foundation #architecture |
 | [Критерии готовности MUAGBA](definition-of-done.md) | spec | foundation | active | Техническая готовность, подтверждающие результаты и сдача работы. | #foundation #checks |
+| [Управление разрешениями MUAGBA](permissions-management.md) | spec | feature | draft | Проект сводного отчёта, сравнения полномочий при обновлении, ручного редактора и проверки полноты переноса правил. | #permissions #opencode #audit |
 | [Обновление разрешений проекта MUAGBA](permissions-update.md) | spec | feature | active | Ручной и автоматический запуск, согласование изменений полномочий и безопасный откат. | #permissions #opencode |
 | [Разрешения MUAGBA](permissions.md) | spec | feature | active | Правила автономной работы, доступа агентов и проверки ночного режима. | #permissions #night #opencode |
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
@@ -30,6 +31,7 @@
 | [Переход с MUAGBA v0.6.1 на v0.7.0](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
 | [Разрешения и разбор отказов](reference/permission-audit.md) | reference | feature-derived | active | Правила YAML, журнал разрешений, отчёты, перенос настроек и откат. | #permissions #night #opencode |
 | [Размещение служебных данных MUAGBA](reference/runtime-layout.md) | reference | feature-derived | active | Области хранения, чтение исторических данных и границы перехода. | #runtime #worktree |
+| [Поведение агентов MUAGBA и оценка качества](role-behavior.md) | spec | feature | active | Общие и ролевые инструкции, независимость суждений, измерение качества и проверка изменений на отложенных заданиях. | #agents #evaluation #opencode |
 | [Архитектура и структура MUAGBA](structure.md) | spec | foundation | active | Границы подсистем, конфигурация и размещение кода и данных. | #foundation #architecture |
 | [Технологический стек MUAGBA](tech-stack.md) | spec | foundation | active | Поддерживаемые технологии, версии и требования к зависимостям. | #foundation #tech-stack |
 | [Диагностика, обновление и откат MUAGBA](update-diagnostics.md) | spec | feature | active | Проверяемое обновление MUAGBA в пользовательском проекте с сохранением настроек. | #diagnostics #migration #compatibility |

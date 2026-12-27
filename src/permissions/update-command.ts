@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import { askForm } from "../routing-admin.ts"
 import { permissionSupply, updatePlan, type Inventory } from "./update.ts"
 import { recoverChanges } from "./update-store.ts"
+import { available, formatRows, selectNumbers, SelectionError } from "./update-rows.ts"
 
 const command = "muagba-base/permissions-update"
 const description = "Обновление разрешений MUAGBA"
@@ -16,10 +17,10 @@ type Options = {
 }
 
 function summary(p:Plan) {
-  if (p.conflicts.length) return `Без записи. Конфликты: ${p.conflicts.join(", ")}`
   return [
     `${p.from ?? "Без истории"} → ${p.to ?? "исходное состояние"}. Изменений файлов: ${p.count}.`,
-    p.paused ? "После отката автоматическое применение приостановлено." :
+    p.conflicts.length ? `Конфликты: ${p.conflicts.join(", ")}` :
+    p.paused ? "Автоматическое применение приостановлено." :
       !p.pending ? "Разрешения актуальны." : p.compatible ? "Совместимые изменения." : "Требуется согласование владельца.",
     `Автоприменение совместимых изменений: ${p.auto ? "включено" : "выключено"}.`,
   ].join("\n")
@@ -54,13 +55,15 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       const rollback = action === "rollback"
       const p = await plan(rollback)
       const text = summary(p)
-      if (inspect) return await send(sessionID,[main,text,...(action === "diff" ? p.diff : [])].join("\n"))
+      if (inspect) return await send(sessionID,[main,text,...formatRows(p.display())].join("\n"))
       if (automatic && (p.id !== pending || !p.auto || p.paused)) return
       pending = ""
       const enable = action === "enable" || (action !== "disable" && p.auto)
-      if (p.conflicts.length || (!p.pending && p.auto === enable && !rollback)) {
+      const rows = p.display(enable)
+      const fullPlan = [root,text,...(rollback?p.diff:formatRows(rows))].join("\n")
+      if (!p.active || (rollback ? p.conflicts.length : !rows.some(available))) {
         record(source,p.conflicts.length ? "conflict" : "current",p)
-        return await send(sessionID,text)
+        return await send(sessionID,fullPlan)
       }
       const session = await ctx.session.get({sessionID})
       if (session.parentID || session.location?.directory !== root || await night(sessionID)) {
@@ -71,20 +74,30 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         enable !== p.auto ? `${enable ? "Включить" : "Отключить"} автоприменение и обновить разрешения?` :
           "Обновить разрешения проекта?"
       const approval = AbortSignal.any([signal,AbortSignal.timeout(600_000)])
-      const fullPlan = [root,text,...p.diff].join("\n")
       const answer = await askForm(ctx,sessionID,title,[{
-        type:"string",key:"decision",title:"Решение владельца",required:true,custom:false,
-        description:[root,text,"F4 — полный план в терминале MUAGBA. Отмена через 10 минут."].join("\n"),default:"cancel",
-        options:[{value:"cancel",label:"Оставить как есть"},{value:"apply",label:"Подтверждаю весь план"}],
+        type:"string",key:"decision",title:"Решение владельца",required:true,custom:!rollback,
+        description:[root,text,"F4 — полный план. Отмена через 10 минут.",
+          rollback?"":"Свой ответ — номера изменений, например 2, 3, 6-7. БЛОК пропускается."].join("\n"),default:"cancel",
+        options:[{value:"cancel",label:"Отмена без записи"},
+          ...rollback?[]:[{value:"reject",label:"Отклонить всё"}],
+          {value:"apply",label:rollback?"Подтверждаю откат":"Принять всё, включая разрешимые конфликты"}],
       }],approval,async ()=>{
         await ctx.session.synthetic({sessionID,text:fullPlan,
           description:"MUAGBA: план обновления разрешений",metadata:formNotice,resume:false})
       },{muagbaPermissionPlan:fullPlan}).catch(()=>null)
-      if (answer?.decision !== "apply" || approval.aborted) {
+      const decision = answer?.decision
+      if (typeof decision!=="string" || decision==="cancel" || (rollback && decision!=="apply") || approval.aborted) {
         record(source,"cancelled",p)
         if (!signal.aborted) await ctx.session.synthetic({sessionID,metadata:formNotice,resume:false,
           description:"MUAGBA: обновление отменено",text:"Обновление не применено. Повторите команду для нового подтверждения."})
         return
+      }
+      let selected
+      try {
+        selected = decision==="apply" ? new Set(rows.filter(available)) :
+          decision==="reject" ? new Set<never>() : selectNumbers(decision,rows)
+      } catch (error) {
+        return await send(sessionID,`${error} Без записи. Повторите команду.`)
       }
       const current = await ctx.session.get({sessionID})
       if (current.parentID || current.location?.directory !== root || await night(sessionID) ||
@@ -92,11 +105,13 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         record(source,"stale",p)
         return await send(sessionID,"Изменились условия обновления. Повторите проверку.")
       }
-      p.apply(enable)
+      const result = rollback ? p.apply() : p.commit(enable,selected)
       notice = ""
-      record(source,"applied",p)
-      await send(sessionID,`${rollback ? "Откат выполнен" : "Разрешения обновлены"}. Файлов: ${p.count}. Выполните /reload.`)
-    } catch {
+      record(source,decision==="reject"?"rejected":"applied",{...p,count:result.count})
+      await send(sessionID,[`${rollback ? "Откат выполнен" : decision==="reject"?"Все изменения отклонены":"Разрешения обновлены"}. Файлов: ${result.count}.`,
+        ...result.report,result.count?"Выполните /reload.":""].join("\n"))
+    } catch (error) {
+      if (error instanceof SelectionError) return await send(sessionID,`${error.message} Без записи. Повторите команду.`)
       if (!inspect) record(source,"error")
       if (!signal.aborted) await send(sessionID,failure)
     } finally { busy = false }
@@ -114,9 +129,10 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       if (main !== root) {
         notice = `Обновление разрешений доступно в основном дереве. /${command} diff`
       } else if (p.auto && !p.conflicts.length && p.compatible) {
-        p.apply()
+        const result=p.apply(true,true)
         record("auto","applied",p)
-        notice = `Разрешения обновлены автоматически. Файлов: ${p.count}.`
+        notice = [`Разрешения обновлены автоматически. Файлов: ${result.count}.`,...formatRows(p.display()),
+          "Применено:",...result.report].join("\n")
       } else {
         record("auto",p.conflicts.length ? "conflict" : "pending",p)
         if (p.auto && !p.conflicts.length) pending = p.id

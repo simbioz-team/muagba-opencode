@@ -25,6 +25,8 @@ import os
 import subprocess
 import sys
 
+from bash_policy import POLICY
+from rm_danger import recursive_flag
 from shell_split import segments  # общий разбор: см. shell_split.py
 
 
@@ -54,10 +56,11 @@ def worktrees(cwd: str) -> set[str]:
     code, out = git(cwd, "worktree", "list", "--porcelain")
     if code != 0:
         return set()
-    return {os.path.realpath(l[9:]) for l in out.splitlines() if l.startswith("worktree ")}
+    return {os.path.realpath(line[9:]) for line in out.splitlines() if line.startswith("worktree ")}
 
 
 def check(command: str, cwd: str) -> tuple[str, str] | None:
+    cfg = POLICY["worktree"]
     cd = cwd
     for seg in segments(command):
         argv = seg
@@ -67,38 +70,45 @@ def check(command: str, cwd: str) -> tuple[str, str] | None:
             continue
         if head == "git":
             sub, gcwd = git_argv(argv, cd)
-            if sub[:2] == ["worktree", "remove"]:
-                opts = [a for a in sub[2:] if a.startswith("-")]
-                paths = [a for a in sub[2:] if not a.startswith("-")]
-                if not any(o in ("--force", "-f", "-ff") for o in opts) or not paths:
+            size = len(cfg["remove"])
+            if sub[:size] == cfg["remove"]:
+                opts = [a for a in sub[size:] if a.startswith("-")]
+                paths = [a for a in sub[size:] if not a.startswith("-")]
+                if not set(opts).intersection(cfg["force"]) or not paths:
                     continue
                 tree = os.path.join(gcwd, paths[0])
                 code, dirty = git(tree, "status", "--porcelain")
-                if code == 0 and dirty.strip():
+                state = "unknown" if code else "dirty" if dirty.strip() else "clean"
+                if state in cfg["denyRemove"]:
+                    if state != "dirty":
+                        return ("принудительное удаление дерева", "проверь состояние дерева и убери --force.")
                     return (f"git worktree remove --force по дереву с незакоммиченной "
                             f"работой ({len(dirty.splitlines())} файлов в {paths[0]})",
                             "работа пропадёт. Закоммить её в ветку дерева, либо оставь "
                             "дерево как есть и отметь в журнале сессии — человек разберёт. "
                             "Без --force git сам не даст удалить грязное дерево.")
-            if sub[:1] == ["branch"] and ("-D" in sub or ("-d" in sub and "--force" in sub)):
-                for br in [a for a in sub[1:] if not a.startswith("-")]:
+            size = len(cfg["branch"])
+            if sub[:size] == cfg["branch"] and any(set(group) <= set(sub) for group in cfg["delete"]):
+                for br in [a for a in sub[size:] if not a.startswith("-")]:
                     code, only = git(gcwd, "rev-list", "--max-count=1", br, "--not",
                                      f"--exclude={br}", "--branches", "--remotes")
-                    if code == 0 and only.strip():
+                    state = "unknown" if code else "unique" if only.strip() else "merged"
+                    if state in cfg["denyBranch"]:
+                        if state != "unique":
+                            return ("принудительное удаление ветки", "проверь слияние и используй git branch -d.")
                         return (f"git branch -D {br}: в ветке есть коммиты, которых нет "
                                 "ни в одной другой ветке",
                                 "они пропадут. Слей ветку или запушь её, либо оставь и "
                                 "отметь в журнале сессии. Для слитой ветки хватит "
                                 "`git branch -d`.")
-        recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--")
-                                               and ("r" in a or "R" in a)) for a in argv[1:])
-        if head == "rm" and recursive:
+        if head in POLICY["recursive"]["executables"] and any(map(recursive_flag, argv[1:])):
             known = worktrees(cd)
             for a in argv[1:]:
                 if a.startswith("-"):
                     continue
                 target = os.path.realpath(os.path.join(cd, a))
-                if target in known and target != os.path.realpath(cd):
+                facts = {"registered": target in known, "other": target != os.path.realpath(cd)}
+                if all(facts[k] for k in cfg["denyRecursive"]):
                     return (f"rm -r по рабочему дереву git ({a})",
                             "rm оставляет в git битые записи и уносит незакоммиченное. "
                             "Убирай дерево через `git worktree remove` без --force — "

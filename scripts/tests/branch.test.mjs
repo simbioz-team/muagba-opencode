@@ -2,14 +2,16 @@
 // проекта — `feature/<ключ>` → дерево `feature-<ключ>`, а неверное имя
 // отклоняется ДО создания дерева. Запуск: node scripts/tests/branch.test.mjs
 import assert from "node:assert/strict"
+import Ajv from "ajv"
 import {execFileSync} from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   BranchRulesError,
   consistencyErrors,
+  isDeliveryTask,
   loadRules,
   matchBranch,
   matchWorktree,
@@ -91,6 +93,13 @@ assert.throws(
 )
 
 // Нет проектного файла — дефолт каркаса; он тоже проходит схему.
+const renamed = structuredClone(rules)
+renamed.branches.feature = "topic/<key>"
+renamed.worktrees.task.push("topic-*")
+writeFileSync(loaded.path, JSON.stringify(renamed))
+const topic = feature => planDispatch({feature,agent:"implementer",projectDir:project,pluginRoot})
+assert.equal(topic("topic/demo").branch,"topic/demo")
+assert.throws(()=>topic("feature/demo"),BranchRulesError)
 const empty = mkdtempSync(join(tmpdir(), "muagba-branch-empty-"))
 const fallback = loadRules(empty, pluginRoot)
 assert.equal(fallback.fromProject, false)
@@ -107,6 +116,56 @@ assert.equal(dispatch("fix/auth").base, git("rev-parse","develop"))
 for (const name of ["task/fix/demo/t010","task/feature/other/t010","task/feature/demo/T010","task/feature/demo/t0","feature/Bad"]) {
   assert.throws(() => dispatch(name), BranchRulesError)
 }
+
+const decorated = structuredClone(fallback.rules)
+decorated.branches.taskFeature = "task/feature/<key>/unit-<task>-local"
+writeFileSync(join(project, ".opencode/branch-rules.json"), JSON.stringify(decorated))
+assert.equal(dispatch("task/feature/demo/unit-t010-local").base, git("rev-parse","HEAD"))
+assert.throws(() => dispatch("task/feature/other/unit-t010-local"), BranchRulesError)
+assert.throws(() => dispatch("task/feature/demo/unit-t010"), BranchRulesError)
+
+const customRoot = join(empty, "plugin")
+mkdirSync(join(customRoot, "scripts"), { recursive: true })
+mkdirSync(join(customRoot, "template/.opencode"), { recursive: true })
+copyFileSync(join(pluginRoot, "scripts/branch_rules.py"), join(customRoot, "scripts/branch_rules.py"))
+copyFileSync(join(pluginRoot, "scripts/git-publication.schema.json"), join(customRoot, "scripts/git-publication.schema.json"))
+const publication = JSON.parse(readFileSync(join(pluginRoot, "scripts/git-publication.json"), "utf8"))
+const schema = JSON.parse(readFileSync(join(pluginRoot, "scripts/git-publication.schema.json"), "utf8"))
+const validatePublication = new Ajv().compile(schema)
+assert.ok(validatePublication(publication), JSON.stringify(validatePublication.errors))
+for (const [field, rule] of Object.entries(schema.properties)) {
+  assert.deepEqual(publication[field], rule.default, field)
+}
+for (const change of [
+  {schemaVersion: 1}, {unknown: true}, {probeFlags: ["--mirror"]}, {probeFlags: ["--force"]},
+  {mergeDraft: true}, {mergeStates: ["BLOCKED"]}, {requireKnownRemoteHead: "false"},
+  {prePush: {...publication.prePush, branchPrefix: "refs/tags/"}},
+  {prePush: {...publication.prePush, otherRefs: "allow"}},
+  {taskKinds: []}, {pushEveryTasks: 0}, {effects: {...publication.effects, unverifiedPush: "allow"}},
+]) assert.equal(validatePublication({...publication, ...change}), false)
+assert.ok(validatePublication({...publication, probeFlags: ["--quiet"]}))
+assert.ok(validatePublication({...publication, mergeStates: [], requireKnownRemoteHead: true}))
+const custom = structuredClone(fallback.rules)
+custom.branches = { receiver: "feature/<key>", local: "local-work/feature/<key>/<task>" }
+custom.worktrees.task.push("local-work-*")
+for (const path of [project, join(customRoot, "template")]) {
+  writeFileSync(join(path, ".opencode/branch-rules.json"), JSON.stringify(custom))
+}
+const policyFile = join(customRoot, "scripts/git-publication.json")
+const policy = {...publication, taskKinds: ["local"], targetKinds: ["receiver"], taskPrefix: "local-work/"}
+writeFileSync(policyFile, JSON.stringify(policy))
+const customDispatch = branch => planDispatch({branch, agent:"implementer", projectDir:project, pluginRoot:customRoot})
+assert.equal(customDispatch("local-work/feature/demo/t010").base, git("rev-parse","HEAD"))
+assert.equal(customDispatch("local-work/feature/demo/t010").taskParent, "feature/demo")
+assert.equal(customDispatch("feature/demo").taskParent, undefined)
+assert.equal(isDeliveryTask(project,"local-work/feature/demo/t010",customRoot),true)
+assert.equal(isDeliveryTask(project,"task/feature/demo/t010",customRoot),false)
+assert.equal(isDeliveryTask(project,"feature/demo",customRoot),false)
+assert.equal(customDispatch("feature/demo").base, git("rev-parse","develop"))
+assert.throws(() => customDispatch("local-work/feature/other/t010"), BranchRulesError)
+writeFileSync(policyFile, JSON.stringify({...policy, taskKinds: ["typo"]}))
+assert.equal(isDeliveryTask(project,"local-work/feature/demo/t010",customRoot),false)
+assert.throws(() => customDispatch("local-work/feature/demo/t010"), BranchRulesError)
 
 // Битые правила отвергаются, а не принимаются молча.
 const broken = validateRules({ protected: [], branches: {}, key: "[", worktrees: {} })

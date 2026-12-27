@@ -9,18 +9,20 @@
 # ./.opencode/land или человек. Без --force: переписывать опубликованное —
 # решение человека.
 set -uo pipefail
-if [ -f .opencode/branch-rules.json ]; then
+if [ "$#" -gt 1 ] || { [ "$#" = 1 ] && [ "$1" != --final ]; }; then exit 2; fi
+if [ -e .opencode/branch-rules.json ] || [ -L .opencode/branch-rules.json ]; then
   root=$(bash "$(dirname "$0")/plugin-root") || exit 2
-  if [ "$#" -gt 1 ] || { [ "$#" = 1 ] && [ "$1" != --final ]; }; then exit 2; fi
-  python3 "$root/scripts/delivery.py" "$@"
-  code=$?
-  [ "$code" = 3 ] || exit "$code"
+  exec python3 "$root/scripts/delivery.py" --push-branch "$@"
 fi
-[ $# -eq 0 ] || { echo "push-branch: аргументов нет — пушится текущая ветка" >&2; exit 2; }
-BR=$(git symbolic-ref -q --short HEAD) || { echo "push-branch: HEAD не на ветке" >&2; exit 2; }
-DEF=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); DEF=${DEF#origin/}
-case "$BR" in
-  main|master|develop|"$DEF")
-    echo "push-branch: $BR — общая ветка, её пушит вливание или человек" >&2; exit 2 ;;
-esac
-exec git push -u origin "$BR"
+[ $# -eq 0 ] || exit 2
+# Автономная копия без плагина. Строку ниже собирает template_sync.py.
+REMOTE=origin; PROTECTED=(main master develop); REQUIRE_HEAD=0
+BR=$(git branch --show-current) || exit 2
+[ -n "$BR" ] || exit 2
+DEF=$(git symbolic-ref -q "refs/remotes/$REMOTE/HEAD" 2>/dev/null) || DEF=
+if (( REQUIRE_HEAD )) && [[ "$DEF" != "refs/remotes/$REMOTE/"* ]]; then exit 2; fi
+[[ "$DEF" != "refs/remotes/$REMOTE/$BR" ]] || exit 2
+for name in "${PROTECTED[@]}"; do
+  [ "$BR" != "$name" ] || { echo "push-branch: $BR — общая ветка" >&2; exit 2; }
+done
+exec git push --no-follow-tags -u "$REMOTE" "refs/heads/$BR:refs/heads/$BR"

@@ -373,7 +373,9 @@ test("two plugin instances reserve one actual gate for the same finished writer"
     await Promise.race([started, first.then(() => assert.fail("verification never started"))])
     assert.equal(engine.control(scope, "coordinator", "pause", {}).paused, true, "gate does not hold the state lock")
     assert.equal(engine.rememberGateResult(sessionID, "not-the-owner", {status: "blocked", gate: "unexpected"}), false)
-    assert.equal(engine.recoverGate(scope, "coordinator", sessionID), false, "live reservation is not stolen")
+    assert.throws(() => engine.recoverGate(scope, "coordinator", sessionID), /Stale coordinator/)
+    const paused = engine.control(scope,"coordinator","status",{})
+    assert.equal(engine.recoverGate(paused, "coordinator", sessionID), false, "live reservation is not stolen")
     engine.finish(sessionID, "failed", "late event")
     assert.equal(engine.worker(sessionID).attempt.status, "running")
     second = await exec(process.execPath, ["--input-type=module", "-e", `

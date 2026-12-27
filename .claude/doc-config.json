@@ -10,6 +10,8 @@
     { "name": "reference", "template": "reference.md", "path": "docs/reference/{slug}.md" }
   ],
   "extra_roots": [
+    "docs/permissions-management.md",
+    "docs/role-behavior.md",
     "docs/permissions.md",
     "docs/permissions-update.md",
     "docs/project-configuration.md",

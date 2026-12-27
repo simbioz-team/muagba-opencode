@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { ruleMatches } from "./night.ts"
+import { fallback as projectFallback } from "./permissions/project-defaults.ts"
 
 // A broad confirmation rule is not an exception to a matching prohibition.
 const effects = ["deny", "ask", "allow"] as const
@@ -39,7 +40,7 @@ export function projectRuleEffect(policy: ProjectPermissions, tool: string, comm
     (pattern.endsWith(" *") && (pattern.slice(0, -2) === subject || pattern.slice(0, -2) === qualified))))
 }
 
-export function projectEffect(policy: ProjectPermissions, tool: string, command?: string, fallback: Effect = "ask") {
+export function projectEffect(policy: ProjectPermissions, tool: string, command?: string, fallback: Effect = projectFallback.unmatched) {
   return projectRuleEffect(policy, tool, command) ?? fallback
 }
 

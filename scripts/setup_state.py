@@ -1289,8 +1289,18 @@ def pr_enforce_gate_works(c: Ctx) -> V:
 
 # Э8 ------------------------------------------------------------------------
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
-READ_ONLY_ROLES = {"architect", "researcher", "researcher-light",
-                   "reviewer", "reviewer-deep", "acceptance"}
+
+
+def plugin_reader(who: str) -> bool:
+    """Без Node и YAML-библиотек доверяем только снимку текущей поставки."""
+    directory = HERE.parent / "src/permissions/legacy"
+    try:
+        digest = hashlib.sha256((directory / "policy.yaml").read_bytes()).hexdigest()
+        evidence = json.loads((directory / "plugin-readers.generated.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(evidence, dict) and evidence.get("sha256") == digest
+            and isinstance(evidence.get("readers"), list) and who in evidence["readers"])
 
 
 def agent_file(c: Ctx, name: str) -> Path | None:
@@ -1364,8 +1374,11 @@ def pr_roles_split(c: Ctx) -> V:
     if p is None:
         return bad(f"роли «{who}» нет", "docs/workflow.md → «Кто делает»")
     # Базовые проверяющие роли приходят с плагином: их права задаёт плагин.
-    if p.resolve() == (HERE.parent / "agents" / f"{who}.md").resolve() and who in READ_ONLY_ROLES:
-        return ok(f"{who}: только чтение (права плагина)")
+    if p.resolve() == (HERE.parent / "agents" / f"{who}.md").resolve():
+        if plugin_reader(who):
+            return ok(f"{who}: только чтение (права плагина)")
+        return bad(f"{who}: запрет правки не подтверждён",
+                   "src/permissions/legacy/policy.yaml; после изменения: node scripts/plugin-readers.mjs --build")
     head = p.read_text(encoding="utf-8", errors="replace")
     fm = head.split("---")[1] if head.startswith("---") and head.count("---") >= 2 else ""
     # OpenCode: permissions: [{ action: edit, resource: "*", effect: deny }]

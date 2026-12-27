@@ -13,8 +13,13 @@ import {
   validateConfiguration,
 } from "../configuration/index.ts";
 import { ruleMatches } from "../night.ts";
+import { fallback } from "./project-defaults.ts";
 import type { Rule } from "../permissions.ts";
-import { connectionPolicyDir, installedPolicyDir } from "./connection-rules.ts";
+import {
+  connectionPolicyDir,
+  installedPolicyDir,
+  type ConnectionDecision,
+} from "./connection-rules.ts";
 import schema from "./layers.schema.json" with { type: "json" };
 import profileSchema from "./launch-profile.schema.json" with { type: "json" };
 
@@ -156,7 +161,7 @@ export function loadLayers(main: string, mode: "day" | "night") {
     action: string,
     resource: string,
     role: string | undefined,
-    connection?: Decision,
+    connection?: ConnectionDecision,
   ) {
     const trace: Match[] = [];
     function apply(entries: Entry[] = []) {
@@ -166,22 +171,28 @@ export function loadLayers(main: string, mode: "day" | "night") {
         trace.push({ effect, source: file, file, group, position });
       }
     }
-    apply(defaultBase);
-    if (role) apply(defaultRoles.get(role));
-    apply(defaultMode);
-    apply(base);
-    if (connection)
+    function applyConnection() {
+      if (!connection) return;
       trace.push({
         effect: connection.effect,
         source: connection.source,
         group: connection.effect,
         position: 0,
       });
+    }
+    apply(defaultBase);
+    if (role) apply(defaultRoles.get(role));
+    apply(defaultMode);
+    if (connection?.layer === "defaults") applyConnection();
+    apply(base);
+    if (connection?.layer !== "defaults" && connection?.layer !== "fallback")
+      applyConnection();
     if (role) apply(roles.get(role));
     apply(selectedMode);
-    if (trace.at(-1)?.effect !== "deny") apply(local);
+    apply(local);
+    if (!trace.length && connection?.layer === "fallback") applyConnection();
     const { effect, source } = trace.at(-1) ?? {
-      effect: "ask" as const,
+      effect: fallback.unmatched,
       source: "default",
     };
     return { effect, source, trace };

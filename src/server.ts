@@ -33,11 +33,10 @@ import {
   markGreen,
   recordGateFailure,
   runGate,
+  shouldGateSession,
   treeState,
   unmarkGreen,
 } from "./gate"
-
-const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
 
 type SessionMeta = {
   parentID?: string
@@ -203,7 +202,7 @@ export default Plugin.define({
       invalidPolicy: () => invalidPolicy,
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, profile, noteMorning, connection,
+      nightMode, profile, noteMorning, connection:policy.guard,
       logEvent: (event, extra) => {
         if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
           logEvent(event, extra)
@@ -419,7 +418,7 @@ export default Plugin.define({
       })
     })
 
-    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions))
+    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions), main)
     const usage = paths && (paths.journal || managedRun) ? usageService({
       root, paths, projectID, models:listModels, engine:managedRun?.engine,
       session: sessionID => ctx.session.get({sessionID}),
@@ -436,9 +435,8 @@ export default Plugin.define({
     }
     const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
-      await ctx.tool.hook("execute.before", (event: any) => {
-        managedRun.engine.assertManagedDispatch(event.tool, event.sessionID)
-      })
+      await ctx.tool.hook("execute.before", managedRun.before)
+      await ctx.session.hook?.("context", managedRun.instruct)
       await ctx.command.transform((editor: any) => {
         editor.add({
           name: "muagba-base/routing",
@@ -588,7 +586,7 @@ export default Plugin.define({
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, profile, connection, defer: noteMorning, monitor: policy.monitor })
+          night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
       } catch {
         invalidPolicy = true
       }
@@ -726,7 +724,7 @@ export default Plugin.define({
                   (e.type.startsWith("session.step.") || e.type === "session.compaction.ended"))
                 managedRun.engine.collect(e)
               if (e.type === "session.execution.failed" || e.type === "session.execution.interrupted")
-                managedRun.engine.finish(data.sessionID, "failed", e.type)
+                await managedRun.failed(data.sessionID, e.type)
             } catch (error) {
               logEvent("managed_error", { session_id: data.sessionID, error: String(error) })
             }
@@ -778,8 +776,8 @@ export default Plugin.define({
                   sessionID: data.sessionID,
                   key: "muagba-guards-off",
                   value:
-                    "⚠ Ограничения агентов muagba сняты человеком: protect-paths, guard-bash, " +
-                    "heavy_guard, frame_lock и гейт не действуют. Вернуть — человек: " +
+                    "⚠ Ограничения агентов muagba сняты человеком: пропускаются проверки из skipWhenOff " +
+                    "и гейт. Обязательные проверки действуют. Вернуть — человек: " +
                     "! ./.opencode/guards on",
                 })
               } else {
@@ -937,14 +935,14 @@ export default Plugin.define({
             if (meta.parentID) {
               try {
                 const runner = managedRun ?? (!invalidPolicy
-                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions)) : undefined)
+                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions), main) : undefined)
                 if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })
                 continue
               }
             }
-            if (meta.parentID && !IMPLEMENTER_ROLES.has(String(meta.agent))) continue
+            if (!shouldGateSession(meta)) continue
             await gateSession(sessionID, meta, meta.location || root)
             continue
           }

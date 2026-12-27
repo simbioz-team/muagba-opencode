@@ -28,6 +28,8 @@ test("project ask overrides session allow; always answers subsequent shell calls
   const records = () => existsSync(audit) ? readdirSync(audit).filter(name => name.endsWith(".jsonl"))
     .flatMap(name => readFileSync(join(audit, name), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))) : []
   const command = "git status --short -- fixture.txt"
+  // rmdir cannot remove a regular file even if the guard regresses.
+  const guarded = "rmdir probe.data"
   const results = new Map()
   let nextCall
   let server
@@ -43,7 +45,7 @@ test("project ask overrides session allow; always answers subsequent shell calls
     const id = tools?.some(tool => tool.function.name === "shell") && nextCall
     if (id) nextCall = undefined
     const call = {index: 0, id, type: "function", function: {name: "shell",
-      arguments: JSON.stringify({command, description: "Check fixture status"})}}
+      arguments: JSON.stringify({command: id?.startsWith("guard_") ? guarded : command, description: "Check fixture status"})}}
     res.writeHead(200, {"content-type": "text/event-stream"})
     const base = {id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "test"}
     for (const data of [
@@ -76,12 +78,17 @@ test("project ask overrides session allow; always answers subsequent shell calls
   }
   const git = (...args) => execFileSync("git", args, {cwd: directory, env})
   git("init", "-q")
+  mkdirSync(join(directory, ".opencode"), {recursive:true})
+  writeFileSync(join(directory, ".git/info/exclude"), "\nprobe.data\n")
+  writeFileSync(join(directory, "probe.data"), "fixture\n")
   writeFileSync(join(directory, ".gitignore"), readFileSync(new URL("../../template/.gitignore", import.meta.url)))
   git("add", ".gitignore")
   git("-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "fixture")
   writeFileSync(join(directory, "fixture.txt"), "untracked\n")
   writeFileSync(join(directory, ".muagba/manifest.json"), "{}")
   writeFileSync(join(directory, ".muagba/permissions/base.yaml"), `version: 1
+allow:
+  - shell: "${guarded}"
 ask:
   - shell: "git status *"
 `)
@@ -158,6 +165,48 @@ ask:
     await client.permission.reply({sessionID,requestID:again.id,decision:"reject"},req)
     await eventually(() => records().some(row => row.request === again.id && row.answer === "reject"),
       "Missing rejection after revocation")
+
+    const guardSession = await client.session.create({
+      permissions: [{action:"shell",resource:guarded,effect:"allow"}],
+      model: {providerID:"fixture",id:"test"}, location:{directory},
+    },req)
+    const session = {sessionID:guardSession.id}
+    for (const decision of ["once","reject"]) {
+      const id = `guard_${decision}`
+      nextCall = id
+      await client.session.prompt({...session,text:id},req)
+      const question = await eventually(async () => (await client.permission.list(session,req))[0],
+        "Bash confirmation missing despite ignored file")
+      assert.equal(question.action,"muagba_bash_operation")
+      assert.deepEqual(question.save, [])
+      assert.match(JSON.stringify(question.resources), /probe\.data/)
+      await client.permission.reply({...session,requestID:question.id,decision},req)
+      await eventually(async () => {
+        assert.deepEqual(await client.permission.list(session,req), [], "Duplicate Bash question")
+        if (decision === "once") return results.has(id)
+        return records().some(row => row.session === session.sessionID &&
+          row.kind === "blocked" && row.attempt?.endsWith(`:${id}`))
+      }, `Missing result for ${id}`)
+      await client.experimental.session.wait(session,req)
+      assert.equal(readFileSync(join(directory,"probe.data"),"utf8"),"fixture\n")
+    }
+    assert.match(results.get("guard_once"), /rmdir.*probe\.data/)
+    assert.equal(records().filter(row => row.session === session.sessionID && row.kind === "question").length,2)
+    const native = await client.session.create({
+      permissions: [{action:"shell",resource:guarded,effect:"ask"}],
+      model: {providerID:"fixture",id:"test"}, location:{directory},
+    },req)
+    const nativeSession = {sessionID:native.id}
+    nextCall = "guard_native"
+    await client.session.prompt({...nativeSession,text:"guard_native"},req)
+    const first = await eventually(async () => (await client.permission.list(nativeSession,req))[0],
+      "Missing native confirmation")
+    assert.ok(first.resources.includes(guarded))
+    await client.permission.reply({...nativeSession,requestID:first.id,decision:"once"},req)
+    await eventually(async () => {
+      assert.deepEqual(await client.permission.list(nativeSession,req), [], "Repeated question after once")
+      return results.has("guard_native")
+    }, "Missing execution after once")
   } catch (error) {
     t.diagnostic(output.slice(-1500).replace(/server password \S+/g, "server password [redacted]"))
     t.diagnostic(JSON.stringify({results: [...results], audit: records()}))

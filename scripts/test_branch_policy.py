@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import branch_policy as bp
+import branch_rules
 
 
 class LegacyPublication(unittest.TestCase):
@@ -24,6 +25,8 @@ class LegacyPublication(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, f"{self.repo}\n")
         if args == ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]:
             return subprocess.CompletedProcess(args, 0, f"{self.repo / '.git'}\n")
+        if args == ["git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]:
+            return subprocess.CompletedProcess(args, 1, "")
         self.fail(f"unexpected subprocess: {args}")
 
     def assert_decision(self, cmd: str, expected: str) -> str:
@@ -39,6 +42,112 @@ class LegacyPublication(unittest.TestCase):
                     "git push origin HEAD:refs/heads/main", "git status && git push origin HEAD:develop"):
             with self.subTest(cmd=cmd):
                 self.assertIn("пуш в защищённую ветку", self.assert_decision(cmd, "deny"))
+
+    def test_publication_effects_and_strict_commands(self):
+        data = json.loads(branch_rules.default_file().read_text())
+        self.config.write_text(json.dumps(data))
+        cmd = "gh pr create --head feature/demo --base develop"
+        self.assert_decision(cmd, "allow")
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        local = self.repo / "policy.json"
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            policy["effects"]["verifiedCreate"] = "ask"
+            policy["blockedCommands"].append("fetch")
+            local.write_text(json.dumps(policy))
+            self.assert_decision(cmd, "ask")
+            with self.assertRaises(branch_rules.RulesError):
+                branch_rules.created_branches("git fetch origin", strict=True)
+            self.assertEqual(branch_rules.created_branches("git fetch origin"), [])
+            policy["effects"]["unverifiedCreate"] = "allow"
+            local.write_text(json.dumps(policy))
+            self.assertIn("effects", self.assert_decision(cmd, "deny"))
+
+    def test_delivery_read_and_worktree_modes(self):
+        def guard(command):
+            return branch_rules.created_branches("git " + command, strict=True)
+        for args in ("HEAD", "-q HEAD", "--short -q HEAD"):
+            self.assertEqual(guard("symbolic-ref " + args), [])
+        for command in ("symbolic-ref -d HEAD", "symbolic-ref --delete HEAD",
+                        "symbolic-ref refs/heads/x HEAD", "worktree add path",
+                        "worktree add path -- -d", "worktree add --reason -d path"):
+            with self.subTest(command=command), self.assertRaises(branch_rules.RulesError):
+                guard(command)
+        self.assertEqual(guard("worktree add -d path"), [])
+        self.assertEqual(guard("worktree add -b feature/x path"), ["feature/x"])
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        local = self.repo / "policy.json"
+        local.write_text(json.dumps({**policy, "allowHeadRead": False, "worktreeAddModes": ["branch"]}))
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for command in ("symbolic-ref HEAD", "worktree add --detach path"):
+                with self.assertRaises(branch_rules.RulesError):
+                    guard(command)
+            self.assertEqual(guard("worktree add -b feature/x path"), ["feature/x"])
+
+    def test_worktree_add_options(self):
+        def guard(args):
+            return branch_rules.created_branches("git worktree add " + args, strict=True)
+        for flag in ("--relative-paths", "--no-relative-paths", "--no-force", "--no-quiet",
+                     "--no-lock", "--no-reason", "--no-orphan", "--no-checkout", "--no-track"):
+            with self.subTest(flag=flag):
+                self.assertEqual(guard(flag + " -d path HEAD"), [])
+                self.assertEqual(guard(flag + " -b feature/x path HEAD"), ["feature/x"])
+        self.assertEqual(guard("-qfd path HEAD"), [])
+        self.assertEqual(guard("--no-detach -b feature/x path HEAD"), ["feature/x"])
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        local = self.repo / "policy.json"
+        policy["worktreeAddFlags"].remove("--relative-paths")
+        local.write_text(json.dumps(policy))
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for args in ("--relative-paths -d path HEAD", "-d --no-detach path HEAD",
+                         "--no-lock path HEAD", "--orphan path", "--unknown -d path"):
+                with self.subTest(args=args), self.assertRaises(branch_rules.RulesError):
+                    guard(args)
+            self.assertEqual(guard("--no-lock -b feature/x path HEAD"), ["feature/x"])
+            policy["worktreeAddFlags"].append("--orphan")
+            local.write_text(json.dumps(policy))
+            with self.assertRaises(branch_rules.RulesError):
+                branch_rules.publication_policy()
+
+    def test_contract_uses_distribution_schema(self):
+        source = json.loads(branch_rules.PUBLICATION_SCHEMA.read_text())
+        local = self.repo / "policy.schema.json"
+        with mock.patch.object(branch_rules, "PUBLICATION_SCHEMA", local):
+            with self.assertRaises(branch_rules.RulesError):
+                branch_rules.publication_policy()
+            for path in (("mergeDraft",), ("mergeStates", "items"),
+                         ("prePush", "properties", "branchPrefix"), ("prePush", "properties", "otherRefs")):
+                rule = source["properties"]
+                for part in path:
+                    rule = rule[part]
+                previous = rule["const"]
+                rule["const"] = "different"
+                local.write_text(json.dumps(source))
+                with self.subTest(path=path), self.assertRaises(branch_rules.RulesError):
+                    branch_rules.publication_policy()
+                rule["const"] = previous
+
+    def test_probe_cannot_discard_flags_that_change_destination_or_checks(self):
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        schema = json.loads(branch_rules.PUBLICATION.with_suffix(".schema.json").read_text())
+        self.assertEqual(set(schema["properties"]["probeFlags"]["items"]["enum"]), set(policy["probeFlags"]))
+        local = self.repo / "policy.json"
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            for change in ({"mergeDraft": True}, {"mergeDraft": 0}, {"mergeStates": ["BLOCKED"]},
+                           {"prePush": {**policy["prePush"], "otherRefs": "allow"}},
+                           {"prePush": {**policy["prePush"], "branchPrefix": "refs/tags/"}},
+                           {"allowHeadRead": 1}, {"worktreeAddModes": ["implicit"]},
+                           {"requireKnownRemoteHead": 1}):
+                with self.subTest(change=change), self.assertRaises(branch_rules.RulesError):
+                    local.write_text(json.dumps({**policy, **change}))
+                    branch_rules.publication_policy()
+            local.write_text(json.dumps({**policy, "mergeStates": [], "requireKnownRemoteHead": True}))
+            self.assertEqual(branch_rules.publication_policy()["mergeStates"], [])
+            for flag in ("--mirror", "--all", "--force", "--no-verify", "--repo=other", "--delete"):
+                with self.subTest(flag=flag), self.assertRaises(branch_rules.RulesError):
+                    local.write_text(json.dumps({**policy, "probeFlags": [flag]}))
+                    branch_rules.publication_policy()
+            local.write_text(json.dumps({**policy, "probeFlags": ["--quiet"]}))
+            self.assertEqual(branch_rules.publication_policy()["probeFlags"], ["--quiet"])
 
     def test_missing_rules_do_not_change_unrelated_decisions(self) -> None:
         for cmd in ("git status", "git push", "git push origin feature/example",
@@ -121,6 +230,70 @@ class BranchPolicyTest(unittest.TestCase):
 
 
 class GitPush(BranchPolicyTest):
+    def test_force_respects_configured_push_destination(self) -> None:
+        fixture = RepoOnBranch("feat/x")
+        with fixture as repo:
+            fixture.git("config", "remote.origin.push", "refs/heads/feat/x:refs/heads/feature/demo")
+            for name in ("develop", "feature/demo"):
+                fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{name}")
+                for cmd in ("git push", "git push --force", "git push --force origin", "git push -f"):
+                    with self.subTest(cmd=cmd, name=name):
+                        expected = "deny" if name == "feature/demo" else "allow" if cmd == "git push" else "ask"
+                        self.assertEqual(self.verdict(cmd, repo), expected)
+            fixture.git("config", "remote.origin.push", "refs/heads/feat/*:refs/heads/feature/*")
+            fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/x")
+            self.assertEqual(self.verdict("git push --force", repo), "deny")
+
+    def test_implicit_push_cannot_lower_protected_branch_to_ask(self) -> None:
+        fixture = RepoOnBranch("develop")
+        with fixture as repo:
+            fixture.git("remote", "add", "upstream", str(Path(repo).parent / "origin.git"))
+            self.assertEqual(self.verdict("git push", repo), "deny")
+            self.assertEqual(self.verdict("git push --force", repo), "deny")
+
+    def test_remote_head_without_delivery(self) -> None:
+        fixture = RepoOnBranch("feature/demo")
+        with fixture as repo:
+            config = Path(repo) / ".opencode/branch-rules.json"
+            data = json.loads(config.read_text())
+            del data["delivery"]
+            config.write_text(json.dumps(data))
+            fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/demo")
+            for cmd in ("git push origin feature/demo", "git push", "git push origin feat/x feature/demo",
+                        "git push --force origin feature/demo", "git push --force origin HEAD",
+                        "git push origin +feat/x:feature/demo", "git push origin --delete feature/demo",
+                        "git push origin feat/x:refs/heads/feature/demo"):
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(self.verdict(cmd, repo), "deny")
+            self.assertEqual(self.verdict(f"git -C {repo} push origin feature/demo"), "deny")
+            self.assertEqual(self.verdict("git push origin feat/x", repo), "allow")
+
+    def test_push_requires_known_head_for_configured_remote(self) -> None:
+        fixture = RepoOnBranch("feature/demo")
+        with fixture as repo:
+            fixture.git("remote", "rename", "origin", "team")
+            config = Path(repo) / ".opencode/branch-rules.json"
+            data = json.loads(config.read_text())
+            data["delivery"]["remote"] = "team"
+            config.write_text(json.dumps(data))
+            cmd = "git push team feature/demo"
+            self.assertEqual(self.verdict(cmd, repo), "allow")
+            policy = json.loads(branch_rules.PUBLICATION.read_text())
+            local = Path(repo) / "policy.json"
+            local.write_text(json.dumps({**policy, "requireKnownRemoteHead": True}))
+            with mock.patch.object(branch_rules, "PUBLICATION", local):
+                self.assertEqual(self.verdict(cmd, repo), "deny")
+                fixture.git("symbolic-ref", "refs/remotes/team/HEAD", "refs/remotes/team/feature/demo")
+                self.assertEqual(self.verdict(cmd, repo), "deny")
+                fixture.git("symbolic-ref", "refs/remotes/team/HEAD", "refs/remotes/team/develop")
+                self.assertEqual(self.verdict(cmd, repo), "allow")
+                self.assertEqual(self.verdict("git push", repo), "allow")
+                fixture.git("remote", "add", "origin", str(Path(repo).parent / "origin.git"))
+                fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/demo")
+                self.assertEqual(self.verdict("git push", repo), "ask")
+                fixture.git("config", "remote.pushDefault", "team")
+                self.assertEqual(self.verdict("git push", repo), "allow")
+
     def test_push_to_feature_branch_allowed(self) -> None:
         self.assertEqual(self.verdict("git push -u origin setup/e7"), "allow")
 
@@ -225,6 +398,14 @@ class GhPrMerge(BranchPolicyTest):
     def test_feature_into_develop_allowed(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("develop", "feat/x")):
             self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "allow")
+            with mock.patch.dict(bp.project_policy(self.repo).publication, mergeStates=[]):
+                self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
+
+    def test_merge_requires_confirmed_non_draft_and_clean(self):
+        pr = json.loads(fake_pr("develop", "feat/x").stdout)
+        for change in ({"isDraft": True}, {"isDraft": None}, {"mergeStateStatus": "BLOCKED"}):
+            with self.subTest(change=change), mock.patch.object(bp, "github_json", return_value={**pr, **change}):
+                self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
 
     def test_develop_into_main_asks(self) -> None:
         with mock.patch.object(bp.subprocess, "run", return_value=fake_pr("main", "develop")):
@@ -246,6 +427,18 @@ class GhPrMerge(BranchPolicyTest):
         response.stdout = json.dumps(pr)
         with mock.patch.object(bp.subprocess, "run", return_value=response):
             self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
+
+    def test_require_approval_does_not_replace_sha_check(self):
+        response = fake_pr("develop", "feat/x")
+        pr = json.loads(response.stdout)
+        pr["reviewDecision"] = ""
+        response.stdout = json.dumps(pr)
+        cmd = "gh pr merge 5 --merge --match-head-commit abc1234"
+        with mock.patch.object(bp.subprocess, "run", return_value=response):
+            self.assertEqual(self.verdict(cmd), "allow")
+            self.assertEqual(self.verdict(cmd.replace("abc1234", "abc1235")), "deny")
+            with mock.patch.dict(bp.project_policy(self.repo).publication, requireReviewApproval=True):
+                self.assertEqual(self.verdict(cmd), "deny")
 
 
 if __name__ == "__main__":

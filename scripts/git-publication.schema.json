@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:muagba:git-publication:2",
+  "title": "Внутренняя политика Git-публикации MUAGBA",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "defaultRemote", "pushEveryTasks", "landProtected", "additionalPushProtected",
+    "requireKnownRemoteHead", "prePush", "mergeDraft", "mergeStates",
+    "targetKinds", "taskKinds", "taskPrefix", "guardWithoutProject", "requireReviewApproval",
+    "blockedCommands", "allowHeadRead", "worktreeAddModes", "worktreeAddFlags", "probeFlags", "effects"
+  ],
+  "definitions": {
+    "names": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"type": "string", "pattern": "\\S"}
+    },
+    "kinds": {
+      "allOf": [{"$ref": "#/definitions/names"}],
+      "type": "array", "items": {"not": {"const": "protected"}}
+    },
+    "veto": {"const": "deny"},
+    "unresolved": {"enum": ["ask", "deny"]},
+    "verified": {"enum": ["allow", "ask", "deny"]}
+  },
+  "properties": {
+    "schemaVersion": {"description": "Версия контракта поставки", "const": 2, "default": 2},
+    "requireKnownRemoteHead": {
+      "description": "При публикации рабочей ветки требовать локальный symbolic-ref remote/HEAD. Известная основная ветка всегда защищена.",
+      "type": "boolean", "default": false
+    },
+    "prePush": {
+      "description": "Только для установленного delivery-хука: публикация приёмника; теги и прочие refs не входят в агентскую доставку.",
+      "type": "object", "additionalProperties": false, "required": ["branchPrefix", "otherRefs"],
+      "properties": {"branchPrefix": {"const": "refs/heads/"}, "otherRefs": {"const": "deny"}},
+      "default": {"branchPrefix": "refs/heads/", "otherRefs": "deny"}
+    },
+    "mergeDraft": {"description": "Допустимое значение isDraft для слияния", "const": false, "default": false},
+    "mergeStates": {
+      "description": "Допустимые mergeStateStatus; пустой список отключает слияние.",
+      "type": "array", "uniqueItems": true, "items": {"const": "CLEAN"}, "default": ["CLEAN"]
+    },
+    "defaultRemote": {
+      "description": "Remote прежнего маршрута и проверки push без явного delivery.remote",
+      "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", "default": "origin"
+    },
+    "pushEveryTasks": {
+      "description": "Порог публикации, если проект не указал delivery.pushEveryTasks",
+      "type": "integer", "minimum": 1, "default": 5
+    },
+    "landProtected": {
+      "description": "Ветки, закрытые для автоматического land и push-branch",
+      "allOf": [{"$ref": "#/definitions/names"}], "default": ["main", "master"]
+    },
+    "additionalPushProtected": {
+      "description": "Дополнительные запреты push-branch, не запрещающие локальный land",
+      "allOf": [{"$ref": "#/definitions/names"}], "default": ["develop"]
+    },
+    "targetKinds": {
+      "description": "Виды приёмников из branches поставки, не пересекаются с taskKinds",
+      "allOf": [{"$ref": "#/definitions/kinds"}], "default": ["feature", "short"]
+    },
+    "taskKinds": {
+      "description": "Виды веток с <task>; соответствие проверяется по branch-rules.json",
+      "allOf": [{"$ref": "#/definitions/kinds"}], "default": ["taskFeature", "taskFix"]
+    },
+    "taskPrefix": {
+      "description": "Префикс перед именем приёмника в ветке задачи",
+      "type": "string", "pattern": "^[a-zA-Z0-9_.-]+/$", "default": "task/"
+    },
+    "guardWithoutProject": {
+      "description": "Без проектных правил пропустить проверку имени либо применить шаблон",
+      "enum": ["skip", "template"], "default": "skip"
+    },
+    "requireReviewApproval": {
+      "description": "Требовать APPROVED даже при пустом reviewDecision",
+      "type": "boolean", "default": false
+    },
+    "allowHeadRead": {
+      "description": "Исключение из запрета symbolic-ref только для чтения HEAD",
+      "type": "boolean", "default": true
+    },
+    "worktreeAddModes": {
+      "description": "Разрешённые явные режимы worktree add в delivery; неявное создание ветки запрещено",
+      "type": "array", "uniqueItems": true, "items": {"enum": ["branch", "detach"]},
+      "default": ["branch", "detach"]
+    },
+    "worktreeAddFlags": {
+      "description": "Дополнительные флаги worktree add; не заменяют обязательный явный режим.",
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": [
+        "-f", "--force", "--no-force", "-q", "--quiet", "--no-quiet", "--lock", "--no-lock",
+        "--reason", "--no-reason", "--track", "--no-track", "--checkout", "--no-checkout",
+        "--guess-remote", "--no-guess-remote", "--relative-paths", "--no-relative-paths",
+        "--no-orphan", "--no-detach"
+      ]},
+      "default": [
+        "-f", "--force", "--no-force", "-q", "--quiet", "--no-quiet", "--lock", "--no-lock",
+        "--reason", "--no-reason", "--track", "--no-track", "--checkout", "--no-checkout",
+        "--guess-remote", "--no-guess-remote", "--relative-paths", "--no-relative-paths",
+        "--no-orphan", "--no-detach"
+      ]
+    },
+    "blockedCommands": {
+      "description": "Прямые команды Git, запрещённые в режиме delivery",
+      "allOf": [{"$ref": "#/definitions/names"}],
+      "default": ["push", "send-pack", "http-push", "update-ref", "symbolic-ref"]
+    },
+    "probeFlags": {
+      "description": "Подмножество флагов, не меняющих адресацию refs и не отключающих проверки",
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"enum": ["-u", "--set-upstream", "--atomic", "--porcelain", "--dry-run", "-n", "-q", "--quiet", "-v", "--verbose", "--progress"]},
+      "default": ["-u", "--set-upstream", "--atomic", "--porcelain", "--dry-run", "-n", "-q", "--quiet", "-v", "--verbose", "--progress"]
+    },
+    "effects": {
+      "description": "Решения по событиям: запрет, вопрос или допуск только проверенного маршрута",
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "compound", "protectedPush", "invalidDestination", "unverifiedPush", "verifiedPush",
+        "missingBase", "unverifiedCreate", "verifiedCreate", "rejectedMerge", "verifiedMerge"
+      ],
+      "properties": {
+        "compound": {"$ref": "#/definitions/veto"},
+        "protectedPush": {"$ref": "#/definitions/veto"},
+        "invalidDestination": {"$ref": "#/definitions/veto"},
+        "unverifiedPush": {"$ref": "#/definitions/unresolved"},
+        "verifiedPush": {"$ref": "#/definitions/verified"},
+        "missingBase": {"$ref": "#/definitions/unresolved"},
+        "unverifiedCreate": {"$ref": "#/definitions/unresolved"},
+        "verifiedCreate": {"$ref": "#/definitions/verified"},
+        "rejectedMerge": {"$ref": "#/definitions/veto"},
+        "verifiedMerge": {"$ref": "#/definitions/verified"}
+      },
+      "default": {
+        "compound": "deny", "protectedPush": "deny", "invalidDestination": "deny",
+        "unverifiedPush": "ask", "verifiedPush": "allow", "missingBase": "ask",
+        "unverifiedCreate": "ask", "verifiedCreate": "allow", "rejectedMerge": "deny",
+        "verifiedMerge": "allow"
+      }
+    }
+  }
+}

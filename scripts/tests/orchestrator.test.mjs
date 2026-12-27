@@ -1,16 +1,74 @@
 import assert from "node:assert/strict"
-import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs"
+import {cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync} from "node:fs"
 import {execFileSync} from "node:child_process"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import test from "node:test"
 import {runInThisContext} from "node:vm"
+import {parse, stringify} from "yaml"
 import {orchestration} from "../../src/orchestration.ts"
 import {route} from "../../src/routing.ts"
 import {managed, directDispatch} from "../../src/managed.ts"
 import {orchestrationDefinitions} from "../../src/orchestration/configuration.ts"
 import {initializeProjectConfiguration} from "../../src/configuration/index.ts"
 import {configurationSetupTool} from "../../src/configuration/setup.ts"
+
+test("legacy policy controls writer isolation and standalone reviewer diagnostics", async t => {
+  const root = mkdtempSync(join(tmpdir(), "role-policy-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  for (const dir of ["src", "agents"])
+    cpSync(join(import.meta.dirname, "../..", dir), join(root, dir), {recursive:true})
+  symlinkSync(join(import.meta.dirname, "../../node_modules"), join(root, "node_modules"), "dir")
+  mkdirSync(join(root, "scripts"))
+  const generator = join(root, "scripts/plugin-readers.mjs")
+  cpSync(join(import.meta.dirname, "../plugin-readers.mjs"), generator)
+  execFileSync(process.execPath, [generator])
+  const file = join(root, "src/permissions/legacy/policy.yaml")
+  const text = readFileSync(file, "utf8")
+  const changed = parse(text)
+  changed.readers[changed.readers.indexOf("architect")] = "implementer-light"
+  changed.writers[changed.writers.indexOf("implementer-light")] = "architect"
+  mkdirSync(join(root, "docs"))
+  const check = role => {
+    writeFileSync(join(root,"docs/workflow.md"), `## Кто делает\n\n- **Проверяющий:** ${role} ← агент\n`)
+    return execFileSync("python3", ["-IS", "-c", `
+import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import setup_state as s
+s.HERE = pathlib.Path.cwd() / "scripts"
+print(s.pr_roles_split(s.Ctx(pathlib.Path.cwd())).verdict)
+`, join(import.meta.dirname,"..")], {cwd:root, encoding:"utf8"}).trim()
+  }
+  assert.equal(check("architect"), "ok")
+  writeFileSync(file, stringify(changed))
+  const {select} = await import(join(root, "src/routing.ts"))
+  assert.throws(() => select({kind:"mechanical", risk:["data"]}), /Inconsistent legacy/)
+  assert.throws(() => select({kind:"mechanical", risk:[]}, false, {mechanical:"implementer"}), /Inconsistent legacy/)
+  for (const risk of [[], ["data"]]) {
+    const choice = select({kind:"design", risk})
+    assert.equal(choice.agent, "architect")
+    assert.equal(choice.writer, true)
+  }
+  assert.equal(check("architect"), "fail")
+  execFileSync(process.execPath, [generator, "--build"])
+  assert.equal(check("architect"), "fail")
+  assert.equal(check("implementer-light"), "ok")
+  assert.equal(check("reviewer-deep"), "ok")
+  changed.readers.push("architect")
+  writeFileSync(file, stringify(changed))
+  assert.equal(check("architect"), "fail")
+  const unrestricted = parse(text)
+  unrestricted.readerRules = [{action:"edit", resource:"*", effect:"allow"}]
+  writeFileSync(file, stringify(unrestricted))
+  execFileSync(process.execPath, [generator, "--build"])
+  assert.equal(check("reviewer"), "fail")
+  unrestricted.readerRules = [{action:"*", resource:"*", effect:"deny"}]
+  writeFileSync(file, stringify(unrestricted))
+  execFileSync(process.execPath, [generator, "--build"])
+  assert.equal(check("reviewer"), "ok")
+  rmSync(file)
+  assert.equal(check("reviewer"), "fail")
+})
 
 const catalog = ["cheap","deep"].map(id => ({
   providerID:"p",id,capabilities:{tools:true},variants:[{id:"low"},{id:"high"}],limit:{context:8000},
@@ -66,6 +124,46 @@ try {
     id,title:id,...work,parent:i ? "S03": undefined,needs:i ? ["S03"] : [],
   }))
   const control = (action,input={}) => e.control(scope,"boss",action,input)
+  await test("concurrent budget reservations, path overlap and stop", () => {
+    const engine = orchestration(join(dir,"reservations"))
+    const jobs = ["src","src/file","docs"].map((r,i)=>({...steps[0],id:"job"+i,resources:[r]}))
+    engine.control(scope,"A","plan",{steps:jobs,budgetUSD:1})
+    engine.reserve(scope,"A","job0",policy,catalog)
+    assert.throws(()=>engine.reserve(scope,"A","job1",policy,catalog),/overlapping/)
+    engine.reserve(scope,"A","job2",policy,catalog)
+    for (const i of [0,2]) engine.patch(scope,"A","job"+i,1,{sessionID:"session"+i})
+    engine.send({...scope,reserveUSD:0.6},"A","session0",1,"work","msg_0")
+    assert.throws(()=>engine.send({...scope,reserveUSD:0.6},"A","session2",1,"work","msg_2"),/Budget/)
+    const stopped = engine.control(scope,"A","stop",{})
+    assert.equal(engine.spending(stopped).reservedUSD,0.6)
+    assert.equal(stopped.steps[2].attempts[0].status,"failed")
+    assert.throws(()=>engine.control(stopped,"A","resume",{}),/Stopped/)
+  })
+  await test("authority is fenced across transfers, pause and restart; delivery is durable", () => {
+    const path = join(dir,"authority")
+    const engine = orchestration(path)
+    engine.control(scope,"A","plan",{steps})
+    engine.reserve(scope,"A","S03",policy,catalog)
+    engine.patch(scope,"A","S03",1,{sessionID:"first"})
+    assert.equal(engine.recoverCoordinator(scope,"A","B"),2)
+    assert.equal(engine.recoverCoordinator({...scope,epoch:2},"B","A"),3)
+    assert.throws(()=>engine.patch(scope,"A","S03",1,{status:"running"}),/Stale/)
+    const third = {...scope,epoch:3}
+    engine.control(third,"A","rework",{step:"S03",attempt:1,evidence:"interrupted"})
+    engine.reserve(third,"A","S03",policy,catalog)
+    assert.throws(()=>engine.patch(third,"A","S03",2,{sessionID:"first"}),/already bound/)
+    engine.patch(third,"A","S03",2,{sessionID:"second"})
+    engine.send(third,"A","second",2,"work","msg_1")
+    const other = orchestration(path)
+    assert.throws(()=>other.send(third,"A","second",2,"work","msg_1"),/Already dispatched/)
+    assert.throws(()=>other.send(third,"A","second",2,"different","msg_1"),/conflict/)
+    assert.equal(other.control(third,"A","pause",{}).epoch,4)
+    assert.equal(other.worker("second").attempt.dispatches[0].state,"uncertain")
+    assert.equal(other.control({...scope,epoch:4},"A","resume",{}).epoch,5)
+    assert.throws(()=>engine.control(third,"A","pause",{}),/Stale/)
+    engine.acknowledge("second","msg_1","sent")
+    assert.equal(other.worker("second").attempt.dispatches[0].state,"sent")
+  })
   const reserve = id => e.reserve(scope,"boss",id,policy,catalog)
   assert.throws(() => control("plan",{steps:[{...steps[0],needs:["S03"]}]}),/cyclic/)
   assert.deepEqual(control("plan",{steps}).ready,["S03"])
@@ -542,6 +640,72 @@ presets:
   child.outcome = "failed"
   await batch("resume")
   await batch("close",{evidence:"Only one concurrent reservation"})
+  await test("managed continuation verifies both replies and never reuses a stale receipt", async () => {
+    yaml("config","managed: true\nmaxPlanSteps: 3\n")
+    const rows = []
+    const strict = managed(ctx,root,async()=>catalog,false,root,async()=>rows)
+    let execute
+    strict.register({add:t=>{if(t.name==="muagba_run") execute=t.execute}})
+    const call = async (action,body={}) => JSON.parse((await execute({...scope,run:"strict",action,...body},
+      {sessionID:"boss"})).content)
+    const saved = ctx.session.prompt
+    ctx.session.prompt = async ({id,text,metadata})=>{
+      rows.push({type:"user",id,text,metadata},
+        {type:"assistant",id:`answer-${id}`,finish:"stop",content:[{type:"text",text:"OK"}]},
+        {type:"idle",id:`idle-${id}`,outcome:"succeeded"})
+      child.outcome = "succeeded"
+    }
+    try {
+      const system = []
+      strict.instruct({system})
+      assert.match(system[0].text,/muagba_run/)
+      for (const tool of ["subagent","muagba_dispatch","opencode_session_create"])
+        assert.throws(()=>strict.before({tool,sessionID:"fresh"}),/muagba_run/)
+      strict.before({tool:"read",sessionID:"fresh"})
+      const narta = {taskID:"fixture",stepID:"review",round:2}
+      const first = await call("start",{...reviewJob,narta,steps:[{...review,needs:[]}]})
+      await strict.complete(first.sessionID,child)
+      const next = {step:"review",attempt:1,previousDispatch:first.dispatch,prompt:"Explain"}
+      const second = await call("continue",next)
+      assert.equal(first.sessionID,second.sessionID)
+      assert.notEqual(first.dispatch,second.dispatch)
+      strict.engine.finish(first.sessionID,"failed","late event")
+      rows.splice(4,0,{type:"user",id:"intervention"})
+      await strict.complete(first.sessionID,child)
+      assert.equal(strict.engine.worker(first.sessionID).attempt.reason,"reconciliation-required")
+      rows.splice(4,1)
+      await call("resume")
+      const a = strict.engine.worker(first.sessionID).attempt
+      assert.equal(a.status,"checking")
+      assert.deepEqual(a.dispatches.map(d=>d.state),["answered","answered"])
+      await assert.rejects(call("continue",next),/current verified/)
+      await call("accept",{step:"review",attempt:1,evidence:"examined both replies"})
+      const result = await call("report",payload)
+      assert.deepEqual(result.narta,narta)
+      assert.deepEqual(result.deliveries.map(d=>d.dispatch),[first.dispatch,second.dispatch])
+      assert.match(result.handoff.summary.checked,/круг 2/)
+      await call("close",{evidence:"fixture complete"})
+      rows.length = 0
+      const verify = (action,body={})=>call(action,{...body,run:"verified"})
+      await verify("plan",{steps:[{...review,needs:[]},
+        {id:"acceptance",kind:"acceptance",risk:[],title:"Acceptance",needs:["review"]}]})
+      const checked = await verify("dispatch",reviewJob)
+      await strict.complete(checked.sessionID,child)
+      await verify("accept",{step:"review",attempt:1,evidence:"reviewed"})
+      for (const [attempt,revision] of [[1,base],[2,reviewJob.base]]) {
+        rows.length = 0
+        const job = await verify("dispatch",{...reviewJob,step:"acceptance",base:revision})
+        assert.notEqual(job.sessionID,checked.sessionID)
+        await strict.complete(job.sessionID,child)
+        const submit = {step:"acceptance",attempt,evidence:"tested"}
+        if (attempt === 1) {
+          await assert.rejects(verify("accept",submit),/same verified SHA/)
+          await verify("rework",{...submit,evidence:"wrong revision"})
+        } else assert.equal((await verify("accept",submit)).complete,true)
+      }
+      await verify("close")
+    } finally {ctx.session.prompt=saved}
+  })
   rmSync(yamlRoot,{recursive:true})
   writeFileSync(legacyFile,JSON.stringify(policy))
   const unrelatedManifest = join(root,".muagba/manifest.json")

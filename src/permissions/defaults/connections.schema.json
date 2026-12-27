@@ -2,9 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "requireConfirmation"],
+  "required": ["version", "requireConfirmation", "trustedFallback", "groupedFallback", "changedPlugin", "unverifiedMcp"],
   "properties": {
     "version": { "const": 1 },
+    "groupedFallback": {"enum": ["ask", "deny"]},
+    "changedPlugin": {"enum": ["ask", "deny"]},
+    "unverifiedMcp": {"enum": ["ask", "deny"]},
+    "trustedFallback": {
+      "description": "Решение при отсутствии профиля и совпадений для подключённого MCP с проверенной идентичностью.",
+      "enum": ["allow", "ask", "deny"]
+    },
     "requireConfirmation": {
       "description": "Имена MCP, для которых allow требует подтверждения. Запреты сохраняются.",
       "type": "array",

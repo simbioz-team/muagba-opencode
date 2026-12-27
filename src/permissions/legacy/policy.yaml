@@ -1,8 +1,30 @@
 version: 1
-readers: [architect, researcher, researcher-light, reviewer, reviewer-deep, acceptance]
-writers: [build, implementer, implementer-light, implementer-deep]
+readers: [architect, researcher, researcher-light, $reviewers, acceptance]
+# Владелец автоматически входит в группу писателей.
+writers: [implementer, implementer-light, implementer-deep]
 owner: build
 reviewers: [reviewer, reviewer-deep]
+access:
+  temporaryFiles: writers
+  logs: owner
+  ruffWrite: writers
+  api: owner
+  mergeTree: writers
+  locked: writers
+  coverage: writers
+  chmod: writers
+  dockerWrite: writers
+  sibling: owner
+  worktree: owner
+  reviewTree: reviewers
+  python: writers
+  unitOnly: reviewers
+  routineWrites: writers
+  ownerShell: owner
+  gitAdd: owner
+  worktreeAdd: owner
+  rg: owner
+  publication: owner
 
 # Порядок выдачи прав важен для распознавания правил MUAGBA в OpenCode.
 fallback: { action: "*", resource: "*", effect: ask }
@@ -26,12 +48,11 @@ readerRules:
   - { action: edit, resource: "*", effect: deny }
 
 # Допуски профилей V1.
-checks: [node --version, python3 --version, git --version, npm --version]
+checks: [node --version, npm --version, python3 --version, git --version]
 dockerRead: [logs]
 dockerWrite: [exec]
 chmod: "chmod *"
 launcher: ./.opencode/check.sh
-dates: [date, date -Is, date +%F]
 pipefail: [set -o pipefail, setopt pipefail]
 
 inspection:
@@ -40,8 +61,7 @@ inspection:
   - git -c *
   - git -C *
   - git ls-remote *
-  - set -o pipefail
-  - setopt pipefail
+  - $pipefail
   - docker image inspect *
   - uv *
   - PYTHONDONTWRITEBYTECODE=1 uv run *
@@ -89,10 +109,7 @@ inspection:
   - command -v *
   - readlink *
   - realpath *
-  - node --version
-  - npm --version
-  - python3 --version
-  - git --version
+  - $checks
   - opencode *
   - which *
   - git status *

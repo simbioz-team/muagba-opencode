@@ -17,6 +17,7 @@ export type ReportSettings = {
   sections: (typeof reportSections)[number][]
 }
 export type Settings = {
+  managed?: boolean
   maxPlanSteps: number
   policy?: Policy
   roles: SelectionOverrides
@@ -38,7 +39,7 @@ const models = { type: "array", items: { type: "string", pattern: modelPattern.s
 const efforts = object(Object.fromEntries(effortNames.map(name => [name, models])))
 const profiles = object(Object.fromEntries(profileNames.map(name => [name, efforts])))
 const schemas = {
-  config: object({ maxPlanSteps: { ...limit, maximum: maxPlanSteps } }, ["maxPlanSteps"]),
+  config: object({ managed:{type:"boolean"}, maxPlanSteps: { ...limit, maximum: maxPlanSteps } }, ["maxPlanSteps"]),
   routing: {
     ...object({
       roles: object(Object.fromEntries(Object.entries(configurableRoles)

@@ -1,0 +1,11 @@
+{
+  "sha256": "183f2f0ab2b862040873dee19e5d48ce77e4ee0a164c11eb7084b04ea9ca3df0",
+  "readers": [
+    "architect",
+    "researcher",
+    "researcher-light",
+    "reviewer",
+    "reviewer-deep",
+    "acceptance"
+  ]
+}

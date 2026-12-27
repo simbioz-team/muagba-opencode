@@ -5,7 +5,8 @@ import shutil
 import subprocess
 import sys
 
-from branch_rules import load, match_branch, project_file, RulesError
+from branch_rules import (HOOK_BRANCHES, PUBLICATION, PUBLICATION_SCHEMA, check_remote_head, default_file,
+                          delivery_target, load, match_branch, project_file, push_protected, RulesError, task_parent)
 
 
 def install():
@@ -20,8 +21,8 @@ def install():
     # checkout установщика или инвалидирования кэша пакета OpenCode.
     lib = hooks / "muagba-delivery"
     lib.mkdir(exist_ok=True)
-    for source in (Path(__file__), Path(__file__).with_name("branch_rules.py")):
-        dest = lib / source.name
+    for source in (default_file(), PUBLICATION_SCHEMA, PUBLICATION, Path(__file__).with_name("branch_rules.py"), Path(__file__)):
+        dest = lib / (HOOK_BRANCHES.name if source == default_file() else source.name)
         shutil.copyfile(source, dest.with_suffix(".tmp"))
         dest.with_suffix(".tmp").replace(dest)
     for kind in ("reference-transaction", "pre-push"):
@@ -51,27 +52,31 @@ def main(args):
                 continue
             name = ref[len("refs/heads/"):]
             ok, kind, _ = match_branch(rules, name)
-            if ok and kind not in ("taskFeature", "taskFix"):
+            if ok and kind not in rules.publication["taskKinds"]:
                 continue
             if subprocess.run(["git", "show-ref", "--verify", "--quiet", ref]).returncode == 0:
                 continue
             if not ok:
                 raise RulesError(f"ветка вне схемы: {name}")
-            parent = name[5:name.rindex("/")]
+            parent = task_parent(rules, name)
+            if not parent:
+                raise RulesError(f"нет приёмника задачи: {name}")
             base = subprocess.run(["git", "rev-parse", "--verify", "refs/heads/" + parent],
                                   text=True, capture_output=True)
             if base.returncode or base.stdout.strip() != new:
                 raise RulesError(f"создай задачу от текущего SHA {parent}")
     elif args[0] == "pre-push":
+        scope = rules.publication["prePush"]
         for line in sys.stdin:
             local, sha, ref, old = line.split()
-            if not ref.startswith("refs/heads/"):
-                continue
-            name = ref[len("refs/heads/"):]
+            if not ref.startswith(scope["branchPrefix"]):
+                raise RulesError(f"delivery: запрещена публикация {ref} вне веток приёмника")
+            name = ref.removeprefix(scope["branchPrefix"])
             if (args[1] != rules.delivery.get("remote") or
-                    match_branch(rules, name)[1] not in ("feature", "short") or
+                    name in push_protected(rules) or not delivery_target(rules, name) or
                     os.environ.get("MUAGBA_PUBLISH") != f"{ref}@{sha}"):
                 raise RulesError("публикация только из land или push-branch")
+            check_remote_head(rules, args[1], name)
 
 
 if __name__ == "__main__":

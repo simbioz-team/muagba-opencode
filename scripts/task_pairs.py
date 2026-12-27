@@ -258,9 +258,6 @@ def simulate(root: Path, target: str, branches: list[str]) -> tuple[int, list[st
     return (1 if failed else 0), out
 
 
-PROTECTED = ("main", "master")
-
-
 def green(root: Path, sha: str) -> tuple[bool, str]:
     """Зелена ли ветка по проверкам, заданным проектом.
 
@@ -314,8 +311,14 @@ def land(root: Path, target: str, branches: list[str], dry: bool,
     if home and git(home, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         return 2, [f"в дереве {target} ({home}) незакоммиченные правки — вливать некуда"]
     if require_green:
-        head = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
-        if target in PROTECTED or (head and head.split("/", 1)[-1] == target):
+        from branch_rules import publication_policy, RulesError
+        try:
+            policy = publication_policy()
+        except RulesError as e:
+            return 2, [str(e)]
+        prefix = f"refs/remotes/{policy['defaultRemote']}/"
+        head = git(root, "symbolic-ref", "-q", prefix + "HEAD").stdout.strip()
+        if target in policy["landProtected"] or head == prefix + target:
             return 2, [f"{target} — основная ветка: вливание в неё без человека не делается"]
     out, landed, rebased, failed = [], [], [], []
     if dry:

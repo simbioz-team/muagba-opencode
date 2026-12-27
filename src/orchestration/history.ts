@@ -1,0 +1,74 @@
+import {execFile} from "node:child_process"
+import {createHash} from "node:crypto"
+import {promisify} from "node:util"
+import type {Dispatch} from "../orchestration.ts"
+
+// The plugin SessionDomain does not expose message.list. Read only the
+// bound child's transcript, never include its contents in diagnostics.
+export async function transcript(sessionID: string) {
+  const rows: unknown[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const query = new URLSearchParams({limit:"100", ...(cursor ? {cursor} : {order:"asc"})})
+    const path = `/api/session/${encodeURIComponent(sessionID)}/message?${query}`
+    try {
+      const {stdout} = await promisify(execFile)("opencode", ["api","get",path],
+        {encoding:"utf8", timeout:20000, maxBuffer:8 * 1024 * 1024})
+      const page = JSON.parse(stdout)
+      if (!Array.isArray(page.data)) throw new Error()
+      rows.push(...page.data)
+      cursor = page.cursor?.next
+      if (cursor) {
+        if (typeof cursor !== "string" || seen.has(cursor) || seen.size >= 99) throw new Error()
+        seen.add(cursor)
+      }
+    } catch {
+      throw new Error("Cannot verify worker message history; reconcile the dispatch")
+    }
+  } while (cursor)
+  return rows
+}
+
+export function correlate(rows: unknown[], deliveries: Dispatch[]) {
+  const ids = new Set<string>()
+  let index = 0
+  let pending = false
+  let answer: string | undefined
+  let outcome: string | undefined
+  for (const value of rows) {
+    const row = value as Record<string,any>
+    if (!row || typeof row.id !== "string" || !row.id || ids.has(row.id)) return
+    ids.add(row.id)
+    const d = deliveries[index]
+    if (!index && !pending && ["location-switched","agent-switched","model-switched"].includes(row.type)) continue
+    if (row.type === "compaction" && !pending && !answer && index < deliveries.length) continue
+    if (row.type === "user") {
+      if (pending || !d || row.id !== d.id || row.metadata?.dispatch !== d.id ||
+          typeof row.text !== "string" || createHash("sha256").update(row.text).digest("hex") !== d.digest) return
+      pending = true
+      outcome = undefined
+    } else if (row.type === "assistant" && pending && !answer && Array.isArray(row.content)) {
+      const tools = row.content.filter((p:any) => p?.type === "tool")
+      if (row.finish === "tool-calls" && tools.length && tools.every((t:any) => t.state?.status === "completed")) continue
+      if (row.finish !== "stop" || tools.length ||
+          !row.content.some((p:any) => p?.type === "text" && typeof p.text === "string" && p.text.trim())) return
+      answer = row.id
+    } else if (row.type === "idle") {
+      if (!pending) {
+        if (index >= deliveries.length || row.outcome !== "succeeded") return
+        continue
+      }
+      if (!d || d.answerID && d.answerID !== answer) return
+      outcome = row.outcome
+      if (outcome === "succeeded" ? !answer : !["failed","interrupted"].includes(row.outcome)) return
+      index++
+      pending = false
+      if (index < deliveries.length) {
+        if (outcome !== "succeeded" || !d.answerID) return
+        answer = undefined
+      }
+    } else return
+  }
+  if (!pending && outcome && index === deliveries.length) return {outcome, answer}
+}
