@@ -11,7 +11,7 @@ import { deferAtNight, tools } from "./permissions/project-defaults.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
-  verifyInvocation, hasAccess, owner, launcher, readerDenied, type Policy, type Rule,
+  verifyInvocation, protectedInvocation, hasAccess, owner, launcher, readerDenied, type Policy, type Rule,
 } from "./permissions.ts"
 import {
   branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand,
@@ -61,7 +61,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     invalidPolicy, compiledPermissions, nightMode, profile, sessionAgent, connection, noteMorning, logEvent,
   } = options
   const nightDenyFiles = nightPolicyFiles(pluginRoot, main, root)
-  const calls = new Map<string,{command:string; cwd:string}>()
+  const calls = new Map<string,{command:string; cwd:string; checkout:string}>()
   const treeLists = new Map<string,Set<string>>()
   const trees = () => new Set(execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
     {encoding:"utf8",timeout:3000}).split("\0").filter(r=>r.startsWith("worktree ")).map(r=>r.slice(9)))
@@ -130,7 +130,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
 
     if (event.tool === "shell") {
       const command = String(input.command ?? "")
-      let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
+      const cwd = input.workdir ? resolve(root, String(input.workdir)) : root
+      let workdir = cwd
       const checked = timeoutCommand(command) ?? command
       if (permissions) verifyInvocation(permissions,checked,root,workdir)
       if (permissions && permissions.profiles.some(p => p.checks?.includes(checked) ||
@@ -150,17 +151,17 @@ export function createPermissionHooks(ctx: any, options: Options) {
           loadRules(workdir).rules.delivery && (await ctx.session.get({sessionID: event.sessionID})).parentID)
         throw new Error("Публикацией и интеграцией управляет координатор")
       const result = await runScript(join(pluginRoot, "scripts", "guard-bash.sh"), {
-        cwd: workdir,
+        cwd,
         input: JSON.stringify({
           tool_name: "Bash",
           tool_input: { command: String(input.command ?? "") },
-          cwd: workdir,
+          cwd,
         }),
         env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
         timeoutMs: 15_000,
       })
       if (result.timedOut || result.code !== 0) {
-        logEvent("guard", { hook: "guard-bash", tool: "shell", cwd: workdir, session_id: event.sessionID })
+        logEvent("guard", { hook: "guard-bash", tool: "shell", cwd, session_id: event.sessionID })
         throw new Error(result.stderr.trim() || "muagba: guard-bash: command is blocked")
       }
       const question = bashQuestion(result.stdout)
@@ -198,7 +199,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       if (event.id && event.messageID && (permissions || isPublicationCommand(command) || rx.trackWrapper.test(command))) {
         if (permissions && rx.createTree.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
         if (calls.size >= 512) calls.delete(calls.keys().next().value!)
-        calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
+        calls.set(callKey(event.sessionID,event),{command,cwd,checkout:workdir})
       }
     }
   }
@@ -299,6 +300,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
     const original = aligned ? parts : raw
     const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
     const granted = original.map(cmd=>!!permissions && ownerAllows(permissions,role,cmd,night))
+    if (call && permissions && event.effect === "allow" && original.some((cmd,i) =>
+        !granted[i] && protectedInvocation(cmd,call.cwd,call.checkout))) recheck("protected_path")
     if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && rx.singleGit.test(cmd)) &&
         (!aligned || call?.cwd !== root || original.length !== 1)) recheck("git_context")
     const directories = inner.map((r,i) => {
@@ -352,7 +355,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
           (night || !compiledPermissions()) && (!resources.length || resources.some((cmd,i) =>
             !granted[i] && (projectCommand(cmd) && (!call || projectRoot(call.cwd) !== main) ||
               needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
-                directories[i]?.dir ?? (projectCommand(cmd) ? call?.cwd : undefined) ?? root,night))))) {
+                directories[i]?.dir ?? (projectCommand(cmd) ? call?.cwd : undefined) ?? root,night,
+                projectCommand(cmd) ? call?.checkout : undefined))))) {
         recheck("arguments")
       }
     }

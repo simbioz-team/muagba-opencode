@@ -160,6 +160,24 @@ function inspectionGrant(command: string) {
   return inspection.some(pattern => matches(pattern,command))
 }
 
+// A relative operand must pass both in its invocation directory and in
+// the registered checkout. Directory changes must not hide a path prefix.
+function protectedTarget(cwd:string, path:string, checkout:string) {
+  const target = resolve(cwd,path)
+  return protectedOperand(path) || protectedOperand(relative(checkout,target)) ||
+    (existsSync(target) && protectedOperand(relative(checkout,realpathSync.native(target))))
+}
+
+export function protectedInvocation(command:string, cwd:string, checkout:string) {
+  if (cwd === checkout) return false
+  if (realpathSync.native(cwd) !== cwd || protectedTarget(cwd,".",checkout)) return true
+  const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? []
+  return words.slice(1).some(word => {
+    const operand = word.replace(/^['"]|['"]$/g,"").split("::")[0]
+    return !operand.startsWith("-") && protectedTarget(cwd,operand,checkout)
+  })
+}
+
 function inside(root: string, path: string) {
   try {
     const target = realpathSync(resolve(root, path))
@@ -354,7 +372,7 @@ function counters(cmd:string) {
     (!ps[2] || rx.processField.test(ps[2]))
 }
 
-function ruffFiles(root:string, paths:string[]) {
+function ruffFiles(root:string, paths:string[], checkout:string) {
   // Expand only literal comma lists. Bound the total number of checks.
   for (let i=0; i<paths.length; i++) {
     const path = paths[i]
@@ -366,7 +384,7 @@ function ruffFiles(root:string, paths:string[]) {
         paths.push(path.replace(group[0],item))
       }
     } else {
-      if (!rx.ruffFile.test(path) || rx.protectedPath.test(path)) return false
+      if (!rx.ruffFile.test(path) || protectedTarget(root,path,checkout)) return false
       try {
         const file = resolve(root,path)
         if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return false
@@ -377,7 +395,7 @@ function ruffFiles(root:string, paths:string[]) {
 }
 
 // OpenCode sends one resource per pipeline stage. Quoted pipes are data.
-function diagnosticStage(policy: Policy, role: string, cmd: string, root: string): boolean {
+function diagnosticStage(policy: Policy, role: string, cmd: string, root: string, checkout = root): boolean {
   if (/[\n\r\0]/.test(cmd)) return false
   const raw = cmd.replace(/ +2>&1$/, "")
   const stage = raw.replace(/^PYTHONDONTWRITEBYTECODE=1 (?=uv run )/,"")
@@ -389,7 +407,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (stage.startsWith("ruff ")) {
     const m = rx.ruff.exec(stage)
     return base && !!m && (hasAccess("ruffWrite",role) || rx.ruffRead.test(`ruff ${m[1]}${m[2] ?? ""}`)) &&
-      ruffFiles(root,m[3].split(" "))
+      ruffFiles(root,m[3].split(" "),checkout)
   }
   if (stage.startsWith("chmod ")) return matches(legacy.chmod,stage) && hasAccess("chmod",role) &&
     policy.profiles.some(p => p.roles.includes(role) && p.chmod) && projectChmod(root,stage,root)
@@ -525,6 +543,7 @@ export function gitDirectory(policy:Policy, role:string, root:string, cmd:string
     }
     const tree = execFileSync("git",["-C",dir,"rev-parse","--show-toplevel"],
       {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).trimEnd()
+    if (protectedInvocation("git "+match[3],dir,tree)) return
     if (tree !== root) {
       const branches = policy.profiles.filter(p => p.roles.includes(role)).flatMap(p=>p.readBranches ?? [])
       const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
@@ -761,10 +780,10 @@ function daytimeRg(cmd:string) {
   return true
 }
 
-export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
+export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean, checkout = root) {
   if (isRoutineShell(cmd, hasAccess("routineWrites",role)))
     return !daytime("routine",night) && !diagnosticStage(policy,role,cmd,root)
-  if (baseShell.some(pattern=>matches(pattern,cmd))) return !diagnosticStage(policy,role,cmd,root)
+  if (baseShell.some(pattern=>matches(pattern,cmd))) return !diagnosticStage(policy,role,cmd,root,checkout)
   if (ownerAllows(policy,role,cmd,night)) return false
   if (/^git add\b/.test(cmd)) {
     if (!daytime("gitAdd",night) || !hasAccess("gitAdd",role) || !rx.gitAdd.test(cmd)) return true

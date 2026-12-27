@@ -9,6 +9,29 @@ import { parse, stringify } from "yaml"
 const repo = resolve(import.meta.dirname, "../..")
 const policy = {version: 1, profiles: []}
 
+test("V1: changing cwd cannot drop protected path prefixes from operands", async t => {
+  const root = mkdtempSync(join(tmpdir(),"operand-cwd-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync("git",["init","-q",root])
+  const workdir = join(root,"scripts")
+  mkdirSync(workdir)
+  writeFileSync(join(workdir,"probe.py"),"")
+  writeFileSync(join(workdir,"probe_a.py"),"")
+  for (const [pattern,expected] of [["^other/","allow"],["^scripts(?:/|$)","ask"],["^scripts/probe","ask"]]) {
+    const load = fixture(t,{shell({patterns}) { patterns.protectedPath.source = pattern }})
+    const {createPermissionHooks} = await load("permission-hooks")
+    const hooks = createPermissionHooks({}, {root, main:root,pluginRoot:repo,permissions:policy,
+      invalidPolicy:()=>false,nightMode:()=>false,compiledPermissions:()=>false,logEvent:()=>{},sessionAgent:()=>"build"})
+    const source = {id:"call",messageID:"message",type:"tool"}
+    for (const command of ["ruff format probe.py","ruff format probe_{a,a}.py","rg abc probe.py"]) {
+      await hooks.before({...source,sessionID:"s",tool:"shell",input:{command,workdir}})
+      const event = {sessionID:"s",action:"shell",source,resources:[command],effect:"allow"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,expected,pattern+" "+command)
+    }
+  }
+})
+
 test("V1: protected unittest targets retain their checkout path after changing cwd", async t => {
   const root = mkdtempSync(join(tmpdir(),"unit-cwd-"))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
