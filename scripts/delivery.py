@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from branch_rules import load, match_branch, RulesError
+from branch_rules import delivery_target, load, push_protected, RulesError, RulesNotFound, task_parent
 
 
 def git(*args, cwd=None):
@@ -77,8 +77,7 @@ def integrate(rules, target, branches, state, head, store, dry):
     candidate = head
     for item in branches:
         branch, sep, reviewed = item.partition("@")
-        require(match_branch(rules, branch)[1] in ("taskFeature", "taskFix") and
-                branch.rpartition("/")[0] == "task/" + target, f"чужая задача: {branch}")
+        require(task_parent(rules, branch) == target, f"чужая задача: {branch}")
         sha = git("rev-parse", "--verify", "refs/heads/" + branch)
         require(sep and sha == reviewed, f"нужен {branch}@<полный SHA ревью>")
         require(branch not in accepted, f"повтор задачи {branch}")
@@ -104,9 +103,8 @@ def integrate(rules, target, branches, state, head, store, dry):
 
 def deliver(rules, target, branches, final, dry):
     config = rules.delivery
-    require(match_branch(rules, target)[1] in ("feature", "short") and
-            target not in ("main", "master", "develop") and
-            git("branch", "--show-current") == target, "запусти из дерева приёмника feature/* или fix/*")
+    require(delivery_target(rules, target) and git("branch", "--show-current") == target,
+            "запусти из дерева разрешённого приёмника")
     remote = config.get("remote")
     if remote:
         remotes = git("remote").splitlines()
@@ -116,7 +114,7 @@ def deliver(rules, target, branches, final, dry):
             require(remote in remotes, f"нет remote {remote}")
             require(git("remote", "get-url", "--push", "--all", remote).count("\n") == 0,
                     "ожидался один push URL")
-    limit = config.get("pushEveryTasks", 5)
+    limit = config.get("pushEveryTasks", rules.publication["pushEveryTasks"])
     ref = "refs/heads/" + target
     store = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "muagba-delivery"
     store.mkdir(exist_ok=True)
@@ -186,20 +184,39 @@ def deliver(rules, target, branches, final, dry):
         print(f"{remote}/{target}: подтверждён {head}")
 
 
+def legacy_push(rules):
+    remote = rules.publication["defaultRemote"]
+    branch = git("branch", "--show-current")
+    default = subprocess.run(["git", "symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD"],
+                             text=True, capture_output=True)
+    require(branch and branch not in push_protected(rules) and
+            default.stdout.strip() != f"refs/remotes/{remote}/{branch}",
+            f"push-branch: {branch} — нужна рабочая ветка")
+    ref = "refs/heads/" + branch
+    subprocess.run(["git", "push", "-u", remote, f"{ref}:{ref}"], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--push-branch", action="store_true")
     parser.add_argument("--final", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("target", nargs="?")
     parser.add_argument("branches", nargs="*")
     args = parser.parse_args()
     try:
-        rules = load(".", fallback=False)
+        rules = load(".", fallback=args.push_branch)
+        if args.push_branch:
+            require(not args.target and not args.branches and not args.dry_run, "push-branch: лишние аргументы")
+            if rules.delivery is None:
+                require(not args.final, "--final требует delivery")
+                legacy_push(rules)
+                return 0
         if rules.delivery is None:
             return 3
         deliver(rules, args.target or git("branch", "--show-current"), args.branches,
                 args.final, args.dry_run)
-    except (OSError, ValueError, subprocess.CalledProcessError, RulesError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, RulesError, RulesNotFound) as error:
         print(f"delivery: {error}", file=sys.stderr)
         if isinstance(error, subprocess.CalledProcessError) and error.stdout:
             print(error.stdout[-2000:], file=sys.stderr)

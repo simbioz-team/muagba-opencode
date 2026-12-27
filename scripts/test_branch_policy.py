@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import branch_policy as bp
+import branch_rules
 
 
 class LegacyPublication(unittest.TestCase):
@@ -39,6 +40,25 @@ class LegacyPublication(unittest.TestCase):
                     "git push origin HEAD:refs/heads/main", "git status && git push origin HEAD:develop"):
             with self.subTest(cmd=cmd):
                 self.assertIn("пуш в защищённую ветку", self.assert_decision(cmd, "deny"))
+
+    def test_publication_effects_and_strict_commands(self):
+        data = json.loads(branch_rules.default_file().read_text())
+        self.config.write_text(json.dumps(data))
+        cmd = "gh pr create --head feature/demo --base develop"
+        self.assert_decision(cmd, "allow")
+        policy = json.loads(branch_rules.PUBLICATION.read_text())
+        local = self.repo / "policy.json"
+        with mock.patch.object(branch_rules, "PUBLICATION", local):
+            policy["effects"]["verifiedCreate"] = "ask"
+            policy["blockedCommands"].append("fetch")
+            local.write_text(json.dumps(policy))
+            self.assert_decision(cmd, "ask")
+            with self.assertRaises(branch_rules.RulesError):
+                branch_rules.created_branches("git fetch origin", strict=True)
+            self.assertEqual(branch_rules.created_branches("git fetch origin"), [])
+            policy["effects"]["unverifiedCreate"] = "allow"
+            local.write_text(json.dumps(policy))
+            self.assertIn("effects", self.assert_decision(cmd, "deny"))
 
     def test_missing_rules_do_not_change_unrelated_decisions(self) -> None:
         for cmd in ("git status", "git push", "git push origin feature/example",
@@ -246,6 +266,18 @@ class GhPrMerge(BranchPolicyTest):
         response.stdout = json.dumps(pr)
         with mock.patch.object(bp.subprocess, "run", return_value=response):
             self.assertEqual(self.verdict("gh pr merge 5 --merge --match-head-commit abc1234"), "deny")
+
+    def test_require_approval_does_not_replace_sha_check(self):
+        response = fake_pr("develop", "feat/x")
+        pr = json.loads(response.stdout)
+        pr["reviewDecision"] = ""
+        response.stdout = json.dumps(pr)
+        cmd = "gh pr merge 5 --merge --match-head-commit abc1234"
+        with mock.patch.object(bp.subprocess, "run", return_value=response):
+            self.assertEqual(self.verdict(cmd), "allow")
+            self.assertEqual(self.verdict(cmd.replace("abc1234", "abc1235")), "deny")
+            with mock.patch.dict(bp.project_policy(self.repo).publication, requireReviewApproval=True):
+                self.assertEqual(self.verdict(cmd), "deny")
 
 
 if __name__ == "__main__":

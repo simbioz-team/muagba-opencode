@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -68,14 +69,24 @@ def build(repo: Path, write: bool) -> list[str]:
     history: dict[str, list[str]] = {}
     for f in man.get("files", []):
         src = tpl / f["path"]
-        want[SYNC / "files" / f["path"]] = src.read_bytes()
+        content = src.read_bytes()
+        if f["path"] == ".opencode/push-branch":
+            # Без branch-rules и плагина обёртка должна работать самостоятельно.
+            from branch_rules import publication_policy
+            policy = publication_policy()
+            names = policy["landProtected"] + policy["additionalPushProtected"]
+            lines = content.decode().splitlines(keepends=True)
+            index, = (i for i, line in enumerate(lines) if line.startswith("REMOTE="))
+            lines[index] = f'REMOTE={shlex.quote(policy["defaultRemote"])}; PROTECTED=({shlex.join(names)})\n'
+            content = want[src] = "".join(lines).encode()
+        want[SYNC / "files" / f["path"]] = content
         hs = set()
         log = git(repo, "log", "--format=%H", "--", f"template/{f['path']}").stdout.decode().split()
         for c in log:
             r = git(repo, "show", f"{c}:template/{f['path']}")
             if r.returncode == 0:
                 hs.add(sha(r.stdout))
-        hs.add(sha(src.read_bytes()))
+        hs.add(sha(content))
         history[f["path"]] = sorted(hs)
     for b in man.get("blocks", []):
         text = (tpl / b["path"]).read_text(encoding="utf-8")

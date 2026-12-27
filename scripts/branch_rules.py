@@ -53,6 +53,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 PLUGIN = HERE.parent
+PUBLICATION = HERE / "git-publication.json"
 DEFAULT_REL = Path("template") / ".opencode" / "branch-rules.json"
 PROJECT_REL = Path(".opencode") / "branch-rules.json"
 # Номер версии в `release-1.2.3`: цифры и точки. `v` не допускается — тег
@@ -79,6 +80,7 @@ class Rules:
     worktrees: dict[str, tuple[str, ...]]
     source: str
     from_project: bool
+    publication: dict
     delivery: dict | None = None
 
 
@@ -122,6 +124,61 @@ def _is_str_list(value) -> bool:
     return isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
 
 
+def publication_policy() -> dict:
+    """Политика поставки, не переопределяется данными рабочего дерева."""
+    try:
+        p = json.loads(PUBLICATION.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RulesError(f"{PUBLICATION}: {e}") from e
+    lists = {"landProtected", "additionalPushProtected", "targetKinds", "taskKinds",
+             "blockedCommands", "probeFlags"}
+    required = lists | {"defaultRemote", "pushEveryTasks", "taskPrefix", "effects",
+                        "guardWithoutProject", "requireReviewApproval"}
+    if not isinstance(p, dict) or set(p) != required:
+        raise RulesError(f"{PUBLICATION}: неверный набор полей")
+    for key in lists:
+        if not _is_str_list(p[key]) or not p[key] or len(set(p[key])) != len(p[key]):
+            raise RulesError(f"{PUBLICATION}: {key}: нужен непустой список без повторов")
+    if (p["guardWithoutProject"] not in ("skip", "template") or
+            type(p["requireReviewApproval"]) is not bool or
+            type(p["pushEveryTasks"]) is not int or p["pushEveryTasks"] < 1 or
+            not isinstance(p["defaultRemote"], str) or not re.fullmatch(r"[a-zA-Z0-9][\w.-]*", p["defaultRemote"]) or
+            not isinstance(p["taskPrefix"], str) or not re.fullmatch(r"[\w.-]+/", p["taskPrefix"]) or
+            set(p["targetKinds"]) & set(p["taskKinds"]) or
+            "protected" in p["targetKinds"] + p["taskKinds"] or
+            any(not flag.startswith("-") for flag in p["probeFlags"])):
+        raise RulesError(f"{PUBLICATION}: неверные параметры публикации")
+    # Конфигурация может ужесточить решение, но не разрешить непроверенный маршрут.
+    verified = {"verifiedPush", "verifiedCreate", "verifiedMerge"}
+    unresolved = {"unverifiedPush", "missingBase", "unverifiedCreate"}
+    veto = {"compound", "protectedPush", "invalidDestination", "rejectedMerge"}
+    effects = p["effects"]
+    if (not isinstance(effects, dict) or set(effects) != verified | unresolved | veto or
+            any(v not in ("deny", "ask", "allow") or (v == "allow" and k not in verified)
+                or (k in veto and v != "deny") for k, v in effects.items())):
+        raise RulesError(f"{PUBLICATION}: недопустимые effects")
+    return p
+
+
+def push_protected(rules: Rules) -> set[str]:
+    p = rules.publication
+    return set(rules.protected) | set(p["landProtected"]) | set(p["additionalPushProtected"])
+
+
+def delivery_target(rules: Rules, name: str) -> bool:
+    return name not in push_protected(rules) and match_branch(rules, name)[1] in rules.publication["targetKinds"]
+
+
+def task_parent(rules: Rules, name: str) -> str | None:
+    if match_branch(rules, name)[1] not in rules.publication["taskKinds"]:
+        return None
+    prefix = rules.publication["taskPrefix"]
+    parent = name.rpartition("/")[0]
+    if not parent.startswith(prefix) or not delivery_target(rules, parent[len(prefix):]):
+        raise RulesError(f"не удалось определить приёмник задачи: {name}")
+    return parent[len(prefix):]
+
+
 def validate(data) -> list[str]:
     """Вернуть список причин, по которым схема не годится. Пусто — годится."""
     if not isinstance(data, dict):
@@ -139,8 +196,8 @@ def validate(data) -> list[str]:
         if not isinstance(d, dict) or set(d) - {"base", "remote", "pushEveryTasks", "merge"}:
             errors.append("delivery: допустимы base, remote, pushEveryTasks и merge")
         else:
-            n = d.get("pushEveryTasks", 5)
-            if type(n) is not int or n < 1:
+            n = d.get("pushEveryTasks")
+            if "pushEveryTasks" in d and (type(n) is not int or n < 1):
                 errors.append("delivery.pushEveryTasks: нужно положительное целое")
             if not isinstance(protected, list) or d.get("base") not in protected:
                 errors.append("delivery.base: нужна защищённая ветка")
@@ -220,6 +277,7 @@ def build(data, source: str, from_project: bool) -> Rules:
         worktrees=worktrees,
         source=source,
         from_project=from_project,
+        publication=publication_policy(),
         delivery=data.get("delivery") if from_project else None,
     )
 
@@ -412,6 +470,7 @@ def created_branches(command: str, strict=False) -> list[str]:
         if strict:
             raise RulesError("не удалось разобрать команду Git")
         return []
+    blocked = publication_policy()["blockedCommands"] if strict else ()
     out: list[str] = []
     for seg in simple:
         argv = _strip_prefix(seg)
@@ -427,8 +486,7 @@ def created_branches(command: str, strict=False) -> list[str]:
         if i >= len(argv):
             continue
         sub, args = argv[i], argv[i + 1:]
-        if strict and (sub in ("push", "send-pack", "http-push", "update-ref", "symbolic-ref") and
-                       not (sub == "symbolic-ref" and args and args[-1] == "HEAD")):
+        if sub in blocked and not (sub == "symbolic-ref" and args and args[-1] == "HEAD"):
             raise RulesError("Публикация только через ./.opencode/push-branch; прямое изменение refs запрещено")
         names: list[str] = []
         if sub == "switch":
@@ -507,7 +565,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"правила веток битые: {e}", file=sys.stderr)
         return 2
 
-    if command == "guard":
+    if command in ("guard", "project-guard"):
+        if command == "project-guard" and not rules.from_project and rules.publication["guardWithoutProject"] == "skip":
+            return 0
         try:
             for name in created_branches(sys.stdin.read(), rules.delivery is not None):
                 if not match_branch(rules, name)[0]:

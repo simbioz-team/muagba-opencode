@@ -1,4 +1,5 @@
 """Сквозной прогон через Git и локальный bare remote, без сети."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -77,6 +78,65 @@ test ! -f bad
             self.cmd("./.opencode/land", self.target, item, fail=True)
         self.assertEqual(self.cmd("git", "rev-parse", "HEAD"), before)
         self.assertTrue(list((self.path / ".git/muagba-delivery").glob("gate-*")))
+
+    def test_legacy_wrapper_protects_project_and_default_branch(self):
+        rules = self.path / ".opencode/branch-rules.json"
+        data = json.loads(rules.read_text())
+        del data["delivery"]
+        data["protected"].append(self.target)
+        rules.write_text(json.dumps(data))
+        self.cmd("./.opencode/push-branch", fail=True)
+        self.cmd("git", "switch", "-qc", "master")
+        self.cmd("./.opencode/push-branch", fail=True)
+        self.cmd("git", "switch", "-qc", "topic")
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic")
+        self.cmd("./.opencode/push-branch", fail=True)
+        self.cmd("git", "switch", "-qc", "other")
+        self.cmd("./.opencode/push-branch")
+        self.assertIn("refs/heads/other", self.cmd("git", "ls-remote", "origin"))
+
+    def test_legacy_land_distinguishes_integration_and_release(self):
+        (self.path / ".opencode/branch-rules.json").unlink()
+        self.cmd("git", "branch", "main")
+        self.cmd("git", "branch", "custom")
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/custom")
+        self.cmd("./.opencode/land", "develop", self.target, "--dry-run")
+        for target in ("main", "custom"):
+            out = self.cmd("./.opencode/land", target, self.target, "--dry-run", fail=True)
+            self.assertIn("основная ветка", out)
+
+    def test_standalone_sync_and_branch_guard(self):
+        guard = ROOT / "scripts/branch_guard.sh"
+        def guarded(command):
+            return subprocess.run(["bash", guard], cwd=self.path, text=True, capture_output=True,
+                                  input=json.dumps({"tool_input": {"command": command},
+                                                    "cwd": str(self.path)})).returncode
+        self.assertEqual(guarded("git switch -c feature/ok"), 0)
+        self.assertEqual(guarded("git switch -c unsupported"), 2)
+        self.assertEqual(guarded("git push origin feature/demo"), 2)
+        (self.path / ".opencode/branch-rules.json").unlink()
+        self.assertEqual(guarded("git switch -c unsupported"), 0)
+        standalone = self.path / "pb"
+        shutil.copy(ROOT / "sync/files/.opencode/push-branch", standalone)
+        self.cmd("bash", "./pb", "--force", fail=True)
+        self.cmd("bash", "./pb")
+        self.assertIn("refs/heads/" + self.target, self.cmd("git", "ls-remote", "origin"))
+        self.cmd("git", "switch", "-q", "develop")
+        self.cmd("bash", "./pb", fail=True)
+
+    def test_installed_policy_and_project_threshold(self):
+        installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"
+        self.assertEqual(installed.read_bytes(), (ROOT / "scripts/git-publication.json").read_bytes())
+        config = self.path / ".opencode/branch-rules.json"
+        data = json.loads(config.read_text())
+        data["delivery"]["pushEveryTasks"] = 1
+        config.write_text(json.dumps(data))
+        self.cmd("git", "commit", "-qam", "publish each task")
+        task = self.task(1)
+        self.cmd("./.opencode/land", self.target, task)
+        self.assertEqual(task.split("@")[1], self.cmd("git", "rev-parse", "HEAD^2"))
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD") + "\trefs/heads/" + self.target,
+                         self.cmd("git", "ls-remote", "--heads", "origin"))
 
     def test_failed_publication_is_retried_without_rechecking(self):
         task = self.task(1)
