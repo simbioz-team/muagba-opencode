@@ -1,5 +1,37 @@
 # T-2614. Где принимаются решения о доступе
 
+## Повторная проверка A28 и циклы A29
+
+Исходный снимок `5a94f5a` прошёл CI, но на копиях поставки изменение
+отдельного правила не всегда меняло решение. В A29 один цикл включает
+правки и повторную проверку объединённой ветки. Параллельные проверки
+подсистем входят в тот же цикл.
+
+| Где найдено | Источник и условия после переноса | Проверка обоих исходов |
+|---|---|---|
+| `src/permissions.ts`: повторные допуски `ls-files`, `git -C`, `git -c`, `sed`, refs, дат | `src/permissions/legacy/policy.yaml` (`inspection`) и `shell.yaml` (`patterns`). Удалён второй список дат. Обёртка и внутренняя команда проверяются отдельно | `scripts/tests/legacy-shell-config.test.mjs`: исходная и изменённая поставка, включая `before` и `evaluate` |
+| Там же: `rg`, индексация, Ruff, pytest, поля `ps`, ввод Docker | `shell.yaml`: `protectedPath`, `ruffRead`, `pytestExecutable`, `processField`, `dockerInput`. Разбор кавычек, проверка файлов и принадлежности проекта остаются в коде | Там же: защищённая и обычная цель, склейка кавычек, замена поля и режима, разрешённый и посторонний интерпретатор |
+| `legacy/settings.ts`: исключение для секретов | `secretExceptions` относится только к последнему компоненту, защищённый родитель сохраняет запрет | Там же: `.env.example` и `.env.local/.env.example` |
+| `src/permissions/connection-rules.ts`, `src/permission-sources.ts`: замена подключения | `defaults/connections.yaml` в `src/permissions/`: `changedPlugin`, `unverifiedMcp`, `requireConfirmation`. Устаревший профиль не выдаёт права. Запрет плагина сохраняется, в том числе из поставки | `permission-delegation.test.mjs`, `permission-connections-grouped.test.mjs`: `ask` и `deny` на замене, совпадающий профиль, день и ночь, пересечение источников |
+| `src/project-permission-hooks.ts`, `monitor.ts`: предварительная оценка принималась за ответ | Правило вопроса задаёт профиль. Код сверяет факт ответа, вызов, аргументы и идентичность подключения. При отсутствии доказательства согласия возможен повторный вопрос | `project-permissions.test.mjs`, `live-connection-permissions.py`: ответ, отказ, подмена, повтор события, ночной ребёнок |
+| `src/managed.ts`, `gate.ts`, `branches.ts`: фиксированные имена веток | Шаблоны `.opencode/branch-rules.json` и маршрут `dispatch-parent` по `scripts/git-publication.json` | `branch.test.mjs`: смена шаблона и `taskPrefix`, чужой маршрут, ошибочная политика |
+| `scripts/branch_rules.py`, `delivery.py`, `delivery_hooks.py` | `git-publication.json` и его схема: `allowHeadRead`, `worktreeAddModes`, `worktreeAddFlags`, `additionalPushProtected`. Проверки публикации выполняются при необходимости push | `scripts/test_branch_policy.py`, `scripts/tests/test_delivery.py`: чтение и изменение HEAD, явные режимы, локальная интеграция и отказ публикации |
+| `scripts/_common.sh`, `frame_lock.py`, `guard-bash.sh`, `src/permission-hooks.ts` | `src/permissions/defaults/bash-policy.json`: `source`, `owner`, `skipWhenOff`. Выбор владельца для каждой цели. Восстановление проверяет дескрипторы каталогов и файла | `test_bash_policy.py`, `bash-approval.test.mjs`: исходники базы и обычный проект, соседний проект, обычный файл и ссылки |
+
+`legacy-shell-config.test.mjs` дополнительно проверяет один модуль unittest
+при двух способах запуска: через `PYTHONPATH` и из подкаталога. В обоих
+случаях проверяется путь от корня зарегистрированного дерева. Для Ruff
+проверяются подкаталог и раскрываемые списки файлов, для дневного `rg` —
+путь от корня, с `./`, абсолютный и через символическую ссылку.
+`bash-approval.test.mjs` проверяет повторную доставку пары `asked/replied`:
+после использования ответа `once` тот же идентификатор не даёт нового согласия.
+
+В коде остаются проверки реального пути и состояния Git, идентичности
+подключения и ответа, целостности данных и границ изоляции. Прежний
+формат MCP `rules: []` по контракту требует вопроса. Правила качества
+сборки и очистки неиспользуемых деревьев не участвуют в расчёте
+полномочий инструментов.
+
 ## Перенос после аудита A14
 
 Пути настроек ниже указаны относительно `src/permissions/` в поставке
