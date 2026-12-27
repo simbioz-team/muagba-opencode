@@ -729,6 +729,22 @@ export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolea
     p.ownerShell?.some(pattern=>matches(pattern,cmd)))
 }
 
+// Quote removal must not erase part of a path or flag. Only accept whole
+// literal words here; leave shell concatenation and escapes for approval.
+function daytimeRg(cmd:string) {
+  if (rx.unsafeRgOption.test(cmd.replace(/'[^']*'|"[^"$`\\]*"/g,""))) return false
+  const word = /[ \t]+(?:'([^']*)'|"([^"$`\\]*)"|([^ \t'"]+))(?=[ \t]|$)/y
+  for (let offset=2; offset<cmd.length;) {
+    word.lastIndex = offset
+    const m = word.exec(cmd)
+    if (!m) return /^[ \t]+$/.test(cmd.slice(offset))
+    const value = m[1] ?? m[2] ?? m[3]
+    if (rx.protectedPath.test(value) || (value.startsWith("-") && rx.unsafeRgOption.test(value))) return false
+    offset = word.lastIndex
+  }
+  return true
+}
+
 export function needsApproval(policy: Policy, role: string, cmd: string, root: string, night: boolean) {
   if (isRoutineShell(cmd, hasAccess("routineWrites",role)))
     return !daytime("routine",night) && !diagnosticStage(policy,role,cmd,root)
@@ -758,12 +774,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   // exceptions. Don't turn its daytime rg allow back into ask for new flags,
   // path globs, brace expansion or regex syntax. Keep executable options out.
   if (daytime("rg",night) && hasAccess("rg",role) && cmd.startsWith("rg ") && inspectionGrant(cmd) &&
-      !rx.unsafeRg.test(cmd)) {
-    const literal = cmd.replace(/'[^']*'|"[^"$`\\]*"/g,"")
-    const words = cmd.match(/'[^']*'|"[^"$`\\]*"|[^ ]+/g)
-    if (!rx.unsafeRgOption.test(literal) &&
-        !words?.slice(1).some(word => rx.protectedPath.test(word.replace(/^['"]|['"]$/g,"")))) return false
-  }
+      !rx.unsafeRg.test(cmd) && daytimeRg(cmd)) return false
   const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || dockerOps.some(op => cmd.startsWith(`docker ${op} `)) ||
     inspection.some(p => p.endsWith(" *") && matches(p,cmd))
   return (night || readers.has(role) || fromBase || cmd.startsWith("./")) &&

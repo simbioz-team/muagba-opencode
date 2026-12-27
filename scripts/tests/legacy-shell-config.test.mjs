@@ -161,6 +161,19 @@ test("V1: daytime rg respects protected operands, including quoted paths", async
   }
 })
 
+test("V1: daytime rg cannot hide protected paths or options in shell fragments", async t => {
+  const {needsApproval} = await fixture(t)("permissions")
+  const ask = cmd => needsApproval(policy,"build",cmd,repo,false)
+  for (const arg of [".git/config",".g'it'/config",'.g"it"/config',".g''it/config",
+    "'.g'it/config","'.g''it/config'",".g'it/config'","dir/.e'nv'.local",
+    'dir/."ss"h/id_rsa',".a''ws/credentials",String.raw`.g\it/config`,
+    String.raw`".g\it/config"`,".g\\\nit/config","--pr'e' sh","'-L'"])
+    assert.equal(ask(`rg abc ${arg}`),true,arg)
+  for (const cmd of ["rg abc 'src/a b'","rg abc \"src/a b\"","rg 'a|b' src -g '*.ts'",
+    "rg  abc\tREADME.md","rg 'a\\sb' src"])
+    assert.equal(ask(cmd),false,cmd)
+})
+
 test("V1: metadata and log exceptions respect configured paths", async t => {
   const root = mkdtempSync(join(tmpdir(),"legacy-logs-"))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
