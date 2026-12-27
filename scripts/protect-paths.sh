@@ -16,35 +16,12 @@ OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys
 [ -n "$OWNER_PATH" ] || exit 2
 WORK=$(owner_dir "$OWNER_PATH") || WORK=$(work_dir)
 # Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
-guards_off "$WORK" && exit 0
-PATTERNS=()
-while IFS= read -r line; do
-  [ -n "$line" ] && PATTERNS+=("$line")
-done < <(protected_patterns "$WORK" file)
-
-# Исключения идут первыми: шаблон '.env' ловит по подстроке и '.env.example' —
-# файл-образец, который этап Э5 прямо поручает заполнить. Без отрицания
-# точечно это не разрулить, формат подстроки слишком груб.
-for p in "${PATTERNS[@]}"; do
-  case "$p" in
-    !*) if mentions "$OWNER_PATH" "${p#!}"; then exit 0; fi ;;
-  esac
-done
-
-for p in "${PATTERNS[@]}"; do
-  case "$p" in !*) continue ;; esac
-  WRITE_ONCE=0
-  case "$p" in
-    +*) WRITE_ONCE=1; p="${p#+}" ;;
-  esac
-  [ -z "$p" ] && continue
-  # Не просто подстрока: шаблон обязан стоять на границе, иначе `.env`
-  # накрывает `.environment/` и `os.environ`. См. mentions в _common.sh.
-  mentions "$OWNER_PATH" "$p" || continue
-
-  if [ "$WRITE_ONCE" -eq 1 ]; then
-    # Файла ещё нет — это создание, оно разрешено.
-    [ -e "$OWNER_PATH" ] || [ -L "$OWNER_PATH" ] || continue
+SKIP=$(guard_skips "$WORK") || exit 2
+guard_enabled file || exit 0
+p=$(printf '%s' "$OWNER_PATH" | guard_policy file "$WORK") || exit 2
+if [ -n "$p" ]; then
+  if [[ "$p" == +* ]]; then
+    p="${p#+}"
     log_event_at "$WORK" guard hook=protect-paths decision=deny class=write-once target="+$p"
     cat >&2 <<MSG
 Запрещено: $FILE_PATH попадает под шаблон '$p' — записывается один раз.
@@ -62,5 +39,5 @@ MSG
 либо снять шаблон из .opencode/protected-paths.txt, если запрет уже не нужен.
 MSG
   exit 2
-done
+fi
 exit 0

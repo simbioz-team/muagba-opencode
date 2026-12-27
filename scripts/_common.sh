@@ -75,45 +75,18 @@ owner_dir() {
   return 1
 }
 
-# Шаблоны защищённых путей проекта, по одному на строку. Молчит, если проект
-# список не завёл: база обязана быть no-op на неподготовленном проекте.
-protected_patterns() {
-  local list="$1/.opencode/protected-paths.txt"
-  cat "$(dirname "${BASH_SOURCE[0]}")/../src/permissions/defaults/policy-paths.txt"
-  if [ ! -f "$list" ] && [ "${2:-}" = "file" ]; then
-    list="$(dirname "${BASH_SOURCE[0]}")/../src/permissions/defaults/protected-paths.txt"
-  fi
-  [ -f "$list" ] || return 0
-  while IFS= read -r line; do
-    line="${line%%#*}"; line="${line// /}"
-    [ -n "$line" ] && printf '%s\n' "$line"
-  done < "$list"
+guard_policy() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/bash_policy.py" "$@"
 }
 
-# mentions <текст> <шаблон> — встречается ли шаблон как путь, а не как кусок
-# чужого слова. Простой поиск подстроки ловил `os.environ` шаблоном `.env` и
-# отвергал любой heredoc, читающий переменные окружения: исполнители теряли
-# по два прогона, пока не догадывались перейти на Edit. Совпадение считается,
-# только если слева не буква-цифра-подчёркивание, а справа — то же самое, но
-# лишь когда шаблон кончается словарным символом: у `.git/` граница уже стоит
-# своим слэшем, и проверка справа запретила бы `.git/config`.
-mentions() {
-  local rest="$1" pat="$2" before pre post post_matters
-  [ -n "$pat" ] || return 1
-  case "${pat: -1}" in
-    [A-Za-z0-9_]) post_matters=1 ;;
-    *) post_matters=0 ;;
-  esac
-  while [[ "$rest" == *"$pat"* ]]; do
-    before="${rest%%"$pat"*}"
-    pre="${before: -1}"
-    rest="${rest#*"$pat"}"
-    post="${rest:0:1}"
-    [[ "$pre" =~ [A-Za-z0-9_] ]] && continue
-    [ "$post_matters" -eq 1 ] && [[ "$post" =~ [A-Za-z0-9_] ]] && continue
-    return 0
-  done
-  return 1
+guard_skips() {
+  if guards_off "$1"; then
+    guard_policy skip
+  fi
+}
+
+guard_enabled() {
+  [[ " $SKIP " != *" $1 "* ]]
 }
 
 # journal_path <cwd или owner_dir> [имя] — общий журнал нужного проекта.

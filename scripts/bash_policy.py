@@ -1,0 +1,167 @@
+"""Validated distribution policy. Never resolve it relative to the guarded cwd."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+DEFAULTS = Path(__file__).resolve().parents[1] / "src/permissions/defaults"
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate policy key")
+    return result
+
+
+def validate(value, schema, where="bash-policy"):
+    if isinstance(schema, dict):
+        if not isinstance(value, dict) or value.keys() != schema.keys():
+            raise ValueError(where)
+        for key, spec in schema.items():
+            validate(value[key], spec, f"{where}.{key}")
+    elif isinstance(schema, list):
+        if not isinstance(value, list) or not value:
+            raise ValueError(where)
+        for item in value:
+            validate(item, schema[0], where)
+    elif isinstance(schema, tuple):
+        if value not in schema:
+            raise ValueError(where)
+    elif schema is re.compile:
+        validate(value, str, where)
+        re.compile(value)
+    elif type(value) is not schema or (schema is int and value < 0) or (
+        schema is str and (not value.strip() or "\0" in value or "\n" in value)
+    ):
+        raise ValueError(where)
+
+
+def load():
+    policy = json.loads((DEFAULTS / "bash-policy.json").read_text(encoding="utf8"), object_pairs_hook=unique)
+    channels = [("shell", "file", "computed")]
+    validate(policy, {
+        "skipWhenOff": [("file", "write", "delete", "worktree", "commands", "recursive", "locks", "machine", "heavy")],
+        "locks": {name: [re.compile] for name in ("frame-unlock", "guards-off", "guards-marker")},
+        "machine": {"executables": [str], "options": [str], "prefixes": [str], "patterns": [re.compile]},
+        "commands": [dict],
+        "recursive": {"executables": [str], "short": str, "long": [str], "exact": [str],
+                      "literal": [str], "maxDepth": int},
+        "worktree": {"remove": [str], "force": [str], "branch": [str], "delete": [[str]],
+                     "denyRemove": [("dirty", "clean", "unknown")],
+                     "denyBranch": [("unique", "merged", "unknown")],
+                     "denyRecursive": [("registered", "other")]},
+        "heavy": {"readers": [str], "shells": [str], "slots": [str], "maxDepth": int},
+        "artifacts": {"directories": [str], "files": [str],
+                      "askWhen": [("exists", "worktree", "ignored", "notArtifact")]},
+        "paths": {"fallback": channels, "exclude": str, "once": str,
+                  "linkCounts": [("file", "shell")], "allowUnknownOnce": bool, "word": re.compile},
+    })
+    for rule in policy["commands"]:
+        spec = {"argv": [str], "all": [[str]], "message": [str]}
+        for key, kind in (("unlessPrefix", [str]), ("orShortFlags", str)):
+            if key in rule:
+                spec[key] = kind
+        validate(rule, spec, "commands")
+        if len(rule["message"]) != 2:
+            raise ValueError("commands.message")
+    paths = policy["paths"]
+    markers = paths["exclude"] + paths["once"]
+    if len(set(markers)) != 2 or len(markers) != 2:
+        raise ValueError("paths markers")
+    return policy
+
+
+POLICY = load()
+
+
+def matches(patterns, text):
+    return all(re.search(pattern, text) for pattern in patterns)
+
+
+def mentions(text, pattern, word):
+    if not pattern:
+        return False
+    for match in re.finditer(re.escape(pattern), text):
+        start, end = match.span()
+        if start and re.fullmatch(word, text[start - 1]):
+            continue
+        if end < len(text) and re.fullmatch(word, pattern[-1]) and re.fullmatch(word, text[end]):
+            continue
+        return True
+    return False
+
+
+def protected(root, channel, text):
+    cfg = POLICY["paths"]
+    patterns = (DEFAULTS / "policy-paths.txt").read_text(encoding="utf8").splitlines()
+    project = root / ".opencode/protected-paths.txt"
+    if project.is_file() or channel in cfg["fallback"]:
+        source = project if project.is_file() else DEFAULTS / "protected-paths.txt"
+        patterns.extend(line.partition("#")[0].replace(" ", "")
+                        for line in source.read_text(encoding="utf8").splitlines())
+    computed = channel == "computed"
+    if computed:
+        text = text.replace('"', "").replace("'", "")
+    for pat in patterns:
+        if pat.startswith(cfg["exclude"]):
+            if computed:
+                text = text.replace(pat[1:], "")
+            elif mentions(text, pat[1:], cfg["word"]):
+                return
+    for pat in patterns:
+        if pat.startswith(cfg["exclude"]):
+            continue
+        once = pat.startswith(cfg["once"])
+        if once:
+            pat = pat[1:]
+            if computed:
+                if cfg["allowUnknownOnce"]:
+                    continue
+            elif not (os.path.exists(text) or (channel in cfg["linkCounts"] and os.path.islink(text))):
+                continue
+        if mentions(text, pat, cfg["word"]):
+            print(("+" if once and channel == "file" else "") + pat)
+            return
+
+
+def deletion(root, path):
+    cfg = POLICY["artifacts"]
+
+    def git(*args):
+        return subprocess.run(["git", "-C", root, *args], capture_output=True).returncode == 0
+
+    facts = {
+        "exists": lambda: path.exists(),
+        "worktree": lambda: git("rev-parse", "--is-inside-work-tree"),
+        "ignored": lambda: git("check-ignore", "-q", "--", path),
+        "notArtifact": lambda: not (
+            set(path.relative_to(root).parts).intersection(cfg["directories"])
+            or any(fnmatchcase(path.name, pattern) for pattern in cfg["files"])
+        ),
+    }
+    if all(facts[name]() for name in cfg["askWhen"]):
+        print("ask")
+
+
+if __name__ == "__main__":
+    mode, *args = sys.argv[1:]
+    if mode == "skip":
+        print(" ".join(POLICY["skipWhenOff"]))
+    elif mode == "locks":
+        command = sys.stdin.read()
+        for name in ("frame-unlock", "guards-off", "guards-marker"):
+            if matches(POLICY["locks"][name], command):
+                print(name)
+                break
+    elif mode == "deletion":
+        deletion(Path(args[0]), Path(args[1]))
+    elif mode in ("file", "shell", "computed"):
+        protected(Path(args[0]), mode, sys.stdin.read())
+    else:
+        raise ValueError(mode)
