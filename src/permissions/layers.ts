@@ -13,6 +13,7 @@ import {
   validateConfiguration,
 } from "../configuration/index.ts";
 import { ruleMatches } from "../night.ts";
+import { fallback } from "./project-defaults.ts";
 import type { Rule } from "../permissions.ts";
 import {
   connectionPolicyDir,
@@ -191,7 +192,7 @@ export function loadLayers(main: string, mode: "day" | "night") {
     apply(local);
     if (!trace.length && connection?.layer === "fallback") applyConnection();
     const { effect, source } = trace.at(-1) ?? {
-      effect: "ask" as const,
+      effect: fallback.unmatched,
       source: "default",
     };
     return { effect, source, trace };

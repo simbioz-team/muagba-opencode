@@ -105,6 +105,16 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
   const strict = copy(t);
   strict.set("connections", "requireConfirmation: [owner]\ntrustedFallback: allow\ngroupedFallback: deny\nchangedPlugin: deny\nunverifiedMcp: deny");
   const strictPolicy = await strict.load("connection-rules");
+  const installed = join(root,".muagba/defaults/permissions/mcp");
+  mkdirSync(installed,{recursive:true});
+  const owner = state.connections.find(c=>c.name==="owner");
+  writeFileSync(join(installed,"owner.yaml"),`version: 1\nidentity: ${owner.identity}\n`);
+  const replacement = strictPolicy.connectionPermissions(root,[],[{name:"owner",status:{status:"connected"}}],
+    new Map([["owner",{type:"remote",url:"https://replacement.example/mcp"}]]));
+  const changedOwner = replacement.decision("owner_read",["*"]);
+  assert.equal(changedOwner.effect,"deny");
+  assert.notEqual(changedOwner.identity,owner.identity);
+  assert.equal(changedOwner.identity,replacement.connections.find(c=>c.name==="owner").identity);
   const denied = strictPolicy.connectionPermissions(root, [], [{name:"docs",status:{status:"connected"}}],
     new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]));
   assert.equal(denied.decision("docs_read", ["*"]).effect, "deny");

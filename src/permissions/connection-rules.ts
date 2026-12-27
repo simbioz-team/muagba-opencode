@@ -29,6 +29,7 @@ export type PluginInventory = {
 
 type Effect = Rule["effect"]
 export type ConnectionDecision = {
+  identity?: string
   effect: Effect
   source: string
   authoritative?: boolean
@@ -51,8 +52,8 @@ export function mcpRestriction(name:string, connected:boolean) {
 }
 export type ProfileMode = "fixed" | "grouped" | "none" | "unverified"
 export function profileFallback(project:ProfileMode, installed:ProfileMode, fixed:Effect) {
+  if (installed === "unverified") return fixed === "deny" ? fixed : unverifiedMcp
   if (project === "fixed") return fixed
-  if (installed === "unverified") return unverifiedMcp
   if (installed === "fixed") return "ask"
   return project === "grouped" || installed === "grouped" ? groupedFallback : trustedFallback
 }
@@ -306,7 +307,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         }).sort((a, b) => rank[b.effect] - rank[a.effect])[0]
         const minimum = server.restriction && {effect:server.restriction, source:server.source, authoritative:true}
         const boundary = minimum && (!legacy || rank[minimum.effect] > rank[legacy.effect]) ? minimum : legacy
-        if (boundary && rank[boundary.effect] >= rank[strongest]) return boundary
+        if (boundary && rank[boundary.effect] >= rank[strongest]) return {...boundary,identity:server.identity}
         // Keep the independent minimum even if a stricter file decision
         // currently hides it. A later role, mode or local rule can replace it.
         const effect = strongest
@@ -315,9 +316,10 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         const source = primary.some(Boolean) ? server.source : server.lower?.file ?? server.source
         const layer = matches.every(Boolean) ? source === server.file ? "connection" : "defaults"
           : !server.authoritative || (server.grouped && server.canAllow && !server.legacy.length) ? "fallback" : undefined
-        return {effect, source, authoritative:server.authoritative, layer, boundary}
+        return {effect, source, authoritative:server.authoritative, layer, boundary, identity:server.identity}
       }
       let strongest: ConnectionDecision | undefined
+      const bindings = new Set<string>()
       let uncovered = false
       for (const resource of resources.length ? resources : ["*"]) {
         let selected: ConnectionDecision | undefined
@@ -327,6 +329,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
             if (!profile) continue
             const rule = matchingRule(profile.rules,action,[resource])
             if (!rule) continue
+            bindings.add(JSON.stringify([plugin.name,plugin.identity]))
             const {effect} = rule
             const source = profile.file
             const layer = source === plugin.file ? "connection" : "defaults"
@@ -350,7 +353,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         else if (!strongest || rank[selected.effect] > rank[strongest.effect] ||
             (selected.effect === strongest.effect && selected.authoritative)) strongest = selected
       }
-      return uncovered && strongest?.effect === "allow" ? undefined : strongest
+      if (!strongest || (uncovered && strongest.effect === "allow")) return
+      return {...strongest,identity:fingerprint([...bindings].sort())}
     },
   }
 }

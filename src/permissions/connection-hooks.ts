@@ -18,7 +18,7 @@ export function connectionGuard(connection: ResolveConnection): ResolveConnectio
     for (const resource of resources.length ? resources : ["*"]) {
       const result = await connection(action, [resource])
       const guard = !result?.layer ? result
-        : result.boundary ? {...result.boundary, authoritative:true}
+        : result.boundary ? {...result.boundary, identity:result.identity, authoritative:true}
         : result.effect === "allow" ? result : undefined
       if (guard?.effect === "deny") return guard
       if (guard?.effect === "ask" && (!question || guard.authoritative)) question = guard
@@ -62,7 +62,7 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
       if (projectRule && (projectRule.effect === "deny" ||
           (projectRule.effect === "ask" && current?.effect !== "deny") ||
           (projectRule.effect === "allow" && !current?.layer && !current?.authoritative && current?.effect !== "deny")))
-        return {effect:projectRule.effect, source:config, authoritative:projectRule.effect !== "allow",
+        return {effect:projectRule.effect, source:config, identity:current?.identity, authoritative:projectRule.effect !== "allow",
           layer:projectRule.effect === "allow" ? "fallback" : undefined}
       if (current) return current
       if (cached)

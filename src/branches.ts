@@ -321,7 +321,11 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
 
   let feature = String(input.feature ?? "").trim() || undefined
   if (feature !== undefined) {
-    feature = feature.replace(/^feature\//, "")
+    const template = rules.branches.feature
+    if (template?.endsWith("/<key>")) {
+      const prefix = template.slice(0, -"<key>".length)
+      if (feature.startsWith(prefix)) feature = feature.slice(prefix.length)
+    }
     if (!feature || !new RegExp(`^(?:${rules.key})$`).test(feature)) {
       throw new BranchRulesError(
         `feature '${String(input.feature)}' не ключ задачи: ожидается ${rules.key}`

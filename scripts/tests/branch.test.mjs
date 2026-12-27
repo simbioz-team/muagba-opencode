@@ -93,6 +93,13 @@ assert.throws(
 )
 
 // Нет проектного файла — дефолт каркаса; он тоже проходит схему.
+const renamed = structuredClone(rules)
+renamed.branches.feature = "topic/<key>"
+renamed.worktrees.task.push("topic-*")
+writeFileSync(loaded.path, JSON.stringify(renamed))
+const topic = feature => planDispatch({feature,agent:"implementer",projectDir:project,pluginRoot})
+assert.equal(topic("topic/demo").branch,"topic/demo")
+assert.throws(()=>topic("feature/demo"),BranchRulesError)
 const empty = mkdtempSync(join(tmpdir(), "muagba-branch-empty-"))
 const fallback = loadRules(empty, pluginRoot)
 assert.equal(fallback.fromProject, false)

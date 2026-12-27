@@ -511,6 +511,7 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   writeFileSync(join(root, "extra.jsonc"), "{}")
   const config = parse(readFileSync(file, "utf8"))
   config.fallback.local = "ask"
+  config.fallback.unmatched = "allow"
   config.fallback.routineDay = "ask"
   config.fallback.ownLinkedTreeWithoutForce = "ask"
   config.managedSettings.files.push("extra.jsonc")
@@ -519,6 +520,10 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   config.deferAtNight.push("fixture_interactive")
   writeFileSync(file, stringify(config))
   const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
+  const {loadLayers: copiedLayers} = await import(join(src,"permissions/layers.ts"))
+  mkdirSync(join(other,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(other,".muagba/permissions/base.yaml"),"version: 1\n")
+  assert.equal(copiedLayers(other,"day").decide("unknown","*").effect,"allow")
   for (const projectMode of [true,false]) {
     const deferred = []
     const {before} = create({}, {root,main:root,pluginRoot:PLUGIN_ROOT,projectMode,
