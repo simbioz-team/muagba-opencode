@@ -2,9 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "tools", "fallback", "managedSettings"],
+  "required": ["version", "deferAtNight", "tools", "fallback", "managedSettings"],
   "properties": {
     "version": {"const": 1},
+    "deferAtNight": {
+      "description": "Интерактивные инструменты, которые в обоих режимах политики откладываются до утра.",
+      "$ref": "#/$defs/tools"
+    },
     "tools": {
       "type": "object",
       "additionalProperties": false,

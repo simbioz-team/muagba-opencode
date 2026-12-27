@@ -7,6 +7,7 @@ import { loadRules } from "./branches.ts"
 import { agentDir, guardsOff } from "./config.ts"
 import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
+import { deferAtNight } from "./permissions/project-defaults.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
@@ -69,8 +70,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
   const before = async (event: any, _policy?: unknown, consumeConfirmation?: () => boolean, approved?: () => void) => {
     if (invalidPolicy()) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
     const night = await nightMode(event.sessionID)
-    if (event.tool === "question" && night) {
-      noteMorning("question", [], event.sessionID)
+    if (night && deferAtNight.has(event.tool)) {
+      noteMorning(event.tool, [], event.sessionID)
       throw new Error("muagba night: вопрос отложен до утра, продолжи независимую работу")
     }
     if (projectMode) return

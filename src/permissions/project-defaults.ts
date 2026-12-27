@@ -8,6 +8,7 @@ type Settings = Record<"files" | "mainFiles" | "linkedFiles" | "directories", st
 
 const config = readConfiguration(join(import.meta.dirname, "defaults/project.yaml"), schema)
 export const tools = config.tools as Tools
+export const deferAtNight = new Set(config.deferAtNight as string[])
 export const fallback = config.fallback as Fallback
 export const managed = config.managedSettings as Settings
 

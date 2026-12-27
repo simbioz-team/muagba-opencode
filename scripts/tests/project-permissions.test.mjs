@@ -432,7 +432,16 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   config.fallback.ownLinkedTreeWithoutForce = "ask"
   config.managedSettings.files.push("extra.jsonc")
   config.tools.coordinatorOnly.push("fixture_lookup")
+  config.deferAtNight.push("fixture_interactive")
   writeFileSync(file, stringify(config))
+  const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
+  for (const projectMode of [true,false]) {
+    const deferred = []
+    const {before} = create({}, {root,main:root,pluginRoot:PLUGIN_ROOT,projectMode,
+      invalidPolicy:()=>false,nightMode:()=>true,noteMorning:tool=>deferred.push(tool)})
+    await assert.rejects(before({tool:"fixture_interactive",sessionID:"test"}),/до утра/)
+    assert.deepEqual(deferred,["fixture_interactive"])
+  }
   const copy = await import(join(src, "project-permission-hooks.ts"))
   const linked = await projectHooks(root, other, copy.registerProjectPermissions)
   await linked.run("opencode_worktree_remove", {directory:root})
