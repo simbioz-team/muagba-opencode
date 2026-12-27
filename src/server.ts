@@ -10,7 +10,7 @@ import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
-import { projectRoot, loadPolicy } from "./permissions"
+import { projectRoot, loadPolicy, writers } from "./permissions"
 import { hasCompiledPermissions } from "./permissions-config.ts"
 import { activeTemplate } from "./permissions/update.ts"
 import { createPermissionHooks } from "./permission-hooks.ts"
@@ -36,8 +36,6 @@ import {
   treeState,
   unmarkGreen,
 } from "./gate"
-
-const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
 
 type SessionMeta = {
   parentID?: string
@@ -944,7 +942,7 @@ export default Plugin.define({
                 continue
               }
             }
-            if (meta.parentID && !IMPLEMENTER_ROLES.has(String(meta.agent))) continue
+            if (meta.parentID && !writers.has(String(meta.agent))) continue
             await gateSession(sessionID, meta, meta.location || root)
             continue
           }

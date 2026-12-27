@@ -1,3 +1,5 @@
+import {readers, writers} from "./permissions.ts"
+
 export const kinds = ["lookup", "research", "design", "mechanical", "implementation",
   "fix", "diagnosis", "review", "acceptance"] as const
 export type Work = {
@@ -176,7 +178,7 @@ export function select(work: Work, repeatedDefect = false, overrides?: Selection
       (work.minContext != null && (!Number.isSafeInteger(work.minContext) || work.minContext < 0)))
     throw new Error("Invalid work kind, risk or context")
   let [agent, profile, effort] = base[work.kind]
-  const writer = agent.startsWith("implementer")
+  const writer = writers.has(agent)
   const alternative = overrides?.[work.kind as keyof SelectionOverrides]
   if (alternative && alternative !== agent) {
     agent = alternative
@@ -185,13 +187,17 @@ export function select(work: Work, repeatedDefect = false, overrides?: Selection
   }
   const high = work.complexity === "high" || repeatedDefect || work.risk.length > 0
   if (high) {
-    if (writer) agent = "implementer-deep"
+    // Escalate within the work family, not by permission to edit.
+    if (work.kind === "mechanical" || work.kind === "implementation" || work.kind === "fix")
+      agent = "implementer-deep"
     if (work.kind === "review") agent = "reviewer-deep"
     if (agent === "researcher-light") agent = "researcher"
     profile = work.risk.length || repeatedDefect || profile === "expert" || agent === "reviewer-deep"
       ? "expert" : "advanced"
     effort = "high"
   }
+  if (writer !== writers.has(agent) || (!writer && !readers.has(agent)))
+    throw new Error(`Inconsistent legacy role permissions for ${work.kind}: ${agent}`)
   return { agent, writer, profile, effort, reasons: [work.kind, ...work.risk,
     ...(work.complexity === "high" ? ["complex"] : []), ...(repeatedDefect ? ["repeated-defect"] : [])] }
 }
