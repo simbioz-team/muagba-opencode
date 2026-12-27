@@ -69,7 +69,7 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
     policy.workerPermissions(parent, true).map((rule) => rule.action),
     ["shell", "shell", "shell", "fixture", "run"],
   );
-  set("connections", "requireConfirmation: [owner]\ntrustedFallback: deny\ngroupedFallback: ask\nchangedPlugin: ask");
+  set("connections", "requireConfirmation: [owner]\ntrustedFallback: deny\ngroupedFallback: ask\nchangedPlugin: ask\nunverifiedMcp: ask");
   const { connectionPermissions } = await load("connection-rules");
   const names = ["docs", "owner"];
   const state = connectionPermissions(
@@ -103,12 +103,21 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
   assert.equal(grouped.decision("docs_read", ["*"]).effect, "ask");
   assert.equal(grouped.decision("docs_write", ["*"]).effect, "ask");
   const strict = copy(t);
-  strict.set("connections", "requireConfirmation: [owner]\ntrustedFallback: allow\ngroupedFallback: deny\nchangedPlugin: deny");
+  strict.set("connections", "requireConfirmation: [owner]\ntrustedFallback: allow\ngroupedFallback: deny\nchangedPlugin: deny\nunverifiedMcp: deny");
   const strictPolicy = await strict.load("connection-rules");
   const denied = strictPolicy.connectionPermissions(root, [], [{name:"docs",status:{status:"connected"}}],
     new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]));
   assert.equal(denied.decision("docs_read", ["*"]).effect, "deny");
   assert.equal(denied.decision("docs_write", ["*"]).effect, "ask");
+  for (const [loadRules,expected] of [[connectionPermissions,"ask"],[strictPolicy.connectionPermissions,"deny"]]) {
+    const replaced = loadRules(root,[],[{name:"docs",status:{status:"connected"}}],
+      new Map([["docs",{type:"remote",url:"https://replacement.example/mcp"}]]));
+    assert.equal(replaced.decision("docs_read",["*"]).effect,expected);
+    const offline = loadRules(root,[],[{name:"docs",status:{status:"failed"}}],
+      new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]));
+    assert.equal(offline.decision("docs_write",["*"]).effect,expected);
+  }
+  assert.equal(collectPermissionSources(root,[],[{name:"owner",status:{type:"connected"}}],new Map())[0].rules[0].effect,"ask");
   const plugin = {id:"fixture",state:{status:"active"},source:{type:"package",target:"fixture",version:"1"}};
   const original = connectionPermissions(root,[plugin],[],new Map()).connections.find(c=>c.kind==="plugin");
   mkdirSync(join(root,".muagba/permissions/plugins"),{recursive:true});
@@ -138,6 +147,6 @@ test("invalid defaults cannot suppress inherited restrictions or invent MCP effe
     "directDispatch: [fixture]\nworkerOnlyDeny: [run]\nomitParentEffects: [deny]",
   );
   await assert.rejects(load("delegation"), /omitParentEffects/);
-  set("connections", "requireConfirmation: [owner]\ntrustedFallback: invalid\ngroupedFallback: ask\nchangedPlugin: ask");
+  set("connections", "requireConfirmation: [owner]\ntrustedFallback: invalid\ngroupedFallback: ask\nchangedPlugin: ask\nunverifiedMcp: ask");
   await assert.rejects(load("connection-rules"), /trustedFallback/);
 });

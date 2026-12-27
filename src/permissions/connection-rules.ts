@@ -44,9 +44,15 @@ const requireConfirmation = new Set(defaults.requireConfirmation as string[])
 export const trustedFallback = defaults.trustedFallback as Effect
 const groupedFallback = defaults.groupedFallback as "ask" | "deny"
 const changedPlugin = defaults.changedPlugin as "ask" | "deny"
-export type ProfileMode = "fixed" | "grouped" | "none"
+export const unverifiedMcp = defaults.unverifiedMcp as "ask" | "deny"
+export function mcpRestriction(name:string, connected:boolean) {
+  if (!connected) return unverifiedMcp
+  if (requireConfirmation.has(name)) return "ask" as const
+}
+export type ProfileMode = "fixed" | "grouped" | "none" | "unverified"
 export function profileFallback(project:ProfileMode, installed:ProfileMode, fixed:Effect) {
   if (project === "fixed") return fixed
+  if (installed === "unverified") return unverifiedMcp
   if (installed === "fixed") return "ask"
   return project === "grouped" || installed === "grouped" ? groupedFallback : trustedFallback
 }
@@ -110,7 +116,8 @@ function installedMcpRules(root: string, name: string, identity?: string) {
   // An identity-only supply pins the server but leaves policy untouched.
   // Explicit rules: [] (including 0.7.2) and mismatches still require ask.
   if (saved.pinOnly) return
-  return {file, grouped: saved.pinOnly === false, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
+  const mode:ProfileMode = saved.changed ? "unverified" : saved.pinOnly === false ? "grouped" : "fixed"
+  return {file, mode, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
 }
 
 function loadRules(file: string, identity?: string) {
@@ -132,7 +139,8 @@ function pluginProfile(file:string, identity:string | undefined, installed:boole
   if (!saved) return
   if (saved.changed) {
     // Keep only the scope of old grants, never their authority.
-    const rules = saved.stale.map(rule => ({...rule, effect:rule.effect === "deny" ? rule.effect : changedPlugin}))
+    const rules = saved.stale.filter(rule => !installed || rule.effect !== "allow")
+      .map(rule => ({...rule, effect:rule.effect === "deny" ? rule.effect : changedPlugin}))
     return {file,rules,changed:true}
   }
   return {file, rules:installed ? saved.rules.filter(rule=>rule.effect !== "allow") : saved.rules, changed:false}
@@ -194,7 +202,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
   const mcp = [...mcpNames].sort().map(name => {
     const definition = definitions.get(name)
     const identity = mcpIdentity(root, definition)
-    const canAllow = !!identity && status.get(name) === "connected" && !requireConfirmation.has(name)
+    const restriction = mcpRestriction(name, !!identity && status.get(name) === "connected")
+    const canAllow = !restriction
     const file = ruleFile(policyRoot, "mcp", name)
     const prefix = namespace(name)
     let rules: Rule[] | undefined
@@ -203,7 +212,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     let installedMode:ProfileMode = "none"
     let lower: {file:string; rules:Rule[]} | undefined
     let source = file
-    let fallback: Effect = "ask"
+    let fallback: Effect = restriction ?? "ask"
     let authoritative = false
     let legacy: NonNullable<ReturnType<typeof readLegacyRules>>[] = []
     if (definition?.disabled || status.get(name) === "disabled" || !definition) {
@@ -215,6 +224,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
         legacy = roots.flatMap(directory => readLegacyRules(directory, prefix, name) ?? [])
         const saved = loadRules(file, identity)
         if (saved?.changed) {
+          fallback = unverifiedMcp
           authoritative = true
           source += ": идентичность подключения изменилась"
         } else if (saved?.rules) {
@@ -224,22 +234,23 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
             if (canAllow && !legacy.length) projectMode = "grouped"
             const installed = installedMcpRules(policyRoot, name, identity)
             if (installed) {
-              installedMode = installed.grouped ? "grouped" : "fixed"
+              installedMode = installed.mode
               lower = {file:installed.file, rules:scopedRules(installed.rules, prefix, name)}
-              grouped = installed.grouped
+              grouped = installed.mode === "grouped"
             }
           }
           authoritative = true
         } else if (legacy.length) {
+          fallback = unverifiedMcp
           authoritative = true
           source = `${legacy.map(entry => entry.file).join(", ")}: старые разрешения allow требуют привязки`
         } else {
           if (canAllow) projectMode = "none"
           const installed = installedMcpRules(policyRoot, name, identity)
           if (installed) {
-            installedMode = installed.grouped ? "grouped" : "fixed"
+            installedMode = installed.mode
             rules = scopedRules(installed.rules, prefix, name)
-            grouped = installed.grouped
+            grouped = installed.mode === "grouped"
             authoritative = true
             source = installed.file
           } else {
@@ -257,7 +268,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
       }
     }
     fallback = profileFallback(projectMode, installedMode, fallback)
-    return {name, identity, file, prefix, rules, lower, grouped, projectMode, legacy, fallback, authoritative, source, canAllow, status: status.get(name)}
+    return {name, identity, file, prefix, rules, lower, grouped, projectMode, legacy, fallback, authoritative, source, canAllow, restriction, status: status.get(name)}
   })
 
   const pluginRules = plugins.flatMap(plugin => {
@@ -293,11 +304,12 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
             (!resources.length || resources.some(resource => resource === "*" || ruleMatches(rule.resource, resource))))
           return applicable.map(rule => ({effect:rule.effect, source:entry.file, authoritative:true}))
         }).sort((a, b) => rank[b.effect] - rank[a.effect])[0]
-        if (legacy && rank[legacy.effect] >= rank[strongest]) return legacy
+        const minimum = server.restriction && {effect:server.restriction, source:server.source, authoritative:true}
+        const boundary = minimum && (!legacy || rank[minimum.effect] > rank[legacy.effect]) ? minimum : legacy
+        if (boundary && rank[boundary.effect] >= rank[strongest]) return boundary
         // Keep the independent minimum even if a stricter file decision
         // currently hides it. A later role, mode or local rule can replace it.
-        const boundary = legacy ?? (!server.canAllow ? {effect:"ask" as const, source:server.source} : undefined)
-        const effect = strongest === "allow" && boundary ? boundary.effect : strongest
+        const effect = strongest
         // A grouped profile has no opinion on unrelated tools. A legacy
         // rules array (including []) retains its mandatory confirmation.
         const source = primary.some(Boolean) ? server.source : server.lower?.file ?? server.source
@@ -321,7 +333,10 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
             if (profile.changed) {
               if (!boundary || rank[effect] > rank[boundary.effect])
                 boundary = {effect,source:`${source}: идентичность плагина изменилась`,authoritative:true}
-            } else if (!selected || (selected.layer === layer ? rank[effect] > rank[selected.effect] : layer === "connection")) {
+              // Stale grants cannot supersede restrictions in the installed copy.
+              continue
+            }
+            if (!selected || (selected.layer === layer ? rank[effect] > rank[selected.effect] : layer === "connection")) {
               selected = {effect,source,layer}
             }
             break

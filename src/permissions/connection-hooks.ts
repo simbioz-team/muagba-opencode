@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { readIntegrationPermissionLayers } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
-import { connectionPermissions, matchingRule, type ConnectionDecision, type McpDefinition } from "./connection-rules.ts"
+import { connectionPermissions, matchingRule, unverifiedMcp, type ConnectionDecision, type McpDefinition } from "./connection-rules.ts"
 
 export type ResolveConnection = (action: string, resources: readonly string[]) =>
   Promise<ConnectionDecision | undefined>
@@ -66,7 +66,7 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
           layer:projectRule.effect === "allow" ? "fallback" : undefined}
       if (current) return current
       if (cached)
-        return {effect:"ask", source:`${config}: устаревшая сгенерированная копия`, authoritative:true}
+        return {effect:unverifiedMcp, source:`${config}: устаревшая сгенерированная копия`, authoritative:true}
     } catch (error) {
       return {effect:"deny", source: `MUAGBA: ${error instanceof Error ? error.message : String(error)}`, authoritative:true}
     }

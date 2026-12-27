@@ -180,7 +180,7 @@ test("replaced plugin cannot drop restrictions or inherit trust through a differ
 })
 
 test("unrelated project plugin group preserves installed restrictions", t => {
-  const {root,write,decide} = fixture(t)
+  const {root,write,decide,plugin} = fixture(t)
   write("search","deny: [{tool: search_delete}]")
   const defaults = join(root,".muagba/defaults/permissions/plugins")
   mkdirSync(defaults,{recursive:true})
@@ -190,6 +190,14 @@ test("unrelated project plugin group preserves installed restrictions", t => {
   assert.equal(decide("search_delete")?.layer,"defaults")
   write("search","allow: [{tool: search_delete}]")
   assert.equal(decide("search_delete")?.effect,"allow")
+  plugin.source.path = join(root,"replacement")
+  assert.equal(decide("search_delete")?.effect,"deny")
+  write("search",`rules:
+  - {action: search_delete, resource: "*", effect: deny}
+  - {action: search_delete, resource: "*", effect: allow}`)
+  copyFileSync(join(root,".muagba/permissions/plugins/search.yaml"),join(defaults,"search.yaml"))
+  write("search","ask: [{tool: search_sync}]")
+  assert.equal(decide("search_delete")?.effect,"deny")
 })
 
 test("group grants require a live matching MCP identity", t => {

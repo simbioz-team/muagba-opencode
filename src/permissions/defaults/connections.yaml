@@ -5,6 +5,8 @@ trustedFallback: allow
 groupedFallback: ask
 # Совпадение со старой привязкой плагина: прежний deny сохраняется.
 changedPlugin: ask
+# Недоступный сервер, неподтверждённая или изменившаяся привязка.
+unverifiedMcp: ask
 # Даже при явном allow эти MCP требуют подтверждения владельца.
 requireConfirmation:
   - narta

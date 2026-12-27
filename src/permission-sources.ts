@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from "n
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { readPermissionRules, type PermissionSource } from "./permissions-config.ts"
-import { trustedFallback } from "./permissions/connection-rules.ts"
+import { mcpRestriction, trustedFallback } from "./permissions/connection-rules.ts"
 
 type Plugin = {
   id?: string
@@ -78,11 +78,12 @@ function mcpRules(root: string, server: Mcp, config?: McpConfig): PermissionSour
     .find(path => existsSync(path))
   const declared = file ? readPermissionRules(readFileSync(file,"utf8")) : undefined
   const prefix = `${namespace}_`
+  const restriction = mcpRestriction(server.name,status === "connected")
   const rules = declared?.map(rule => {
-    if (rule.action === "*") return {...rule,action:`${prefix}*`}
-    if (!rule.action.startsWith(prefix)) throw new Error(`MCP ${server.name}: правило вне своего набора инструментов`)
-    return rule
-  }) ?? [{action:`${prefix}*`,resource:"*",effect:status === "connected" ? trustedFallback : "ask" as const}]
+    const action = rule.action === "*" ? `${prefix}*` : rule.action
+    if (!action.startsWith(prefix)) throw new Error(`MCP ${server.name}: правило вне своего набора инструментов`)
+    return {action,resource:rule.resource,effect:rule.effect === "deny" ? rule.effect : restriction ?? rule.effect}
+  }) ?? [{action:`${prefix}*`,resource:"*",effect:restriction ?? trustedFallback}]
   return {name:`MCP ${server.name}`, rules}
 }
 
