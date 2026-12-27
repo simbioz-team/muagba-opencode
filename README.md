@@ -351,13 +351,25 @@ python3 tools/owner_edit.py tools/owner-edits/v0.7.1.json --apply  # запис�
 
 Состав проверок, группы, события и уровни готовности настраиваются в
 `.muagba/checks/`. В проектных файлах указываются отличия от
-`.muagba/defaults/checks/`.
+`.muagba/defaults/checks/`. См. [спецификацию проверок](docs/checks.md).
 
 ```bash
+./.opencode/check.sh
+./.opencode/check.sh --ready
 ./.opencode/check.sh --event merge_to_develop --base origin/develop --list
-./.opencode/check.sh --event merge_to_develop --base origin/develop --report .muagba/runtime/checks/merge.json
+./.opencode/check.sh --event merge_to_develop --base origin/develop --explain-json
 ./.opencode/check.sh --level release
 ```
+
+Без аргументов используется событие `manual`, `--ready` выбирает
+`task_completed`, гейт хода — `agent_turn_completed`. `--explain-json` показывает
+причины выбора, источники настроек и зависимости без исполнения команд.
+`--plan-json` сохраняет прежний краткий список выбранных проверок.
+CI передаёт `--base <SHA> --pr-head <SHA> --pr-base-branch <ветка>` и проверяет,
+что `HEAD` соответствует кандидату на слияние. Перед запуском и после него база
+сверяется с `origin`. Чтобы предыдущий зелёный статус не разрешал слияние
+после более позднего сдвига базы, на GitHub требуется обязательная проверка
+`check` с требованием актуальности ветки. Зависимости устанавливаются по плану.
 
 Для адресной проверки нужны доступная базовая ревизия и установленные
 зависимости (`make setup`). Неизвестный путь не даёт основания пропустить

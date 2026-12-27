@@ -8,8 +8,29 @@
 #   timeout: 90
 #
 
-# На GitHub Actions полный набор этого репозитория превышал лимит 120 с.
+typescript:
+  kind: types
+
+lint:
+  kind: lint
+
+node-tests:
+  kind: test
+
+# Включая потребителей схемы и профиля планировщика.
 python-tests:
+  kind: test
+  paths:
+    - 'src/**.py'
+    - 'src/checks/**'
+    - 'scripts/**.py'
+    - 'template/**'
+    - 'tests/**'
+    - '.muagba/checks/**'
+    - '.muagba/defaults/checks/**'
+    - 'pyproject.toml'
+    - 'uv.lock'
+  # На GitHub Actions полный набор этого репозитория превышал лимит 120 с.
   timeout: 180
 
 # При изменении doc-config.json проверка хуков запускает night-preflight,
@@ -20,7 +41,7 @@ shell-and-hooks:
 # Проверка пакета именно этого репозитория и его выпущенного тега.
 release-package:
   command: [python3, tests/e2e/release_package.py]
-  requires: [node]
+  requires: [node, opencode]
   timeout: 360
   severity: blocking
   reuse: false

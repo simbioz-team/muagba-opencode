@@ -26,9 +26,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(1, str(HERE.parent))
 
 import branch_rules  # noqa: E402
 from runtime_paths import shared_history  # noqa: E402
+from src.checks.plan import CODE_KINDS  # noqa: E402
+from src.checks.profile import has_checks_profile  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Вердикты
@@ -263,6 +266,7 @@ class Ctx:
     def __init__(self, root: Path):
         self.root = root
         self._cache: dict[str, str | None] = {}
+        self._checks_plan: tuple[dict | None, str] | None = None
 
     def p(self, rel: str) -> Path:
         return self.root / rel
@@ -911,7 +915,38 @@ LEVEL_HINTS = {
 }
 
 
+def checks_plan(c: Ctx) -> tuple[dict | None, str] | None:
+    if c._checks_plan is None:
+        if not has_checks_profile(c.root):
+            return None
+        interpreter = c.p(".venv/bin/python")
+        try:
+            result = subprocess.run(
+                [str(interpreter) if interpreter.is_file() else sys.executable,
+                 "-m", "src.checks.workflow", "--project", str(c.root), "--entry", "manual", "--explain-json"],
+                cwd=HERE.parent, capture_output=True, text=True, timeout=15,
+            )
+            c._checks_plan = (
+                (json.loads(result.stdout), "") if result.returncode == 0
+                else (None, short(result.stderr.strip(), 260))
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            c._checks_plan = (None, str(error))
+    return c._checks_plan
+
+
 def pr_check_levels(c: Ctx) -> V:
+    yaml_plan = checks_plan(c)
+    if yaml_plan is not None:
+        plan, error = yaml_plan
+        if plan is None:
+            return bad(f"план YAML недоступен: {error}", ".muagba/checks/")
+        names = [entry["check"] for entry in plan["checks"]
+                 if entry["selected"] and entry["kind"] in CODE_KINDS]
+        if plan["codeConfigured"]:
+            return ok("план YAML: " + ", ".join(names))
+        return bad("в плане YAML нет блокирующих проверок кода",
+                   ".muagba/checks/checks.yaml: задать kind lint, types, test или browser")
     # Без среза комментариев проверка из одних объяснений, почему тесты пока
     # не запускаются, засчитывалась как настроенная: пробы искали слова в
     # сыром тексте. Круг 2 прошёл так четыре пробы Э6 из семи.
@@ -927,6 +962,15 @@ def pr_check_levels(c: Ctx) -> V:
 
 
 def pr_check_e2e(c: Ctx) -> V:
+    yaml_plan = checks_plan(c)
+    if yaml_plan is not None:
+        plan, error = yaml_plan
+        if plan is None:
+            return bad(f"план YAML недоступен: {error}", ".muagba/checks/")
+        if any(entry["selected"] and entry["kind"] == "browser" for entry in plan["checks"]):
+            return ok("браузерный сценарий в плане YAML")
+        return bad("в плане YAML нет браузерных сценариев",
+                   ".muagba/checks/checks.yaml: включить проверку kind: browser")
     text = strip_sh_comments(c.read(".opencode/check.sh"))
     if re.search(r"\b(e2e|playwright|cypress|browser)\b", text, re.I):
         return ok()
@@ -1156,11 +1200,20 @@ def pr_check_codes(c: Ctx) -> V:
                    "реестр и хотя бы один шаблон употребления")
     if not c.exists(".opencode/check-codes.py"):
         return bad("нет .opencode/check-codes.py", "файл базы — придёт с обновлением плагина")
-    text = c.read(".opencode/check.sh") or ""
-    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    if "check-codes.py" not in code:
-        return bad("check.sh не вызывает check-codes.py",
-                   "python3 .opencode/check-codes.py || exit 1 — после check-frames")
+    yaml_plan = checks_plan(c)
+    if yaml_plan is not None:
+        plan, error = yaml_plan
+        if plan is None:
+            return bad(f"план YAML недоступен: {error}", ".muagba/checks/")
+        if not any(entry["selected"] and entry["kind"] == "codes" for entry in plan["checks"]):
+            return bad("в плане YAML нет проверки кодов ответа",
+                       ".muagba/checks/: включить check-codes.py с kind: codes")
+    else:
+        text = c.read(".opencode/check.sh") or ""
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        if "check-codes.py" not in code:
+            return bad("check.sh не вызывает check-codes.py",
+                       "python3 .opencode/check-codes.py || exit 1 — после check-frames")
     try:
         r = subprocess.run([sys.executable, str(c.p(".opencode/check-codes.py")), "--stats"],
                            cwd=c.root, capture_output=True, text=True, timeout=60)

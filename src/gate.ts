@@ -56,7 +56,7 @@ export function treeState(root: string): TreeState {
 /** Run the project's single check command, as the Claude Stop hook did. */
 export async function runGate(
   root: string,
-  event: "Stop" | "SubagentStop",
+  event: "Stop" | "SubagentStop" | "Ready",
   timeoutMs = 1_500_000,
   run = runScript,
 ): Promise<GateResult> {
@@ -68,15 +68,18 @@ export async function runGate(
   const result = await run(check, {
     cwd: root,
     timeoutMs,
+    args: event === "Ready" ? ["--ready"] : [],
     env: {
-      MUAGBA_GATE_EVENT: event,
+      MUAGBA_GATE_EVENT: event === "Ready" ? "" : event,
       MUAGBA_GATE_TIMEOUT: String(Math.floor(timeoutMs / 1000)),
+      MUAGBA_GATE_BASE: "",
+      MUAGBA_GATE_CHANGED: "",
       MUAGBA_CHECK_RESUME: "",
     },
   })
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim()
   const skipped = result.code === 0 && !result.timedOut &&
-    /^(?:check\.sh: проверка кода ещё не настроена .*гейта нет\.|==> .* \(пропущено: зелёное в прошлом прогоне\))\s*$/m.test(output)
+    /^(?:Нет (?:настроенных|применимых) проверок\.|check\.sh: проверка кода ещё не настроена .*гейта нет\.|==> .* \(пропущено: зелёное в прошлом прогоне\))\s*$/m.test(output)
   return {
     ok: result.code === 0 && !result.timedOut && !skipped,
     skipped,

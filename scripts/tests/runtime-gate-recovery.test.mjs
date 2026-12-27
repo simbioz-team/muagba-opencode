@@ -13,6 +13,7 @@ import {promisify} from "node:util"
 import {managed} from "../../src/managed.ts"
 import {orchestration} from "../../src/orchestration.ts"
 import {runtimePaths} from "../../src/shared/runtime-paths.ts"
+import {runGate} from "../../src/gate.ts"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], {encoding: "utf8"}).trim()
 const scope = {task: "T", assignment: "A", run: "gate-recovery"}
@@ -117,6 +118,23 @@ test("managed writer without a check cannot advance to checking",async t=>{
   const attempt=f.engine.worker(sessionID).attempt
   assert.equal(attempt.status,"blocked")
   assert.equal(attempt.gate,"no-check")
+})
+
+test("managed readiness runs the ready checks even when the turn would pass",async t=>{
+  const f = await fixture(t,()=>assert.fail("the old fixture script must not run"))
+  put(join(f.worker,".opencode/check.sh"),`if [ "\${1:-}" = --ready ] && [ -z "$MUAGBA_GATE_EVENT" ]; then
+    exit 9
+  fi
+  exit 0
+`)
+  git(f.worker,"add",".opencode/check.sh")
+  git(f.worker,"-c","user.name=test","-c","user.email=t@example.org","commit","-qm","ready check")
+  assert.equal((await runGate(f.worker,"SubagentStop",5000)).ok,true)
+  const sessionID="ready-fails"
+  await f.plugin.complete(sessionID,f.start(sessionID))
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(attempt.status,"blocked")
+  assert.equal(attempt.gateFailure.code,9)
 })
 
 test("a successful command cannot advance a worker if an ignored input changes during it",async t=>{

@@ -47,7 +47,8 @@ def check(path, sha, store, ready=False, base=None):
             result = subprocess.run(cmd, cwd=path, env=env, stdout=log, stderr=subprocess.STDOUT)
     with open(log.name, encoding="utf-8", errors="replace") as report:
         skipped = any(
-            (line.startswith("check.sh: проверка кода ещё не настроена ") and line.rstrip().endswith("гейта нет."))
+            line.rstrip() == "Нет настроенных проверок."
+            or (line.startswith("check.sh: проверка кода ещё не настроена ") and line.rstrip().endswith("гейта нет."))
             or (line.startswith("==> ") and line.rstrip().endswith("(пропущено: зелёное в прошлом прогоне)"))
             for line in report
         )
