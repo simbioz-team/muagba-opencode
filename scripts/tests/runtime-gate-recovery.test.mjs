@@ -138,7 +138,30 @@ test("a successful command cannot advance a worker if an ignored input changes d
   assert.equal(attempt.gate,"inputs-changed")
 })
 
-test("completed gate is recoverable after a live common lock outlasts publication retries", {timeout: 16_000}, async t => {
+test("a venv alias and generated Python test caches allow a stable gate result",async t=>{
+  const f = await fixture(t,(_req,res)=>{
+    put(join(f.worker,".pytest_cache/v/cache/lastfailed"),"{}")
+    put(join(f.worker,"__pycache__/example.pyc"),"generated")
+    res.end("checked")
+  })
+  const exclude = git(f.worker,"rev-parse","--path-format=absolute","--git-path","info/exclude")
+  fs.appendFileSync(exclude,"\n.venv/\n.pytest_cache/\n__pycache__/\n")
+  put(join(f.worker,".venv/lib/installed"),"dependency")
+  fs.symlinkSync("lib",join(f.worker,".venv/lib64"))
+  const sessionID="python-caches"
+  await f.plugin.complete(sessionID,f.start(sessionID))
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(attempt.status,"checking")
+  assert.equal(attempt.gate,"pass")
+  put(join(f.worker,".venv/lib/installed"),"changed after check")
+  assert.throws(()=>f.engine.control(scope,coordinator,"accept",{
+    step:step.id,attempt:attempt.number,evidence:"ready",
+  }),/changed since gate/)
+})
+
+for (const edited of [false,true]) test(
+  `recovery ${edited ? "blocks stale" : "accepts current"} evidence after lock contention`,
+  {timeout: 16_000}, async t => {
   let signalGate
   const gateStarted = new Promise(resolve => { signalGate = resolve })
   let count = 0
@@ -146,6 +169,9 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
     count++
     signalGate(res)
   })
+  const exclude = git(f.worker,"rev-parse","--path-format=absolute","--git-path","info/exclude")
+  fs.appendFileSync(exclude,"\n.local\n")
+  put(join(f.worker,".local"),"first")
   const sessionID = "contention-worker"
   const info = f.start(sessionID)
   const completion = f.plugin.complete(sessionID, info).catch(error => error)
@@ -165,6 +191,7 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
   assert.equal(facts.attempt, claimed.number)
   assert.deepEqual(facts.owner, claimed.gateClaim.owner)
   assert.equal(facts.head, git(f.worker, "rev-parse", "HEAD"))
+  if (edited) put(join(f.worker,".local"),"second")
   child.stdin.end("continue")
   assert.deepEqual(await closed, [0, null])
   assert.ok(Date.now() - lockSince >= 1800)
@@ -176,8 +203,8 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
     plugin.register({add: tool => { if (tool.name === "muagba_run") command = tool.execute }});
     await command({...${JSON.stringify(scope)}, action: "resume"}, {sessionID: ${JSON.stringify(coordinator)}});
   `], {cwd: f.root, timeout: 5000})
-  assert.equal(f.engine.worker(sessionID).attempt.status, "checking")
-  assert.equal(f.engine.worker(sessionID).attempt.gate, "pass")
+  assert.equal(f.engine.worker(sessionID).attempt.status, edited ? "blocked" : "checking")
+  assert.equal(f.engine.worker(sessionID).attempt.gate, edited ? "inputs-changed" : "pass")
   assert.equal(existsSync(receipt), false)
   assert.equal(count, 1)
 })
