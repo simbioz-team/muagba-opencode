@@ -261,23 +261,47 @@ def check_inputs_key(root, inputs):
 
 
 def snapshot_key(root, head, artifacts):
-    diff = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--")
     staged = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--cached", "HEAD", "--")
     digest = sha256(head)
-    digest.update(sha256(diff).digest())
     digest.update(sha256(staged).digest())
-    for name in untracked_paths(root, artifacts):
+    tracked = git(root, "ls-files", "-z", "--cached").split(b"\0")
+    names = (set(tracked) | set(untracked_paths(root, artifacts))) - {b""}
+    for name in sorted(names):
         file = root / os.fsdecode(name)
-        mode = file.lstat().st_mode
-        if stat.S_ISLNK(mode):
+        digest.update(name + b"\0")
+        try:
+            info = file.lstat()
+        except FileNotFoundError:
+            digest.update(b"missing\0")
+            continue
+        if stat.S_ISLNK(info.st_mode):
             content = sha256(os.fsencode(file.readlink())).digest()
-        elif stat.S_ISREG(mode):
-            with file.open("rb") as stream:
+        elif stat.S_ISREG(info.st_mode):
+            # Git filters and core.autocrlf can hide changes to bytes a check reads.
+            fd = os.open(file, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or fingerprint(opened) != fingerprint(info):
+                    raise ValueError(f"{file}: вход изменился при чтении")
                 content = file_digest(stream, "sha256").digest()
+        elif stat.S_ISDIR(info.st_mode):
+            if next(file.iterdir(), None) is None:
+                content = sha256(b"empty-directory").digest()
+            else:
+                nested_root = Path(os.fsdecode(git(file, "rev-parse", "--show-toplevel")).rstrip("\n"))
+                if nested_root.resolve() != file.resolve():
+                    raise ValueError(f"{file}: не удалось подтвердить содержимое каталога")
+                content = snapshot_key(file, git(file, "rev-parse", "HEAD"), ())
         else:
-            raise ValueError(f"{file}: не удалось подтвердить содержимое нового пути")
-        digest.update(sha256(name + b"\0" + str(mode).encode() + b"\0" + content).digest())
+            raise ValueError(f"{file}: не удалось подтвердить содержимое пути")
+        if fingerprint(file.lstat()) != fingerprint(info):
+            raise ValueError(f"{file}: вход изменился при чтении")
+        digest.update(str(info.st_mode).encode() + b"\0" + content)
     return digest.digest()
+
+
+def fingerprint(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def evidence_key(root, configuration, args, changed, *, head=None, artifacts=(), snapshot=None):
@@ -502,15 +526,18 @@ def main(argv=None):
         if candidate and pr_candidate(root, args.event, args.base, args.pr_head, args.pr_base_branch) != candidate:
             raise ValueError("Кандидат PR изменился во время проверки")
         reason = None
-        if not candidate:
-            final_head = comparison_revision(root, "HEAD", allow_unavailable=True)
+        final_head = candidate or comparison_revision(root, "HEAD", allow_unavailable=True)
+        invalidated = final_head != start_head or (
+            final_head is not None and snapshot_key(root, final_head.encode(), artifacts) != snapshot
+        )
+        if not candidate and not invalidated:
             final_config = load_configuration(root)
             final_changed = paths_for_plan(root, args, artifacts, candidate)
-            if (final_head != start_head or final_config != configuration or final_changed != changed
-                    or (final_head and snapshot_key(root, final_head.encode(), artifacts) != snapshot)
-                    or decisions(final_config, args.event, args.level, final_changed, root) != selection):
-                status = "invalidated"
-                reason = "Выбор проверок или состояние рабочего дерева изменились во время прогона"
+            invalidated = (final_config != configuration or final_changed != changed
+                           or decisions(final_config, args.event, args.level, final_changed, root) != selection)
+        if invalidated:
+            status = "invalidated"
+            reason = "Выбор проверок или состояние рабочего дерева изменились во время прогона"
         if (status in ("passed", "not_applicable") and
                 (args.level or args.event in ("task_completed", *PR_EVENTS)) and not code_configured):
             status = "not_configured"

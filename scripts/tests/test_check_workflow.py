@@ -427,18 +427,28 @@ def test_a_check_creating_a_new_input_invalidates_the_executed_plan(check_projec
     assert data["key"] is None and [entry["check"] for entry in data["checks"]] == ["first"]
 
 
-def test_rewrite_of_an_already_changed_path_invalidates_report(check_project, tmp_path):
+@pytest.mark.parametrize("normalize_in_git", [False, True])
+def test_rewrite_of_an_already_changed_path_invalidates_report(check_project, tmp_path, normalize_in_git):
+    root = check_project
+    expected = b"before\n"
+    result_bytes = b"before\r\n" if normalize_in_git else b"after\n"
+    if normalize_in_git:
+        (root / ".gitattributes").write_text("*.py text eol=lf\n")
     configure_check_project(check_project, {"rewrite": check_command(
         "-c", "from pathlib import Path; f = Path('test_sample.py'); "
-              "assert f.read_text() == 'before'; f.write_text('after')", paths=["*.py"],
+              f"assert f.read_bytes() == {expected!r}; f.write_bytes({result_bytes!r})", paths=["*.py"],
     )})
-    (check_project / "test_sample.py").write_text("before")
+    (root / "test_sample.py").write_bytes(expected)
+    diff = ["git", "-C", root, "diff", "--binary", "--", "test_sample.py"]
+    before = subprocess.check_output(diff)
     report = tmp_path / "report.json"
-    result = cli(check_project, "--base", "HEAD", "--report", report)
+    result = cli(root, "--base", "HEAD", "--report", report)
+    if normalize_in_git:
+        assert subprocess.check_output(diff) == before
     data = read_report(report)
     assert result.returncode == 1 and data["status"] == "invalidated"
     assert data["changed"] == ["test_sample.py"] and data["key"] is None
-    assert cli(check_project, "--base", "HEAD", "--reuse", report).returncode == 1
+    assert cli(root, "--base", "HEAD", "--reuse", report).returncode == 1
 
 
 def test_missing_declared_dependency_does_not_execute_the_command(check_project, tmp_path):
