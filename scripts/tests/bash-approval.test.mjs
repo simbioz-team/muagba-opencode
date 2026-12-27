@@ -5,6 +5,7 @@ import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {test} from "node:test"
 import {PLUGIN_ROOT} from "../../src/config.ts"
+import {runScript} from "../../src/adapter.ts"
 import {createPermissionHooks} from "../../src/permission-hooks.ts"
 import {createMonitor} from "../../src/permissions/monitor.ts"
 
@@ -108,10 +109,18 @@ test("only an answered one-time preliminary question for this exact input counts
   assert.equal(requests.length,2)
 })
 
+test("a guard closing stdin before consuming the payload fails closed", async t => {
+  const {root} = fixture(t)
+  const file = join(root,"early.sh")
+  writeFileSync(file,"exec 0<&-\nexit 0\n")
+  const result = await runScript(file,{cwd:root,input:"x".repeat(4*1024*1024)})
+  assert.notEqual(result.code,0)
+})
+
 test("invalid results and branch failures block before confirmation", async t => {
   const {ctx,options,root,requests} = fixture(t)
   mkdirSync(join(root,"scripts"))
-  const script = (name,body) => writeFileSync(join(root,"scripts",name+".sh"),body)
+  const script = (name,body) => writeFileSync(join(root,"scripts",name+".sh"),"cat >/dev/null\n"+body)
   const {before} = createPermissionHooks(ctx,{...options,pluginRoot:root})
   script("branch_guard","exit 0")
   for (const body of ["exit 1","exit 2","echo broken","echo '{}'"]) {

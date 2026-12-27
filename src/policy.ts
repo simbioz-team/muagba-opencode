@@ -166,6 +166,9 @@ function runPolicy(script: string, input: string, cwd: string,
       stdio: ["pipe", "pipe", "pipe"],
     })
     let stdout = ""
+    let inputFailed = false
+    child.stdin.on("error", () => { inputFailed = true })
+    child.stderr.resume()
     const timer = setTimeout(() => child.kill("SIGKILL"), 15_000)
     child.stdout.on("data", (chunk) => (stdout += String(chunk)))
     child.on("error", () => {
@@ -174,7 +177,7 @@ function runPolicy(script: string, input: string, cwd: string,
     })
     child.on("close", (code) => {
       clearTimeout(timer)
-      resolve({ code: code ?? 1, stdout })
+      resolve({ code: inputFailed ? 1 : code ?? 1, stdout })
     })
     child.stdin.end(input)
   })

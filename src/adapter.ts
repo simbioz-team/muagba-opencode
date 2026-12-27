@@ -29,6 +29,8 @@ export function runScript(script: string, options: RunOptions): Promise<RunResul
     let stdout = ""
     let stderr = ""
     let timedOut = false
+    let inputFailed = false
+    child.stdin.on("error", () => { inputFailed = true })
     const timer =
       options.timeoutMs && options.timeoutMs > 0
         ? setTimeout(() => {
@@ -45,7 +47,7 @@ export function runScript(script: string, options: RunOptions): Promise<RunResul
     })
     child.on("close", (code) => {
       if (timer) clearTimeout(timer)
-      resolve({ code: code ?? 1, stdout, stderr, timedOut })
+      resolve({ code: inputFailed ? 1 : code ?? 1, stdout, stderr, timedOut })
     })
     // Do not write an empty buffer to a short-lived check that already closed stdin.
     child.stdin.end(options.input)
