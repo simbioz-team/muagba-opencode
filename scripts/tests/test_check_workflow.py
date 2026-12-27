@@ -142,6 +142,26 @@ def test_index_change_is_not_hidden_by_unstaged_undo(check_project):
     assert evidence_key(check_project, configuration, args, ["test_sample.py"]) != key
 
 
+def test_committed_change_is_not_hidden_by_staged_undo(check_project):
+    root = check_project
+    configure_check_project(root, {"test": check_command("-c", "pass")})
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid", *args], cwd=root,
+        ).decode().strip()
+
+    base = git("rev-parse", "HEAD")
+    file = root / "test_sample.py"
+    original = file.read_bytes()
+    file.write_bytes(original + b"\n# committed\n")
+    git("add", file)
+    git("commit", "-qm", "change")
+    file.write_bytes(original)
+    git("add", file)
+    assert changed_files(root, base) == ["test_sample.py"]
+
+
 def test_evidence_reuse_only_accepts_current_successes(tmp_path):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     subprocess.run(
@@ -355,6 +375,92 @@ def test_empty_applicable_plan_is_not_reported_as_passed(check_project, tmp_path
     assert (read_report(report)["status"], read_report(report)["checks"]) == ("not_applicable", [])
 
 
+def test_symbolic_link_to_external_input_is_not_filtered_by_git_paths(check_project, tmp_path):
+    root = check_project
+    target = tmp_path / "outside.txt"
+    target.write_text("before")
+    (root / "alias.txt").symlink_to(target)
+    configure_check_project(root, {"outside": check_command(
+        "-c", "pass", paths=["src/**"], inputs={"files": ["alias.txt"]},
+    )})
+    target.write_text("after")
+    result = cli(root, "--base", "HEAD", "--explain-json")
+    plan = json.loads(result.stdout)
+    assert result.returncode == 0 and plan["changed"] == []
+    assert [(entry["check"], entry["reason"]) for entry in plan["checks"]] == [("outside", "external-input")]
+
+
+def test_a_check_creating_a_new_input_invalidates_the_executed_plan(check_project, tmp_path):
+    root = check_project
+    configure_check_project(root, {
+        "first": check_command("-c", "open('new.py','w').close()"),
+        "second": check_command("-c", "raise SystemExit(4)", paths=["*.py"]),
+    })
+    report = tmp_path / "report.json"
+    result = cli(root, "--base", "HEAD", "--report", report)
+    data = read_report(report)
+    assert result.returncode == 1 and data["status"] == "invalidated"
+    assert data["key"] is None and [entry["check"] for entry in data["checks"]] == ["first"]
+
+
+def test_missing_declared_dependency_does_not_execute_the_command(check_project, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(shutil.which("git"))
+    configure_check_project(check_project, {"external": check_command(
+        "-c", "open('ran', 'w').close()", requires=["opencode"],
+    )})
+    env = {**os.environ, "PATH": str(bin_dir)}
+    for opts in ([], ["--report", tmp_path / "report.json"]):
+        result = cli(check_project, *opts, env=env)
+        assert result.returncode == 1 and "Недоступны зависимости: opencode" in result.stderr.decode()
+        assert not (check_project / "ran").exists()
+    data = read_report(tmp_path / "report.json")
+    assert data["status"] == data["checks"][0]["outcome"] == "unavailable"
+
+
+def test_missing_optional_dependency_is_recorded_without_blocking(check_project, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(shutil.which("git"))
+    configure_check_project(check_project, {
+        "required": check_command("-c", "pass"),
+        "advice": check_command("-c", "raise SystemExit(4)", severity="warning", requires=["opencode"]),
+    })
+    report = tmp_path / "report.json"
+    result = cli(check_project, "--report", report, env={**os.environ, "PATH": str(bin_dir)})
+    data = read_report(report)
+    assert result.returncode == 0 and data["status"] == "passed"
+    assert [(entry["check"], entry["outcome"]) for entry in data["checks"]] == [
+        ("required", "passed"), ("advice", "unavailable"),
+    ]
+
+
+def test_changed_declared_input_invalidates_a_successful_command(check_project, tmp_path):
+    configure_check_project(check_project, {"stable": check_command(
+        "-c", "from pathlib import Path; Path('local/input').write_text('after')",
+        inputs={"files": ["local/input"]},
+    )})
+    (check_project / "local").mkdir()
+    (check_project / "local/input").write_text("before")
+    report = tmp_path / "report.json"
+    result = cli(check_project, "--report", report)
+    data = read_report(report)
+    assert result.returncode == 1 and data["status"] == "invalidated"
+    assert data["checks"][0]["outcome"] == "invalidated" and data["key"] is None
+
+
+def test_documents_alone_do_not_confirm_readiness(check_project, tmp_path):
+    configure_check_project(check_project, {
+        "docs": check_command("-c", "pass", kind="documentation"),
+    }, workflow={"merge_to_develop": {"group": "test", "scope": "affected"}})
+    report = tmp_path / "report.json"
+    result = cli(check_project, "--report", report, event="merge_to_develop")
+    data = read_report(report)
+    assert result.returncode == 1 and data["status"] == "not_configured"
+    assert data["checks"][0]["outcome"] == "passed" and not data["key"]
+
+
 def test_portable_profile_without_commands_is_not_configured(check_project, tmp_path):
     root = check_project
     defaults = root / ".muagba/defaults/checks"
@@ -391,6 +497,7 @@ def test_pr_status_uses_merge_candidate_not_branch_head(check_project, tmp_path)
     root = check_project
     configure_check_project(root, {"combined": check_command(
         "-c", "from pathlib import Path; assert not (Path('head.txt').exists() and Path('base.txt').exists())",
+        kind="test",
     )}, workflow={"merge_to_develop": {"group": "test", "scope": "affected"}})
 
     def git(*args):
@@ -404,12 +511,15 @@ def test_pr_status_uses_merge_candidate_not_branch_head(check_project, tmp_path)
     git("add", "base.txt")
     git("commit", "-qm", "base change")
     base = git("rev-parse", "HEAD")
+    git("init", "--bare", "-q", str(tmp_path / "remote"))
+    git("remote", "add", "origin", str(tmp_path / "remote"))
+    git("push", "origin", base + ":refs/heads/develop")
     git("switch", "-qc", "task", initial)
     (root / "head.txt").touch()
     git("add", "head.txt")
     git("commit", "-qm", "task change")
     head = git("rev-parse", "HEAD")
-    args = ("--base", base, "--pr-head", head)
+    args = ("--base", base, "--pr-head", head, "--pr-base-branch", "develop")
     report = tmp_path / "report.json"
     assert cli(root, *args, event="merge_to_develop").returncode == 2
     git("switch", "candidate-base")
@@ -421,6 +531,13 @@ def test_pr_status_uses_merge_candidate_not_branch_head(check_project, tmp_path)
     assert (data["base"], data["prHead"], data["head"], data["changed"]) == (base, head, candidate, ["head.txt"])
     assert data["checks"][0]["outcome"] == "failed"
     assert cli(root, "--base", initial, "--pr-head", head, event="merge_to_develop").returncode == 2
+    git("switch", "-qc", "advanced-base", base)
+    git("commit", "--allow-empty", "-qm", "advance base")
+    git("push", "origin", "HEAD:refs/heads/develop")
+    git("switch", "candidate-base")
+    stale = cli(root, *args, "--report", report, event="merge_to_develop")
+    assert stale.returncode == 2 and "База PR develop изменилась" in stale.stderr.decode()
+    assert read_report(report)["checks"] == []
 
 
 def test_published_entry_uses_same_plan_as_explicit_events(check_project):
@@ -469,6 +586,16 @@ def test_diagnostics_reads_yaml_and_never_falls_back_on_corruption(check_project
     (check_project / ".muagba/defaults/checks/groups.yaml").write_text("wrong: []\n")
     verdict = pr_check_levels(Ctx(check_project))
     assert verdict.verdict == "fail" and "план YAML недоступен" in verdict.detail
+
+
+def test_diagnostics_of_existing_yaml_with_no_manual_event(check_project):
+    from scripts.setup_state import Ctx, pr_check_levels
+
+    configure_check_project(check_project, {"old-tests": check_command("-m", "pytest")},
+                            workflow={"scheduled": {"group": "test", "scope": "all"}})
+    (check_project / ".venv").symlink_to(ROOT / ".venv", target_is_directory=True)
+    verdict = pr_check_levels(Ctx(check_project))
+    assert (verdict.verdict, verdict.detail) == ("ok", "план YAML: old-tests")
 
 
 @pytest.mark.parametrize("missing", ["opencode", "tag"])

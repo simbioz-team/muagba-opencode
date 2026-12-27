@@ -18,7 +18,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile
 import time
 
 from src.configuration.manifest import read_project_configuration, read_project_manifest
-from src.checks.plan import comparison_revision, decisions, git, NON_UTF8, pr_candidate
+from src.checks.plan import CODE_KINDS, PR_EVENTS, comparison_revision, decisions, git, NON_UTF8, pr_candidate
 from src.checks.plan import select_checks as select_checks
 
 
@@ -75,7 +75,8 @@ def changed_files(root, base, artifacts=(), *, candidate=None):
     if candidate:
         data = git(root, *diff, base, candidate, "--").split(b"\0")
     else:
-        data = git(root, *diff, base, "--").split(b"\0")
+        data = git(root, *diff, base, "HEAD", "--").split(b"\0")
+        data += git(root, *diff, base, "--").split(b"\0")
         data += git(root, *diff, "--cached", base, "--").split(b"\0")
         data += list(untracked_paths(root, artifacts))
     paths = set(filter(None, data))
@@ -90,6 +91,15 @@ def untracked_paths(root, artifacts=()):
     return [name for name in filter(None, paths.split(b"\0")) if root / os.fsdecode(name) not in excluded]
 
 
+def dependency_available(root, name):
+    if name == "python":
+        python = root / ".venv/bin/python"
+        return python.is_file() and os.access(python, os.X_OK)
+    if name == "node":
+        return shutil.which("node") is not None and (root / "node_modules").is_dir()
+    return shutil.which(name) is not None
+
+
 def run_checks(root, configuration, selected, reused=None, dependency_keys=None, inputs=None, redact=str):
     reused = reused or {}
     dependency_keys = dependency_keys or {}
@@ -98,8 +108,9 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None,
     for name in selected:
         check = configuration["checks"][name]
         dependencies = {key: dependency_keys.get(key) for key in check.get("requires", [])}
+        missing = [key for key in dependencies if not dependency_available(root, key)]
         input_key = inputs.get(name)
-        if (check.get("reuse", True) and name in reused
+        if (not missing and check.get("reuse", True) and name in reused
                 and all(dependencies.values()) and reused[name]["dependencies"] == dependencies
                 and (name not in inputs or input_key is not None) and reused[name].get("inputs_key") == input_key
                 and reused[name]["blocking"] == (check["severity"] == "blocking")):
@@ -117,6 +128,8 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None,
         with (nullcontext(None) if private else TemporaryFile()) as output:
             reason = None
             try:
+                if missing:
+                    raise FileNotFoundError("Недоступны зависимости: " + ", ".join(missing))
                 status = subprocess.run(
                     check["command"], cwd=root, timeout=check["timeout"], check=False,
                     stdout=subprocess.DEVNULL if output is None else output, stderr=subprocess.STDOUT,
@@ -127,7 +140,11 @@ def run_checks(root, configuration, selected, reused=None, dependency_keys=None,
             except (OSError, subprocess.TimeoutExpired) as exc:
                 status = None
                 outcome = "unavailable"
-                if not private:
+                if missing:
+                    reason = str(exc)
+                    if not private:
+                        print(reason, file=sys.stderr)
+                elif not private:
                     print(exc, file=sys.stderr)
                     reason = str(exc)
                 elif isinstance(exc, subprocess.TimeoutExpired):
@@ -336,6 +353,15 @@ def write_report(path, report):
             temporary.unlink(missing_ok=True)
 
 
+def paths_for_plan(root, args, artifacts, candidate):
+    if not args.changed:
+        return changed_files(root, args.base, artifacts, candidate=candidate)
+    try:
+        return args.changed.read_bytes().decode("utf-8", errors="surrogateescape").splitlines()
+    except OSError:
+        return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -344,6 +370,7 @@ def main(argv=None):
     mode.add_argument("--entry", choices=("manual", "turn", "ready"), help="Штатная точка входа")
     parser.add_argument("--base")
     parser.add_argument("--pr-head", help="Полный SHA головы PR; проверить, что HEAD соответствует кандидату")
+    parser.add_argument("--pr-base-branch", help="Сверить SHA базы PR с текущей веткой на origin")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--changed", type=Path, help="Список затронутых путей, по одному на строку")
     plan = parser.add_mutually_exclusive_group()
@@ -359,6 +386,7 @@ def main(argv=None):
     report = {
         "event": args.event, "level": args.level, "base": args.base, "head": None, "changed": None,
         "prHead": args.pr_head,
+        "prBaseBranch": args.pr_base_branch,
         "key": None, "checks": [], "status": "running", "reason": None,
     }
     protected_values = set(shared_environment().values()) if report_path else set()
@@ -376,26 +404,30 @@ def main(argv=None):
         configuration, sources = configuration_layers(root)
         if args.entry:
             args.event = {"manual": "manual", "turn": "agent_turn_completed", "ready": "task_completed"}[args.entry]
+            if args.entry == "manual" and "manual" not in configuration["workflow"]:
+                # Для установленного профиля до добавления отдельного ручного события.
+                args.event = "scheduled"
             if args.entry != "manual" and not args.base and not args.changed:
                 args.base = configuration["config"].get("comparisonBase")
         candidate = None
         if args.pr_head is not None:
             if args.changed:
                 raise ValueError("Список путей PR определяется кандидатом, --changed недопустим")
-            candidate = pr_candidate(root, args.event, args.base, args.pr_head)
+            candidate = pr_candidate(root, args.event, args.base, args.pr_head, args.pr_base_branch)
+        elif args.pr_base_branch is not None:
+            raise ValueError("--pr-base-branch требует --pr-head")
         if args.base and not candidate:
             args.base = comparison_revision(root, args.base, allow_unavailable=bool(args.entry))
-        if args.changed:
-            try:
-                changed = args.changed.read_bytes().decode("utf-8", errors="surrogateescape").splitlines()
-            except OSError:
-                changed = None
-        else:
-            changed = changed_files(root, args.base, artifacts, candidate=candidate)
-        group, scope, entries = decisions(configuration, args.event, args.level, changed)
+        changed = paths_for_plan(root, args, artifacts, candidate)
+        selection = decisions(configuration, args.event, args.level, changed, root)
+        group, scope, entries = selection
         selected = [entry["check"] for entry in entries if entry["selected"]]
         required = sorted({item for entry in entries if entry["selected"] for item in entry["requires"]})
         configured = bool(configuration["checks"])
+        code_configured = any(
+            entry["kind"] in CODE_KINDS and configuration["checks"][entry["check"]]["severity"] == "blocking"
+            for entry in entries
+        )
         report.update(event=args.event, base=args.base, changed=changed, group=group, scope=scope)
         if args.list:
             print("\n".join(selected))
@@ -410,11 +442,12 @@ def main(argv=None):
             head = candidate or comparison_revision(root, "HEAD", allow_unavailable=True)
             print(json.dumps({
                 "project": str(root), "head": head,
-                "prHead": args.pr_head, "event": args.event, "level": args.level,
+                "prHead": args.pr_head, "prBaseBranch": args.pr_base_branch, "event": args.event, "level": args.level,
                 "group": group, "scope": scope, "base": args.base,
                 "changeList": str(args.changed) if args.changed else None,
                 "changed": changed, "checks": entries, "requires": required, "sources": sources,
                 "status": "planned" if configured else "not_configured",
+                "codeConfigured": code_configured,
             }, indent=2))
             return 0
         if not configured:
@@ -425,6 +458,8 @@ def main(argv=None):
         if changed and any(NON_UTF8.search(path) for path in changed):
             print("В списке есть путь не в UTF-8; используется вся группа проверок.", flush=True)
         key = None
+        start_head = candidate or comparison_revision(root, "HEAD", allow_unavailable=True)
+        local_paths = None if candidate else changed_files(root, start_head, artifacts)
         if report_path or reuse_path:
             head = candidate.encode("ascii") if candidate else git(root, "rev-parse", "HEAD")
             report["head"] = head.decode("ascii").strip()
@@ -434,21 +469,48 @@ def main(argv=None):
             name: configuration["checks"][name]["inputs"] for name in selected
             if configuration["checks"][name].get("inputs")
         }
-        inputs = {name: check_inputs_key(root, declaration) for name, declaration in declarations.items()} if key else {}
+        inputs = {name: check_inputs_key(root, declaration) for name, declaration in declarations.items()}
         protected_values.update(
             os.environ.get(variable) for declaration in declarations.values() for variable in declaration.get("env", [])
         )
         records = run_checks(root, configuration, selected, matching_successes(previous, key), dependencies, inputs, redact)
+        for record in records:
+            if record["outcome"] != "passed":
+                continue
+            name = record["check"]
+            if ((name in inputs and check_inputs_key(root, declarations[name]) != inputs[name])
+                    or any(not dependency_available(root, item) for item in record["dependencies"])):
+                message = "Объявленные входы или зависимости изменились во время прогона"
+                record.update(outcome="invalidated", code=None, reason=message)
+                print(f"{name}: {message}", file=sys.stderr)
         blocking = {record["outcome"] for record in records if record["blocking"]}
-        status = "failed" if "failed" in blocking else "unavailable" if "unavailable" in blocking else (
-            "passed" if selected else "not_applicable"
-        )
+        status = next((outcome for outcome in ("failed", "unavailable", "invalidated") if outcome in blocking),
+                      "passed" if selected else "not_applicable")
         if not selected:
             print("Нет применимых проверок.")
-        if candidate and pr_candidate(root, args.event, args.base, args.pr_head) != candidate:
+        if candidate and pr_candidate(root, args.event, args.base, args.pr_head, args.pr_base_branch) != candidate:
             raise ValueError("Кандидат PR изменился во время проверки")
+        reason = None
+        if not candidate:
+            final_head = comparison_revision(root, "HEAD", allow_unavailable=True)
+            final_config = load_configuration(root)
+            final_changed = paths_for_plan(root, args, artifacts, candidate)
+            if (final_head != start_head or final_config != configuration or final_changed != changed
+                    or changed_files(root, final_head, artifacts) != local_paths
+                    or decisions(final_config, args.event, args.level, final_changed, root) != selection):
+                status = "invalidated"
+                reason = "Выбор проверок или состояние рабочего дерева изменились во время прогона"
+        if (status in ("passed", "not_applicable") and
+                (args.level or args.event in ("task_completed", *PR_EVENTS)) and not code_configured):
+            status = "not_configured"
+            reason = "В группе готовности не настроена блокирующая проверка кода"
+        if reason:
+            print(reason, file=sys.stderr)
         if report_path:
-            write_report(report_path, {**report, "status": status, "key": key, "checks": records})
+            write_report(report_path, {
+                **report, "status": status, "key": key if status in ("passed", "failed", "unavailable") else None,
+                "checks": records, "reason": reason,
+            })
         return int(status not in ("passed", "not_applicable"))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         if report_path:

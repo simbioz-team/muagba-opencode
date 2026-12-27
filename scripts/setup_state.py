@@ -30,6 +30,7 @@ sys.path.insert(1, str(HERE.parent))
 
 import branch_rules  # noqa: E402
 from runtime_paths import shared_history  # noqa: E402
+from src.checks.plan import CODE_KINDS  # noqa: E402
 from src.checks.profile import has_checks_profile  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -922,7 +923,7 @@ def checks_plan(c: Ctx) -> tuple[dict | None, str] | None:
         try:
             result = subprocess.run(
                 [str(interpreter) if interpreter.is_file() else sys.executable,
-                 "-m", "src.checks.workflow", "--project", str(c.root), "--event", "manual", "--explain-json"],
+                 "-m", "src.checks.workflow", "--project", str(c.root), "--entry", "manual", "--explain-json"],
                 cwd=HERE.parent, capture_output=True, text=True, timeout=15,
             )
             c._checks_plan = (
@@ -941,9 +942,11 @@ def pr_check_levels(c: Ctx) -> V:
         if plan is None:
             return bad(f"план YAML недоступен: {error}", ".muagba/checks/")
         names = [entry["check"] for entry in plan["checks"]
-                 if entry["selected"] and entry["kind"] in ("lint", "types", "test")]
-        return ok("план YAML: " + ", ".join(names)) if names else bad(
-            "в плане YAML нет проверок кода", ".muagba/checks/checks.yaml: задать kind lint, types или test")
+                 if entry["selected"] and entry["kind"] in CODE_KINDS]
+        if plan["codeConfigured"]:
+            return ok("план YAML: " + ", ".join(names))
+        return bad("в плане YAML нет блокирующих проверок кода",
+                   ".muagba/checks/checks.yaml: задать kind lint, types, test или browser")
     # Без среза комментариев проверка из одних объяснений, почему тесты пока
     # не запускаются, засчитывалась как настроенная: пробы искали слова в
     # сыром тексте. Круг 2 прошёл так четыре пробы Э6 из семи.

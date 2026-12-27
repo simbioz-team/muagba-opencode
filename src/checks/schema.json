@@ -20,7 +20,7 @@
           "timeout": { "type": "integer", "minimum": 1 },
           "severity": { "enum": ["blocking", "warning", "informational"] },
           "reuse": { "type": "boolean" },
-          "kind": { "enum": ["lint", "types", "test", "browser", "codes"] },
+          "kind": { "enum": ["lint", "types", "test", "browser", "codes", "documentation"] },
           "paths": { "type": "array", "items": { "type": "string" } },
           "requires": {
             "type": "array",

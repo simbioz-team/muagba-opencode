@@ -44,7 +44,7 @@ jobs:
             develop) event=merge_to_develop ;;
             *) echo "Для PR в $BASE_REF не задано событие проверок" >&2; exit 2 ;;
           esac
-          plan=$(./.opencode/check.sh --event "$event" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --explain-json)
+          plan=$(./.opencode/check.sh --event "$event" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF" --explain-json)
           printf '%s\n' "$plan"
           printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
           npm=$(python3 -c 'import json, sys; print(json.dumps("node" in json.load(sys.stdin)["requires"]))' <<< "$plan")
@@ -72,10 +72,11 @@ jobs:
       - name: Выполнение проверок
         env:
           EVENT: ${{ steps.plan.outputs.event }}
+          BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          ./.opencode/check.sh --event "$EVENT" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --report .muagba/runtime/checks/ci.json
+          ./.opencode/check.sh --event "$EVENT" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF" --report .muagba/runtime/checks/ci.json
 
       - name: Доказательства проверок
         if: always()

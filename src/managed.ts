@@ -318,7 +318,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     try {
       before = treeState(location)
       inputs = gateInputs(location)
-      result = await runGate(location, "SubagentStop",
+      result = await runGate(location, "Ready",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
       unchanged = result.ok && !!inputs && gateInputs(location) === inputs
       after = treeState(location)
