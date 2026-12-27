@@ -67,7 +67,8 @@ patterns:
   gitGrep: {"source":"^git grep (?:-[nliEFw]+ )*(?:[\\w.]+|'(?!-)[^'\\r\\n]+')(?: [\\w][\\w./-]*)?(?: --(?: (?:[\\w.][\\w./-]*|'[\\w][\\w./*()[\\]-]*'))+)?$"}
   gitFiles: {"source":"^git ls-files(?: (?:'(?![-/])[\\w.*/-]+'|[^ ']+))*$"}
   mergeTree: {"source":"^git merge-tree --write-tree --name-only (?:HEAD|[\\da-f]{7,64}) (?:[\\da-f]{7,64}|(?:feature|fix)\\/[\\w.-]+)$"}
-  pytestEnvironment: {"source":"^env (?:PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 )?PYTHONDONTWRITEBYTECODE=1 (python3|\\/[\\w./-]+\\/\\.venv\\/bin\\/python) -m pytest (.+)$"}
+  pytestEnvironment: {"source":"^env (?:PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 )?PYTHONDONTWRITEBYTECODE=1 ([\\w.-]+|\\/[\\w./-]+) -m pytest (.+)$"}
+  pytestExecutable: {"source":"^(?:python3|\\./\\.venv/bin/python)$"}
   printenv: {"source":"^printenv(?: (?:UV_PROJECT_ENVIRONMENT|UV_CACHE_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|VIRTUAL_ENV|PYTHONPATH|PYTHONHOME|PATH|HOME|PWD|SHELL|LANG|LC_ALL|TMPDIR|XDG_(?:CACHE|DATA|CONFIG)_HOME))+$"}
   uv: {"source":"^uv (?:--version|version|python (?:find|list)|cache dir|pip list|pip check)$"}
   uvRun: {"source":"^uv run (?:--(?:no-sync|locked)(?: --directory ([\\w./-]+))?|--directory ([\\w./-]+) --(?:no-sync|locked)) ((?:python3? (?:-B )?-m )?pytest|ruff check|mypy)(?: (.+))?$"}

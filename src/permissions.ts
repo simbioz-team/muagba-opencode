@@ -3,7 +3,7 @@ import { fallbackOffset, permissionMatches } from "./policy.ts"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 import { homedir } from "node:os"
 import { readConfiguration } from "./configuration/index.ts"
 import schema from "./permissions/legacy/policy.schema.json" with { type: "json" }
@@ -163,7 +163,8 @@ function inspectionGrant(command: string) {
 function inside(root: string, path: string) {
   try {
     const target = realpathSync(resolve(root, path))
-    return target === root || target.startsWith(root + "/")
+    return (target === root || target.startsWith(root + "/")) &&
+      !protectedOperand(path) && !protectedOperand(relative(root,target))
   } catch { return false }
 }
 
@@ -205,7 +206,7 @@ function projectChmod(root: string, command: string, cwd: string) {
     const recursive = /^chmod +(?:-[vcf]+ +)*-[Rvcf]*R/.test(command)
     return words.every(word => {
       const path = word.replace(/^['"]|['"]$/g,"")
-      if (path.startsWith("-") || path.split("/").includes(".git")) return false
+      if (path.startsWith("-") || rx.protectedPath.test(path) || path.split("/").includes(".git")) return false
       // Resolve before normalizing "..": a symlink can change its meaning.
       const raw = path.startsWith("/") ? path : `${cwd}/${path}`
       const actual = realpathSync.native(raw)
@@ -349,8 +350,8 @@ function venvMetadata(root:string, stage:string) {
 // Resource counters only, never process environments or full argv.
 function counters(cmd:string) {
   const ps = /^ps -eo ([a-z=,]+)(?: --sort=-?([a-z]+))?$/.exec(cmd)
-  return !!ps && [...ps[1].split(","),ps[2] ?? "pid"].every(field =>
-    rx.processField.test(field))
+  return !!ps && ps[1].split(",").every(field => rx.processField.test(field)) &&
+    (!ps[2] || rx.processField.test(ps[2]))
 }
 
 function ruffFiles(root:string, paths:string[]) {
@@ -365,7 +366,7 @@ function ruffFiles(root:string, paths:string[]) {
         paths.push(path.replace(group[0],item))
       }
     } else {
-      if (!rx.ruffFile.test(path)) return false
+      if (!rx.ruffFile.test(path) || rx.protectedPath.test(path)) return false
       try {
         const file = resolve(root,path)
         if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return false
@@ -418,7 +419,13 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
     return hasAccess("mergeTree",role)
   if (stage.startsWith("env ")) {
     const env = rx.pytestEnvironment.exec(stage)
-    if (!env || (env[1] !== "python3" && env[1] !== join(projectRoot(root),".venv/bin/python"))) return false
+    if (!env) return false
+    if (env[1].includes("/")) {
+      const base = projectRoot(root)
+      const executable = relative(base,env[1])
+      if (!rx.pytestExecutable.test("./"+executable) || env[1] !== join(base,executable) ||
+          !env[1].startsWith(base+"/") || rx.protectedPath.test(executable)) return false
+    } else if (!rx.pytestExecutable.test(env[1])) return false
     return diagnosticStage(policy,role,"uv run --no-sync pytest "+env[2],root)
   }
   if (stage.startsWith("ls ") && venvMetadata(root,stage)) return true
@@ -442,7 +449,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
       }
       if (rx.testOptions.test(arg)) continue
       if (!/^[\w.][\w./-]*(?:::\w+)*$/.test(arg) || arg.includes("..") ||
-          !inside(root,resolve(root,dir,arg.split("::")[0]))) return false
+          !inside(root,join(dir,arg.split("::")[0]))) return false
     }
     return true
   }
@@ -552,7 +559,12 @@ export function inspectionCommand(raw: string, root: string): boolean {
     if (!m) return false
     try {
       const remotes = execFileSync("git",["-C",root,"remote"],{encoding:"utf8",timeout:3000}).split("\n")
-      return remotes.includes(m[1] ?? "origin")
+      if (m[1]) return remotes.includes(m[1])
+      // Git resolves the implicit remote locally; --get-url never contacts it.
+      const url = (...args:string[]) => execFileSync("git",["-C",root,"ls-remote","--get-url",...args],
+        {encoding:"utf8",timeout:3000,stdio:["ignore","pipe","ignore"]}).trimEnd()
+      const implicit = url()
+      return !!implicit && remotes.some(name => name && url(name) === implicit)
     } catch { return false }
   }
   if (/[|~]|\.\./.test(cmd)) return false
@@ -701,7 +713,7 @@ export function projectPython(policy:Policy, role:string, command:string, main:s
   const roots = policy.profiles.filter(p => p.roles.includes(role) &&
     (unit ? !flag || p.unittestFlags?.includes(flag) : inline && !flag && p.inheritPython))
     .flatMap(p => p.unittestRoots ?? [])
-  if (!roots.length || (source && !roots.includes(source))) return
+  if (!roots.length || (source && (!roots.includes(source) || rx.protectedPath.test(source)))) return
   try {
     if (realpathSync.native(cwd) !== cwd || projectRoot(cwd) !== main) return
     const root = source ? join(cwd,source) : cwd
@@ -718,7 +730,8 @@ export function projectPython(policy:Policy, role:string, command:string, main:s
       const module = rx.testModule.exec(target)
       if (!module) return
       const file = join(root,module[1].replaceAll(".","/")+".py")
-      if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return
+      if (rx.protectedPath.test(relative(cwd,file)) ||
+          realpathSync.native(file) !== file || !lstatSync(file).isFile()) return
     }
     return inner
   } catch { return }
@@ -763,7 +776,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   if (/^git worktree add\b/.test(cmd)) {
     if (!daytime("worktreeAdd",night) || !hasAccess("worktreeAdd",role)) return true
     const add = rx.worktreeAdd.exec(cmd)
-    if (!add || cmd.slice(17).replace("../","").includes("..")) return true
+    if (!add || rx.protectedPath.test(add[1]) || cmd.slice(17).replace("../","").includes("..")) return true
     const target = resolve(root,add[1])
     try {
       const parent = dirname(target)

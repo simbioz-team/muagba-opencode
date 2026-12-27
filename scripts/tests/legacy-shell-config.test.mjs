@@ -9,6 +9,45 @@ import { parse, stringify } from "yaml"
 const repo = resolve(import.meta.dirname, "../..")
 const policy = {version: 1, profiles: []}
 
+test("V1: configured paths apply to staging, Ruff and test runners", async t => {
+  for (const changed of [false,true]) {
+    const {needsApproval} = await fixture(t,changed ? {shell({patterns}) {
+      patterns.protectedPath.source = "README|branch_rules"
+    }} : {})("permissions")
+    for (const cmd of ["git add README.md","ruff format scripts/branch_rules.py",
+      "uv run --no-sync pytest scripts/branch_rules.py","uv run --no-sync pytest scripts/branch_rules.py::test"])
+      assert.equal(needsApproval(policy,"build",cmd,repo,false),changed,cmd)
+  }
+})
+
+test("V1: ps validates only requested fields", async t => {
+  const {needsApproval} = await fixture(t,{shell({patterns}) {
+    patterns.processField.source = "^user$"
+  }})("permissions")
+  for (const [args,expected] of [["user",false],["user --sort=user",false],["user --sort=pid",true],["pid",true]])
+    assert.equal(needsApproval(policy,"reviewer","ps -eo "+args,repo,true),expected,args)
+})
+
+test("V1: pytest executable is selected by policy within the current project", async t => {
+  const root = mkdtempSync(join(tmpdir(),"pytest-policy-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync("git",["init","-q",root])
+  for (const changed of [false,true]) {
+    const {needsApproval} = await fixture(t,changed ? {shell({patterns}) {
+      patterns.pytestExecutable.source = "^python3$"
+    }} : {})("permissions")
+    const ask = bin => needsApproval(policy,"build",`env PYTHONDONTWRITEBYTECODE=1 ${bin} -m pytest -q`,root,true)
+    assert.equal(ask("python3"),false)
+    assert.equal(ask(join(root,".venv/bin/python")),changed)
+    assert.equal(ask(join(root,"python3")),true)
+    assert.equal(ask("/another/.venv/bin/python"),true)
+  }
+  const {inspectionCommand} = await fixture(t)("permissions")
+  assert.equal(inspectionCommand("git ls-remote",root),false)
+  execFileSync("git",["-C",root,"remote","add","origin","../local"])
+  assert.equal(inspectionCommand("git ls-remote",root),true)
+})
+
 test("V1: read-only Ruff modes and Docker input flags come from the distribution", async t => {
   const root = mkdtempSync(join(tmpdir(),"ruff-policy-"))
   t.after(()=>rmSync(root,{recursive:true,force:true}))

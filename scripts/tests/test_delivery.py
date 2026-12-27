@@ -72,6 +72,14 @@ test ! -f bad
         shutil.copytree(ROOT / "template", plugin / "template")
         return plugin
 
+    def test_missing_configured_remote_only_blocks_publication(self):
+        self.cmd("git", "remote", "rename", "origin", "upstream")
+        task = self.task(1)
+        self.cmd("./.opencode/land", self.target, task)
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD^2"), task.split("@")[1])
+        self.cmd("./.opencode/push-branch", "--final", fail=True)
+        self.assertFalse(self.cmd("git", "ls-remote", "upstream"))
+
     def test_unknown_remote_head_only_blocks_publication(self):
         plugin = self.custom_plugin()
         policy = plugin / "scripts/git-publication.json"

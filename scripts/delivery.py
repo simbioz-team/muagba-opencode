@@ -106,12 +106,9 @@ def deliver(rules, target, branches, final, dry):
     require(delivery_target(rules, target) and git("branch", "--show-current") == target,
             "запусти из дерева разрешённого приёмника")
     remote = config.get("remote")
-    if remote:
-        remotes = git("remote").splitlines()
-        if not remotes:
-            remote = None
-        else:
-            require(remote in remotes, f"нет remote {remote}")
+    remotes = git("remote").splitlines() if remote else []
+    if not remotes:
+        remote = None
     limit = config.get("pushEveryTasks", rules.publication["pushEveryTasks"])
     ref = "refs/heads/" + target
     store = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "muagba-delivery"
@@ -144,6 +141,7 @@ def deliver(rules, target, branches, final, dry):
                 f"порог {limit}: раздели группу у границы публикации")
         publish = remote and (final or len(pending) >= limit)
         if publish:
+            require(remote in remotes, f"нет remote {remote}")
             require(target not in push_protected(rules), f"публикация {target} запрещена")
             check_remote_head(rules, remote, target)
             require(git("remote", "get-url", "--push", "--all", remote).count("\n") == 0,
