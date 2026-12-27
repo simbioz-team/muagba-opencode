@@ -15,14 +15,24 @@ path = sys.argv[1].split(".")
 try:
     cur = json.load(sys.stdin)
 except Exception:
-    sys.exit(0)
+    sys.exit(2 if sys.argv[2] == "guard" else 0)
+if sys.argv[2] == "guard":
+    print("ok:", end="")
 for key in path:
     if not isinstance(cur, dict) or key not in cur:
         sys.exit(0)
     cur = cur[key]
 if cur is not None:
     print(cur if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False))
-' "$1" 2>/dev/null
+' "$1" "${2:-}" 2>/dev/null
+}
+
+# Пустое поле допустимо, пустой ответ парсера — нет.
+guard_get() {
+  local result
+  result=$(jq_get "$1" guard) || return 2
+  [[ "$result" == ok:* ]] || return 2
+  printf '%s' "${result#ok:}"
 }
 
 # guards_off <каталог> — сняты ли ограничения агентов в его репозитории
@@ -43,77 +53,26 @@ project_dir() {
 # агентом. Всё, что проверяет файлы проекта, должно брать её.
 work_dir() {
   local cwd
-  cwd=$(jq_get cwd)
+  if [ "${1:-}" = guard ]; then
+    cwd=$(guard_get cwd) || return 2
+  else
+    cwd=$(jq_get cwd)
+  fi
   printf '%s' "${cwd:-$(project_dir)}"
 }
 
-# Проект, которому принадлежит ФАЙЛ. Поднимаемся от него, пока не найдём
-# .opencode/. Это важнее cwd сессии: правила, действующие на файл, — это
-# правила того проекта, в котором файл лежит. Сессия может настраивать
-# соседний каталог (скил настройки прямо это умеет), и тогда cwd указывает
-# не туда: применялись бы правила чужого проекта, а то и захардкоженные
-# умолчания. Найдено обкаткой.
-#
-# Исключение — каркас в репозитории самой базы (`template/` рядом с
-# `package.json` и `scripts/`). Его `.opencode/protected-paths.txt` — исходник
-# для проектов, а не правила репозитория базы: применённый к самому каркасу,
-# он запрещал править то, что база и выпускает.
-owner_dir() {
-  local d
-  d=$(dirname -- "$1" 2>/dev/null) || return 1
-  while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
-    if [ "$(basename -- "$d")" = template ] && { [ -f "$(dirname -- "$d")/package.json" ] || [ -d "$(dirname -- "$d")/plugins/muagba-base" ]; }; then
-      d=$(dirname -- "$d")
-      continue
-    fi
-    if [ -d "$d/.opencode" ] || [ -e "$d/.git" ] || [ -f "$d/.muagba/manifest.json" ]; then
-      printf '%s' "$d"
-      return 0
-    fi
-    d=$(dirname -- "$d")
-  done
-  return 1
+guard_policy() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/bash_policy.py" "$@"
 }
 
-# Шаблоны защищённых путей проекта, по одному на строку. Молчит, если проект
-# список не завёл: база обязана быть no-op на неподготовленном проекте.
-protected_patterns() {
-  local list="$1/.opencode/protected-paths.txt"
-  cat "$(dirname "${BASH_SOURCE[0]}")/../src/permissions/defaults/policy-paths.txt"
-  if [ ! -f "$list" ] && [ "${2:-}" = "file" ]; then
-    list="$(dirname "${BASH_SOURCE[0]}")/../src/permissions/defaults/protected-paths.txt"
+guard_skips() {
+  if guards_off "$1"; then
+    guard_policy skip
   fi
-  [ -f "$list" ] || return 0
-  while IFS= read -r line; do
-    line="${line%%#*}"; line="${line// /}"
-    [ -n "$line" ] && printf '%s\n' "$line"
-  done < "$list"
 }
 
-# mentions <текст> <шаблон> — встречается ли шаблон как путь, а не как кусок
-# чужого слова. Простой поиск подстроки ловил `os.environ` шаблоном `.env` и
-# отвергал любой heredoc, читающий переменные окружения: исполнители теряли
-# по два прогона, пока не догадывались перейти на Edit. Совпадение считается,
-# только если слева не буква-цифра-подчёркивание, а справа — то же самое, но
-# лишь когда шаблон кончается словарным символом: у `.git/` граница уже стоит
-# своим слэшем, и проверка справа запретила бы `.git/config`.
-mentions() {
-  local rest="$1" pat="$2" before pre post post_matters
-  [ -n "$pat" ] || return 1
-  case "${pat: -1}" in
-    [A-Za-z0-9_]) post_matters=1 ;;
-    *) post_matters=0 ;;
-  esac
-  while [[ "$rest" == *"$pat"* ]]; do
-    before="${rest%%"$pat"*}"
-    pre="${before: -1}"
-    rest="${rest#*"$pat"}"
-    post="${rest:0:1}"
-    [[ "$pre" =~ [A-Za-z0-9_] ]] && continue
-    [ "$post_matters" -eq 1 ] && [[ "$post" =~ [A-Za-z0-9_] ]] && continue
-    return 0
-  done
-  return 1
+guard_enabled() {
+  [[ " $SKIP " != *" $1 "* ]]
 }
 
 # journal_path <cwd или owner_dir> [имя] — общий журнал нужного проекта.

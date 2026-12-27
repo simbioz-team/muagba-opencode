@@ -1,16 +1,74 @@
 import assert from "node:assert/strict"
-import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs"
+import {cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync} from "node:fs"
 import {execFileSync} from "node:child_process"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import test from "node:test"
 import {runInThisContext} from "node:vm"
+import {parse, stringify} from "yaml"
 import {orchestration} from "../../src/orchestration.ts"
 import {route} from "../../src/routing.ts"
 import {managed, directDispatch} from "../../src/managed.ts"
 import {orchestrationDefinitions} from "../../src/orchestration/configuration.ts"
 import {initializeProjectConfiguration} from "../../src/configuration/index.ts"
 import {configurationSetupTool} from "../../src/configuration/setup.ts"
+
+test("legacy policy controls writer isolation and standalone reviewer diagnostics", async t => {
+  const root = mkdtempSync(join(tmpdir(), "role-policy-"))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  for (const dir of ["src", "agents"])
+    cpSync(join(import.meta.dirname, "../..", dir), join(root, dir), {recursive:true})
+  symlinkSync(join(import.meta.dirname, "../../node_modules"), join(root, "node_modules"), "dir")
+  mkdirSync(join(root, "scripts"))
+  const generator = join(root, "scripts/plugin-readers.mjs")
+  cpSync(join(import.meta.dirname, "../plugin-readers.mjs"), generator)
+  execFileSync(process.execPath, [generator])
+  const file = join(root, "src/permissions/legacy/policy.yaml")
+  const text = readFileSync(file, "utf8")
+  const changed = parse(text)
+  changed.readers[changed.readers.indexOf("architect")] = "implementer-light"
+  changed.writers[changed.writers.indexOf("implementer-light")] = "architect"
+  mkdirSync(join(root, "docs"))
+  const check = role => {
+    writeFileSync(join(root,"docs/workflow.md"), `## Кто делает\n\n- **Проверяющий:** ${role} ← агент\n`)
+    return execFileSync("python3", ["-IS", "-c", `
+import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import setup_state as s
+s.HERE = pathlib.Path.cwd() / "scripts"
+print(s.pr_roles_split(s.Ctx(pathlib.Path.cwd())).verdict)
+`, join(import.meta.dirname,"..")], {cwd:root, encoding:"utf8"}).trim()
+  }
+  assert.equal(check("architect"), "ok")
+  writeFileSync(file, stringify(changed))
+  const {select} = await import(join(root, "src/routing.ts"))
+  assert.throws(() => select({kind:"mechanical", risk:["data"]}), /Inconsistent legacy/)
+  assert.throws(() => select({kind:"mechanical", risk:[]}, false, {mechanical:"implementer"}), /Inconsistent legacy/)
+  for (const risk of [[], ["data"]]) {
+    const choice = select({kind:"design", risk})
+    assert.equal(choice.agent, "architect")
+    assert.equal(choice.writer, true)
+  }
+  assert.equal(check("architect"), "fail")
+  execFileSync(process.execPath, [generator, "--build"])
+  assert.equal(check("architect"), "fail")
+  assert.equal(check("implementer-light"), "ok")
+  assert.equal(check("reviewer-deep"), "ok")
+  changed.readers.push("architect")
+  writeFileSync(file, stringify(changed))
+  assert.equal(check("architect"), "fail")
+  const unrestricted = parse(text)
+  unrestricted.readerRules = [{action:"edit", resource:"*", effect:"allow"}]
+  writeFileSync(file, stringify(unrestricted))
+  execFileSync(process.execPath, [generator, "--build"])
+  assert.equal(check("reviewer"), "fail")
+  unrestricted.readerRules = [{action:"*", resource:"*", effect:"deny"}]
+  writeFileSync(file, stringify(unrestricted))
+  execFileSync(process.execPath, [generator, "--build"])
+  assert.equal(check("reviewer"), "ok")
+  rmSync(file)
+  assert.equal(check("reviewer"), "fail")
+})
 
 const catalog = ["cheap","deep"].map(id => ({
   providerID:"p",id,capabilities:{tools:true},variants:[{id:"low"},{id:"high"}],limit:{context:8000},

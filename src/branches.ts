@@ -280,10 +280,38 @@ export type DispatchInput = {
 
 export type DispatchPlan = {
   base?: string
+  taskParent?: string
   feature?: string
   branch?: string
   worktree: string
   rules: LoadedRules
+}
+
+// Shared by dispatch and the delivery check cache. Route validation belongs
+// to the same interpreter used by the installed Git hooks.
+function deliveryParent(projectDir: string, branch: string, base: string, pluginRoot = PLUGIN_ROOT) {
+  const script = join(pluginRoot, "scripts", "branch_rules.py")
+  try {
+    const route = JSON.parse(execFileSync("python3", [script, "--cwd", projectDir, "dispatch-parent", branch],
+      {encoding: "utf8", stdio: ["ignore","pipe","pipe"]}))
+    if (route.base !== base ||
+        (route.taskParent !== null && (typeof route.taskParent !== "string" || !route.taskParent)))
+      throw new BranchRulesError("Некорректный ответ dispatch-parent")
+    return (route.taskParent ?? undefined) as string | undefined
+  } catch (error) {
+    throw new BranchRulesError(`Не удалось проверить маршрут ${branch}: ${String(error)}`)
+  }
+}
+
+export function isDeliveryTask(projectDir: string, branch: string, pluginRoot = PLUGIN_ROOT) {
+  if (!branch) return false
+  try {
+    const {rules, fromProject} = loadRules(projectDir, pluginRoot)
+    return !!(fromProject && rules.delivery && deliveryParent(projectDir, branch, rules.delivery.base, pluginRoot))
+  } catch {
+    // Unknown routes never qualify for reusing a successful check.
+    return false
+  }
 }
 
 /** Ветка и дерево до создания: неверное имя — BranchRulesError. */
@@ -293,7 +321,11 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
 
   let feature = String(input.feature ?? "").trim() || undefined
   if (feature !== undefined) {
-    feature = feature.replace(/^feature\//, "")
+    const template = rules.branches.feature
+    if (template?.endsWith("/<key>")) {
+      const prefix = template.slice(0, -"<key>".length)
+      if (feature.startsWith(prefix)) feature = feature.slice(prefix.length)
+    }
     if (!feature || !new RegExp(`^(?:${rules.key})$`).test(feature)) {
       throw new BranchRulesError(
         `feature '${String(input.feature)}' не ключ задачи: ожидается ${rules.key}`
@@ -331,18 +363,17 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
     )
   }
   let base: string | undefined
+  let taskParent: string | undefined
   if (loaded.fromProject && rules.delivery && branch) {
-    const kind = matchBranch(rules, branch).kind
-    const task = kind === "taskFeature" || kind === "taskFix"
-    if ((!task && !["feature", "short"].includes(kind)) || (given && given !== input.branch))
+    if (given && given !== input.branch)
       throw new BranchRulesError("Ожидается приёмник или локальная ветка задачи")
-    const parent = task ? branch.slice(5, branch.lastIndexOf("/")) : rules.delivery.base
+    taskParent = deliveryParent(input.projectDir, branch, rules.delivery.base, input.pluginRoot)
+    const parent = taskParent ?? rules.delivery.base
     const git = (...args: string[]) => execFileSync("git", ["-C", input.projectDir, ...args],
       {encoding: "utf8", stdio: ["ignore","pipe","pipe"]}).trim()
-    if (task && (git("branch", "--show-current") !== parent ||
-        !["feature","short"].includes(matchBranch(rules, parent).kind)))
+    if (taskParent && git("branch", "--show-current") !== parent)
       throw new BranchRulesError(`Запускай задачу из ${parent}`)
     base = git("rev-parse", "--verify", `refs/heads/${parent}^{commit}`)
   }
-  return { feature, branch, worktree, rules: loaded, base }
+  return { feature, branch, worktree, rules: loaded, base, taskParent }
 }

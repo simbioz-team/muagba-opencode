@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { parseConfiguration, validateConfiguration } from "../configuration/index.ts"
-import { installedPolicyDir, connectionPolicyDir } from "./connection-rules.ts"
+import { installedPolicyDir, connectionPolicyDir, profileFallback, type ProfileMode } from "./connection-rules.ts"
 import { loadLayers } from "./layers.ts"
 import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
@@ -11,8 +11,8 @@ import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { commitChanges, readSafe, type Change } from "./update-store.ts"
 
-export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean}[]
-export type Supply = {version:string; template:string; layers:Map<string,string>; fallbacks:Map<string,string>}
+export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean; projectMode?:ProfileMode}[]
+export type Supply = {version:string; template:string; layers:Map<string,string>; fallbacks:Map<string,string>; modes:Map<string,ProfileMode>}
 type Revision = {version:string; fingerprint:string; files:Record<string,string>; rules:Rule[]}
 type State = {
   revision?:Revision
@@ -48,6 +48,7 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
   const directory = "src/permissions/defaults"
   const layers = new Map<string,string>()
   const fallbacks = new Map<string,string>()
+  const modes = new Map<string,ProfileMode>()
   function source(file:string, fallback:string) {
     const path = `${directory}/${file}.yaml`
     return read(lstatSync(join(plugin,path),{throwIfNoEntry:false}) ? path : `${directory}/${fallback}.yaml`)
@@ -59,13 +60,14 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
     }
   }
   for (const key of ["base","day","night"]) layers.set(key,source(key,"layer"))
-  for (const {kind,name,identity,fallback,canAllow} of inventory) {
+  for (const {kind,name,identity,fallback,canAllow,projectMode} of inventory) {
     if (!identity || !/^[\w-][\w.-]*$/.test(name)) continue
     const key = `${kind === "mcp" ? "mcp" : "plugins"}/${name}`
     if (fallback) fallbacks.set(key,fallback)
+    if (projectMode) modes.set(key,projectMode)
     layers.set(key,`${source(key,kind === "mcp" && canAllow ? "mcp" : "connection").trimEnd()}\nidentity: ${identity}\n`)
   }
-  return {version,template,layers,fallbacks}
+  return {version,template,layers,fallbacks,modes}
 }
 
 // Include project and personal overrides in the approval, never in the report.
@@ -161,7 +163,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       if (!(inert(old) && inert(value)) && JSON.stringify(old) !== JSON.stringify(value)) compatible = false
       const fallback = supply.fallbacks.get(key)
       const pinOnly = value && Object.keys(value).every(k=>k === "version" || k === "identity")
-      const target = fallback === "deny" ? "deny" : pinOnly ? "allow" : "ask"
+      const target = profileFallback(supply.modes.get(key) ?? "none",
+        pinOnly ? "none" : value && (value.ask || value.deny) ? "grouped" : "fixed",
+        fallback === "deny" ? "deny" : "ask")
       const effect = key.startsWith("mcp/") ?
         `Решение MCP по умолчанию: ${fallback ?? "неизвестно"} → ${target}; явные проектные правила сохраняются.` :
         key.startsWith("plugins/") ? "Плагин: без выдачи доверия; действуют только ограничения." :
@@ -173,7 +177,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       {revision:previous,changes:modified,diff,rules:activeTemplate(root,supply.template)} : saved.undo}
   }
   if (active) for (const mode of ["day","night"] as const) loadLayers(root,mode)
-  const id = hash(JSON.stringify([root,raw,delivery,changes,[...supply.fallbacks].sort(),context(root),rollback]))
+  const id = hash(JSON.stringify([root,raw,delivery,changes,[...supply.fallbacks].sort(),[...supply.modes].sort(),context(root),rollback]))
   const count = changes.filter(c=>c.before !== c.after).length
   const paused = !rollback && saved.paused === delivery
   const pending = !!count || !previous || previous.version !== supply.version || !!conflicts.length

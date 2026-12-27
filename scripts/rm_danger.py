@@ -13,26 +13,28 @@
 from __future__ import annotations
 
 import os
-import shlex
 import sys
 
+from bash_policy import POLICY
 from shell_split import segments  # общий разбор: см. shell_split.py
 
-RECURSIVE = {"r", "R"}
-FORCE = {"f"}
+CFG = POLICY["recursive"]
 
-# Цели, для которых рекурсивное удаление почти наверняка катастрофа.
-FATAL_EXACT = {"/", "/*", "~", "~/", "$HOME", "${HOME}", "."}
+
+def recursive_flag(arg: str) -> bool:
+    if arg.startswith("--"):
+        return arg in CFG["long"]
+    return arg.startswith("-") and bool(set(CFG["short"]).intersection(arg[1:]))
 
 
 def fatal_target(parts: list[str]) -> str | None:
     if not parts:
         return None
     name = os.path.basename(parts[0])
-    if name != "rm":
+    if name not in CFG["executables"]:
         return None
 
-    recursive = force = False
+    recursive = False
     targets: list[str] = []
     only_operands = False
     for arg in parts[1:]:
@@ -40,14 +42,8 @@ def fatal_target(parts: list[str]) -> str | None:
             targets.append(arg)
         elif arg == "--":
             only_operands = True
-        elif arg.startswith("--"):
-            if arg == "--recursive":
-                recursive = True
-            elif arg == "--force":
-                force = True
         elif arg.startswith("-") and len(arg) > 1:
-            recursive |= bool(RECURSIVE & set(arg[1:]))
-            force |= bool(FORCE & set(arg[1:]))
+            recursive |= recursive_flag(arg)
         else:
             targets.append(arg)
 
@@ -56,20 +52,19 @@ def fatal_target(parts: list[str]) -> str | None:
 
     for t in targets:
         clean = t.rstrip("/") + "/" if t.endswith("/") and t != "/" else t
-        if t in FATAL_EXACT or clean in FATAL_EXACT:
+        if t in CFG["exact"] or clean in CFG["exact"]:
             return t
         expanded = os.path.expandvars(t)
-        if expanded in FATAL_EXACT:
+        if expanded in CFG["exact"]:
             return t
         # Каталог первого уровня: /usr, /etc, /home — но не /home/user/build
         if t.startswith("/"):
             depth = [p for p in t.strip("/").split("/") if p not in ("", ".")]
-            if len(depth) <= 1:
+            if len(depth) <= CFG["maxDepth"]:
                 return t
         # ~/ без вложенности: ~/ или ~/*
-        if t in ("~/*", "~/."):
+        if t in CFG["literal"]:
             return t
-    _ = force  # -f не делает команду опаснее, только тише
     return None
 
 

@@ -1,25 +1,42 @@
+import { daytime, rx, settings, secretRead } from "./permissions/legacy/settings.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { claudeToolInput, runScript } from "./adapter.ts"
 import { loadRules } from "./branches.ts"
-import { agentDir, guardsOff } from "./config.ts"
+import { agentDir } from "./config.ts"
 import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
+import { deferAtNight, tools } from "./permissions/project-defaults.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
-  verifyInvocation, type Policy, type Rule,
+  verifyInvocation, protectedInvocation, hasAccess, owner, launcher, readerDenied, type Policy, type Rule,
 } from "./permissions.ts"
 import {
   branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand,
   registeredPushWorktree, shellParts, shellRule, timeoutCommand,
 } from "./policy.ts"
 import { routineShell } from "./routine-shell.ts"
-import { isInside } from "./project-permissions.ts"
+import { canonicalPath, isInside, permissionsFile } from "./project-permissions.ts"
 import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
+
+const bashApproval = "muagba_bash_operation"
+
+function bashQuestion(stdout: string): string | undefined {
+  if (!stdout.trim()) return
+  let output
+  try { output = JSON.parse(stdout)?.hookSpecificOutput }
+  catch { throw new Error("muagba: guard-bash вернул некорректный JSON") }
+  if (output?.hookEventName !== "PreToolUse" || output.permissionDecision !== "ask" ||
+      typeof output.permissionDecisionReason !== "string" || !output.permissionDecisionReason.trim())
+    throw new Error("muagba: неизвестный ответ guard-bash")
+  return output.permissionDecisionReason
+}
+
+const projectCommand = (command: string) => settings.projectCommands.some(name => command.startsWith(name+" "))
 
 type Options = {
   root: string
@@ -44,24 +61,24 @@ export function createPermissionHooks(ctx: any, options: Options) {
     invalidPolicy, compiledPermissions, nightMode, profile, sessionAgent, connection, noteMorning, logEvent,
   } = options
   const nightDenyFiles = nightPolicyFiles(pluginRoot, main, root)
-  const calls = new Map<string,{command:string; cwd:string}>()
+  const calls = new Map<string,{command:string; cwd:string; checkout:string}>()
   const treeLists = new Map<string,Set<string>>()
   const trees = () => new Set(execFileSync("git",["-C",main,"worktree","list","--porcelain","-z"],
     {encoding:"utf8",timeout:3000}).split("\0").filter(r=>r.startsWith("worktree ")).map(r=>r.slice(9)))
   const callKey = (session:string, source:any) => JSON.stringify([session,source?.messageID,source?.id])
 
-  const before = async (event: any) => {
+  const before = async (event: any, _policy?: unknown, consumeConfirmation?: () => boolean, approved?: () => void) => {
     if (invalidPolicy()) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
     const night = await nightMode(event.sessionID)
-    if (event.tool === "question" && night) {
-      noteMorning("question", [], event.sessionID)
+    if (night && deferAtNight.has(event.tool)) {
+      noteMorning(event.tool, [], event.sessionID)
       throw new Error("muagba night: вопрос отложен до утра, продолжи независимую работу")
     }
     if (projectMode) return
     const input = event.input ?? {}
     if (profile) {
       const { tool } = event
-      const action = ["edit", "write", "patch"].includes(tool) ? "edit" : tool
+      const action = tools.writes.includes(tool) ? "edit" : tool
       const command = tool === "shell" && typeof input.command === "string" ? input.command : undefined
       const path = input.path ?? input.filePath
       const resources = command === undefined ? (typeof path === "string" ? [path] : [tool])
@@ -73,13 +90,14 @@ export function createPermissionHooks(ctx: any, options: Options) {
         throw new Error(`MUAGBA: действие ${action} отложено до утра`)
       }
     }
-    if (!night && guardsOff(root)) return
+    // The target project's guards apply skipWhenOff per check. Never skip
+    // the entire hook: mandatory checks also run with the marker present.
     if (permissions && event.tool === "execute" && typeof input.code === "string") {
       const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
       if (move) await provisionSibling(main,resolve(root,move[2]))
     }
 
-    if (event.tool === "edit" || event.tool === "write" || event.tool === "patch") {
+    if (tools.writes.includes(event.tool)) {
       const payload = claudeToolInput(event.tool, input)
       const paths: string[] =
         event.tool === "patch" && payload.tool_input.patch_paths?.length
@@ -87,10 +105,13 @@ export function createPermissionHooks(ctx: any, options: Options) {
           : [payload.tool_input.file_path]
       for (const path of paths) {
         if (!path) continue
+        const absolute = resolve(root,path)
+        const target = canonicalPath(isAbsolute(path) ? path : `${root}/${path}`)
+        if (target !== canonicalPath(absolute)) throw new Error("muagba: неоднозначный путь редактирования")
         if ([main, root].some(dir => [connectionPolicyDir, legacyMcpPolicyDir].some(setting =>
-          isInside(join(dir, setting), resolve(root, path)))))
+          [absolute,target].some(file => isInside(join(dir, setting),file)))))
           throw new Error("muagba: правила подключений меняет владелец проекта")
-        if (permissions && resolve(root,path) === join(main,".opencode","permissions.json"))
+        if (permissions && [absolute,target].includes(join(main,permissionsFile)))
           throw new Error("muagba: политику разрешений меняет владелец проекта")
         const result = await runScript(join(pluginRoot, "scripts", "protect-paths.sh"), {
           cwd: root,
@@ -98,7 +119,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
           env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
           timeoutMs: 15_000,
         })
-        if (result.code === 2) {
+        if (result.timedOut || result.code !== 0) {
           let owner = dirname(resolve(root, path))
           while (!existsSync(owner) && dirname(owner) !== owner) owner = dirname(owner)
           logEvent("guard", { hook: "protect-paths", tool: event.tool, path, cwd: owner, session_id: event.sessionID })
@@ -109,11 +130,12 @@ export function createPermissionHooks(ctx: any, options: Options) {
 
     if (event.tool === "shell") {
       const command = String(input.command ?? "")
-      let workdir = input.workdir ? resolve(root, String(input.workdir)) : root
+      const cwd = input.workdir ? resolve(root, String(input.workdir)) : root
+      let workdir = cwd
       const checked = timeoutCommand(command) ?? command
       if (permissions) verifyInvocation(permissions,checked,root,workdir)
       if (permissions && permissions.profiles.some(p => p.checks?.includes(checked) ||
-          (p.checkArgs && checked.startsWith("./.opencode/check.sh ")))) {
+          (p.checkArgs && checked.startsWith(launcher+" ")))) {
         const role = event.agent ?? (await ctx.session.get({sessionID:event.sessionID})).agent
         if (!role || !checkCommand(permissions, role, checked, root, workdir))
           throw new Error("muagba: не совпала роль, каталог или содержимое запускателя")
@@ -124,24 +146,25 @@ export function createPermissionHooks(ctx: any, options: Options) {
             { encoding: "utf8", stdio: ["ignore","pipe","pipe"] }).trim()
         } catch { /* каталог вне Git */ }
       }
-      if (/(?:^|[\s;&|])\S*\.opencode\/(?:push-branch|land)(?:\s|$)/.test(command) &&
+      if (rx.delivery.test(command) &&
           existsSync(join(workdir, ".opencode", "branch-rules.json")) &&
           loadRules(workdir).rules.delivery && (await ctx.session.get({sessionID: event.sessionID})).parentID)
         throw new Error("Публикацией и интеграцией управляет координатор")
       const result = await runScript(join(pluginRoot, "scripts", "guard-bash.sh"), {
-        cwd: workdir,
+        cwd,
         input: JSON.stringify({
           tool_name: "Bash",
           tool_input: { command: String(input.command ?? "") },
-          cwd: workdir,
+          cwd,
         }),
         env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
         timeoutMs: 15_000,
       })
-      if (result.code === 2) {
-        logEvent("guard", { hook: "guard-bash", tool: "shell", cwd: workdir, session_id: event.sessionID })
-        throw new Error(result.stderr.trim() || "muagba: command is blocked")
+      if (result.timedOut || result.code !== 0) {
+        logEvent("guard", { hook: "guard-bash", tool: "shell", cwd, session_id: event.sessionID })
+        throw new Error(result.stderr.trim() || "muagba: guard-bash: command is blocked")
       }
+      const question = bashQuestion(result.stdout)
       // Имя новой ветки — после разбора опасных команд: запрет на ветку
       // не должен прятать запрет на `reset --hard` в той же строке.
       const branchResult = await runScript(join(pluginRoot, "scripts", "branch_guard.sh"), {
@@ -154,14 +177,29 @@ export function createPermissionHooks(ctx: any, options: Options) {
         env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
         timeoutMs: 15_000,
       })
-      if (branchResult.code === 2) {
+      if (branchResult.timedOut || branchResult.code !== 0) {
         logEvent("guard", { hook: "branch-guard", tool: "shell", cwd: workdir, session_id: event.sessionID })
         throw new Error(branchResult.stderr.trim() || "muagba: branch name is blocked")
       }
-      if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {
-        if (permissions && /\bworktree\s+add\b/.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
+      if (question) {
+        if (night) {
+          noteMorning("shell", [command], event.sessionID, event.agent)
+          throw new Error("muagba night: действие shell отложено до утра")
+        }
+        if (!consumeConfirmation?.()) {
+          await ctx.permission.assert({
+            sessionID:event.sessionID, agent:event.agent,
+            source:{type:"tool", id:event.id, messageID:event.messageID},
+            action:bashApproval, resources:[command], save:[],
+            metadata:{required:true, cwd:resolve(root,input.workdir || "."), reason:question},
+          })
+          approved?.()
+        }
+      }
+      if (event.id && event.messageID && (permissions || isPublicationCommand(command) || rx.trackWrapper.test(command))) {
+        if (permissions && rx.createTree.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
         if (calls.size >= 512) calls.delete(calls.keys().next().value!)
-        calls.set(callKey(event.sessionID,event),{command,cwd:resolve(root,input.workdir || ".")})
+        calls.set(callKey(event.sessionID,event),{command,cwd,checkout:workdir})
       }
     }
   }
@@ -175,8 +213,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     if (before && event.status === "completed") {
       for (const tree of trees()) if (!before.has(tree)) await provisionSibling(main,tree)
     }
-    if (guardsOff(root)) return
-    if (!["edit", "write", "patch", "shell"].includes(event.tool)) return
+    if (event.tool !== "shell" && !tools.writes.includes(event.tool)) return
     const payload = claudeToolInput(event.tool, event.input ?? {})
     const result = await runScript(join(pluginRoot, "scripts", "frame_lock.py"), {
       cwd: root,
@@ -203,6 +240,14 @@ export function createPermissionHooks(ctx: any, options: Options) {
     const night = await nightMode(event.sessionID)
     const raw: string[] = (event.resources ?? []).map(String)
     if (event.effect === "deny") return
+    // The SDK applies stored permissions before evaluate. Never inherit
+    // their allow, and never apply a prepared night grant to this question.
+    if (event.action === bashApproval) {
+      event.effect = night ? "deny" : "ask"
+      event.message = `${event.metadata?.reason}\n${event.metadata?.cwd}`
+      if (night) noteMorning("shell", raw, event.sessionID, event.agent)
+      return
+    }
     const restriction = profile?.(event.action, raw)
     if (restriction?.effect === "deny") {
       event.effect = "deny"
@@ -219,13 +264,6 @@ export function createPermissionHooks(ctx: any, options: Options) {
     if (integration?.effect === "ask") {
       event.effect = "ask"
       event.message = integration.source
-    }
-    if (!night && guardsOff(root)) {
-      if (restriction?.effect === "ask") {
-        event.effect = "ask"
-        event.message = restriction.source
-      }
-      return
     }
     const role = event.agent ?? sessionAgent(event.sessionID) ??
       ((permissions || night) ? (await ctx.session.get({sessionID:event.sessionID}).catch(() => undefined))?.agent : undefined)
@@ -255,14 +293,16 @@ export function createPermissionHooks(ctx: any, options: Options) {
       })
     }
     const publication = isPublicationCommand(call?.command ?? raw.join(" "))
-    const wrapped = !!permissions && event.action === "shell" && raw.some(r => /(?:^|[;&|\n])\s*(?:timeout|git -[cC]) /.test(r))
+    const wrapped = !!permissions && event.action === "shell" && raw.some(r => rx.wrapped.test(r))
     const parts = call ? shellParts(call.command) : null
     const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
       parts.length === raw.length && parts.every((p,i) => p === raw[i]))
     const original = aligned ? parts : raw
     const inner = wrapped ? original.map(r => timeoutCommand(r) ?? r) : original
     const granted = original.map(cmd=>!!permissions && ownerAllows(permissions,role,cmd,night))
-    if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && /^git (?:worktree add|add) /.test(cmd)) &&
+    if (call && permissions && event.effect === "allow" && original.some((cmd,i) =>
+        !granted[i] && protectedInvocation(cmd,call.cwd,call.checkout))) recheck("protected_path")
+    if (permissions && event.action === "shell" && event.effect === "allow" && original.some((cmd,i) => !granted[i] && rx.singleGit.test(cmd)) &&
         (!aligned || call?.cwd !== root || original.length !== 1)) recheck("git_context")
     const directories = inner.map((r,i) => {
       if (!wrapped || !r.startsWith("git -C ")) return
@@ -275,24 +315,24 @@ export function createPermissionHooks(ctx: any, options: Options) {
     const scoped = !!permissions && event.action === "shell" && publication &&
       (existsSync(join(agentDir(root),"branch-rules.json")) ||
         existsSync(join(agentDir(main),"branch-rules.json")))
-    const python = !night && initial === "ask" && permissions && call && raw.length === 1 &&
+    const python = daytime("python",night) && initial === "ask" && permissions && call && raw.length === 1 &&
       raw[0] === call.command && projectPython(permissions,role,call.command,main,call.cwd)
     const rules = (scoped || wrapped || python) && permissions && role
       ? (await ctx.agent.get({agentID:role}).catch(() => undefined))?.data?.permissions ?? [] : []
     // Only replace MUAGBA's own initial fallback, never a project override.
     const verifiedPython = python && inheritsShell(raw[0],python,rules)
     if (verifiedPython) event.effect = "allow"
-    const worktreePush = scoped && aligned && call && !night && role === "build" && root === main &&
-      original.length === 1 && /^git push(?: |$)/.test(original[0]) &&
-      branchStage(original[0],"allow",rules,false,true,true) === "allow" &&
+    const worktreePush = scoped && aligned && call && daytime("worktreePush",night) && hasAccess("publication",role) && root === main &&
+      original.length === 1 && rx.push.test(original[0]) &&
+      branchStage(original[0],"allow",rules,false,true,daytime("publicationFallback",night)) === "allow" &&
       (inheritedPushWorktree(root,call.cwd) ||
         dirname(call.cwd) === dirname(root) && registeredPushWorktree(root,call.cwd) &&
         await matchingSiblingPolicy(root,call.cwd))
     const trusted = !!(aligned && (call?.cwd === root || granted.every(Boolean) || worktreePush) && rules.length &&
-      original.every(cmd => !/^(?:timeout|git -[cC]) /.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
+      original.every(cmd => !rx.wrapper.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
       inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
         !needsApproval(permissions!,role,resources[i],directories[i]!.dir,
-          night || !resources[i].startsWith("git add ")))))))
+          night || !rx.gitAdd.test(resources[i])))))))
     if (wrapped) {
       for (const [i,stage] of original.entries()) for (const cmd of new Set([stage,inner[i],resources[i]])) {
         const rule = shellRule(cmd,rules)
@@ -307,15 +347,16 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
     if (permissions || night) {
-      if (readers.has(role) && event.action === "edit") event.effect = "deny"
+      if (readerDenied(role,event.action,[...raw,...inner,...resources])) event.effect = "deny"
       if (night && permissions && event.action !== "shell" && event.effect === "allow" &&
           !nightGrant(permissions,role,event.action,resources,root)) event.effect = "ask"
       // A validated, single daytime test invocation already passed both rule checks.
       if (!verifiedPython && event.action === "shell" && event.effect === "allow" &&
           (night || !compiledPermissions()) && (!resources.length || resources.some((cmd,i) =>
-            !granted[i] && (cmd.startsWith("ruff ") && (!call || projectRoot(call.cwd) !== main) ||
+            !granted[i] && (projectCommand(cmd) && (!call || projectRoot(call.cwd) !== main) ||
               needsApproval(permissions ?? {version:1,profiles:[]},role,cmd,
-                directories[i]?.dir ?? (cmd.startsWith("ruff ") ? call?.cwd : undefined) ?? root,night))))) {
+                directories[i]?.dir ?? (projectCommand(cmd) ? call?.cwd : undefined) ?? root,night,
+                projectCommand(cmd) ? call?.checkout : undefined))))) {
         recheck("arguments")
       }
     }
@@ -337,7 +378,8 @@ export function createPermissionHooks(ctx: any, options: Options) {
         path, resources,
         { cwd: call?.cwd ?? root, command:call?.command ?? raw.join(" && "),
           local: scoped && trusted ? (cmd,branch) => {
-            const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),role === "build",!night)
+            const decision = branchStage(cmd,branch,rules,!needsApproval(permissions!,role,cmd,root,true),
+              hasAccess("publication",role),daytime("publicationFallback",night))
             if (decision === "ask") pending.push(cmd)
             return decision
           } : undefined },
@@ -351,7 +393,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
           return
         }
       } else if (policy && ((scoped && trusted) || policy.decision !== "allow" || event.effect === "allow" ||
-          (!permissions && !night && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
+          (!permissions && daytime("unscopedPublication",night) && resources.length === 1 && shellParts(resources[0])?.length === 1))) {
         event.effect = policy.decision
         if (night && !restriction && !bindingRequiresConfirmation && policy.decision === "ask" && pending.length &&
             nightAllowed("shell",pending,process.env.MUAGBA_NIGHT_APPROVED || "",role)) event.effect = "allow"
@@ -386,17 +428,11 @@ export function createPermissionHooks(ctx: any, options: Options) {
       }
     }
 
-    // Base deny: .env is a secret, .env.example is the file to fill in.
     if (event.action === "read") {
-      const isSecret = (event.resources ?? []).some((resource: string) => {
-        const value = String(resource).replace(/\\/g, "/")
-        if (value.endsWith(".env.example")) return false
-        return /(^|\/)\.env(\.|$)/.test(value)
-      })
+      const isSecret = raw.some(resource => secretRead(resource.replace(/\\/g, "/")))
       if (isSecret) {
         event.effect = "deny"
-        event.message =
-          "muagba: .env — секрет. Читай .env.example или попроси человека открыть нужное значение."
+        event.message = settings.secretMessage
       }
     }
 
@@ -407,11 +443,11 @@ export function createPermissionHooks(ctx: any, options: Options) {
 
   const applyBuiltinRoles = (editor: any, registeredRoles: ReadonlyMap<string, unknown>) => {
     if (!permissions) return
-    editor.update("build", (agent: any) => {
-      agent.permissions = mergeRules(permissions,"build",root,agent.permissions)
+    editor.update(owner, (agent: any) => {
+      agent.permissions = mergeRules(permissions,owner,root,agent.permissions)
     })
     const grants = [...baseShell, ...routineShell(false)].map(resource=>({action:"shell",resource,effect:"allow"}))
-    for (const id of ["general","explore","plan"]) {
+    for (const id of settings.builtinReaders) {
       if (registeredRoles.has(id)) continue
       editor.update(id,(agent:any)=>{
         agent.permissions = [...grants, ...(agent.permissions ?? [])]

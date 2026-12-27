@@ -33,11 +33,10 @@ import {
   markGreen,
   recordGateFailure,
   runGate,
+  shouldGateSession,
   treeState,
   unmarkGreen,
 } from "./gate"
-
-const IMPLEMENTER_ROLES = new Set(["implementer", "implementer-deep", "implementer-light"])
 
 type SessionMeta = {
   parentID?: string
@@ -203,7 +202,7 @@ export default Plugin.define({
       invalidPolicy: () => invalidPolicy,
       compiledPermissions: () => compiledPermissions,
       sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, profile, noteMorning, connection,
+      nightMode, profile, noteMorning, connection:policy.guard,
       logEvent: (event, extra) => {
         if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
           logEvent(event, extra)
@@ -588,7 +587,7 @@ export default Plugin.define({
     if (projectPermissions) {
       try {
         projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
-          night: nightMode, profile, connection, defer: noteMorning, monitor: policy.monitor })
+          night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
       } catch {
         invalidPolicy = true
       }
@@ -778,8 +777,8 @@ export default Plugin.define({
                   sessionID: data.sessionID,
                   key: "muagba-guards-off",
                   value:
-                    "⚠ Ограничения агентов muagba сняты человеком: protect-paths, guard-bash, " +
-                    "heavy_guard, frame_lock и гейт не действуют. Вернуть — человек: " +
+                    "⚠ Ограничения агентов muagba сняты человеком: пропускаются проверки из skipWhenOff " +
+                    "и гейт. Обязательные проверки действуют. Вернуть — человек: " +
                     "! ./.opencode/guards on",
                 })
               } else {
@@ -944,7 +943,7 @@ export default Plugin.define({
                 continue
               }
             }
-            if (meta.parentID && !IMPLEMENTER_ROLES.has(String(meta.agent))) continue
+            if (!shouldGateSession(meta)) continue
             await gateSession(sessionID, meta, meta.location || root)
             continue
           }

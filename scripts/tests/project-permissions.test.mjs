@@ -1,15 +1,18 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { parse, stringify } from "yaml"
 import * as launch from "../../src/permissions/launch-profile.ts"
 import { PLUGIN_ROOT } from "../../src/config.ts"
 import { createPermissionHooks } from "../../src/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
+import { createMonitor as permissionMonitor } from "../../src/permissions/monitor.ts"
+import { policyForLaunch as launchPolicy } from "../../src/permissions/decision.ts"
 
 const policy = parseProjectPermissions({
   version: 2,
@@ -265,18 +268,160 @@ test("direct instruction is limited to one exact operation in the originating se
   await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "ask")
   await before("fixture_update", externalAsk.metadata.input)
-  assert.equal(prompted.length, 0)
+  assert.equal(prompted.length, 1, "evaluation alone is not consent")
   await before("fixture_update", {})
-  assert.equal(prompted.length, 1)
+  assert.equal(prompted.length, 2)
   assert.deepEqual(prompted[0].save, [])
   isNight = true
   await assert.rejects(before("fixture_update", {}), /до утра/)
   assert.equal(deferred.length, 1)
-  assert.equal(prompted.length, 1)
+  assert.equal(prompted.length, 2)
   hooks["execute.after"]({ tool: "fixture_update", sessionID: "user-session", id: "call", messageID: "message" })
   await hooks.evaluate(externalAsk)
   assert.equal(externalAsk.effect, "deny")
   assert.equal(deferred.length, 2)
+})
+
+test("V2 replaced MCP requires a real answer for this invocation only", async t => {
+  const {root} = fixture(t)
+  const hooks = {}
+  let night = false, blocked = false, prompts = 0
+  const domain = {
+    hook:(name, fn) => {hooks[name] = fn},
+    assert:async () => { prompts++; throw new Error("rejected") },
+  }
+  const options = {root, main:root, pluginRoot:root, policy, night:()=>night, defer:()=>{},
+    mode:"day", projectMode:true, metadata:()=>({}), write:()=>{},
+    connection:async () => ({identity:"sha256:" + "a".repeat(64), authoritative:true, effect:blocked ? "deny" : "ask"})}
+  const monitor = permissionMonitor(options)
+  await registerProjectPermissions({tool:domain, session:domain, permission:domain, shell:domain}, {...options, monitor})
+  const source = {type:"tool",messageID:"m",id:"c"}
+  const request = {sessionID:"s", source, action:"fixture_lookup", resources:["*"], metadata:{input:{id:1}}}
+  const evaluate = async extra => {
+    const event = {...request, effect:"allow", ...extra}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  const before = extra => hooks["execute.before"]({...source, sessionID:"s", tool:request.action,
+    input:request.metadata.input, ...extra})
+  let sequence = 0
+  const answer = async (reply, extra, sessionID = "s") => {
+    await evaluate(extra)
+    const id = String(++sequence)
+    monitor.observe({type:"permission.asked",data:{...request,id,...extra}})
+    if (reply) monitor.observe({type:"permission.replied",data:{sessionID,requestID:id,reply}})
+  }
+  assert.equal(await evaluate(), "ask")
+  await assert.rejects(before(), /rejected/)
+  assert.equal(await evaluate(), "ask")
+  for (const reply of [undefined, "reject"]) {
+    await answer(reply)
+    await assert.rejects(before(), /rejected/)
+  }
+  await answer("once", {}, "another")
+  await assert.rejects(before(), /rejected/)
+  for (const extra of [{input:{id:2}}, {id:"other"}, {messageID:"other"}, {sessionID:"other"}, {tool:"other"}]) {
+    await answer("once")
+    await assert.rejects(before(extra), /rejected/)
+  }
+  await answer("once", {resources:["unrelated"]})
+  await assert.rejects(before(), /rejected/)
+  for (const reply of ["once","always"]) {
+    await answer(reply)
+    const previous = prompts
+    await before()
+    assert.equal(prompts, previous)
+    assert.equal(await evaluate(), "allow")
+    assert.equal(await evaluate(), "ask")
+    await assert.rejects(before(), /rejected/)
+  }
+  for (const extra of [{metadata:{input:{id:2}}}, {metadata:undefined}, {effect:"ask"}, {effect:"deny"}]) {
+    await answer("once")
+    await before()
+    assert.equal(await evaluate(extra), extra.effect ?? "ask")
+    assert.equal(await evaluate(), "ask")
+  }
+  await answer("once")
+  await before()
+  hooks["execute.after"]({...source, sessionID:"s", tool:request.action})
+  assert.equal(await evaluate(), "ask")
+  await answer("once")
+  await answer("reject")
+  await assert.rejects(before(), /rejected/)
+  await answer("once")
+  const attempts = await Promise.allSettled([before(),before()])
+  assert.deepEqual(attempts.map(result => result.status).sort(), ["fulfilled","rejected"])
+  await answer("once")
+  blocked = true
+  await assert.rejects(before(), /запрещено/)
+  blocked = false
+  await assert.rejects(before(), /rejected/)
+  await answer("once")
+  night = true
+  await assert.rejects(before(), /до утра/)
+  assert.equal(await evaluate(), "deny")
+  night = false
+  await assert.rejects(before(), /rejected/)
+})
+
+test("V2 binds consent to the evaluated connection and refuses replayed request IDs", async t => {
+  const {root} = fixture(t)
+  let identity = "A", source = "changed", prompts = 0, onPrompt = () => {}
+  const hooks = {}
+  const domain = {hook:(name, fn) => {hooks[name] = fn}, assert:async () => { prompts++; onPrompt() }}
+  const options = {root, main:root, pluginRoot:root, policy, night:()=>false, defer:()=>{},
+    mode:"day", projectMode:true, metadata:()=>({}), write:()=>{},
+    connection:async () => ({identity:identity && `sha256:${identity.toLowerCase().repeat(64)}`,
+      source, authoritative:true, effect:"ask"})}
+  const monitor = permissionMonitor(options)
+  await registerProjectPermissions({tool:domain, session:domain, permission:domain, shell:domain}, {...options, monitor})
+  const request = {sessionID:"s", source:{type:"tool", messageID:"m", id:"c"},
+    action:"fixture_lookup", resources:["*"], metadata:{input:{id:1}}}
+  const evaluate = async () => {
+    const event = {...request, effect:"allow"}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  const before = () => hooks["execute.before"]({...request.source, sessionID:"s", tool:request.action,
+    input:request.metadata.input})
+  const deliver = id => {
+    monitor.observe({type:"permission.asked",data:{...request,id}})
+    monitor.observe({type:"permission.replied",data:{sessionID:"s",requestID:id,reply:"once"}})
+  }
+  assert.equal(await evaluate(), "ask")
+  deliver("first")
+  identity = "B"
+  await before()
+  assert.equal(prompts, 1)
+  identity = "C"
+  assert.equal(await evaluate(), "ask")
+  deliver("second")
+  await before()
+  assert.equal(prompts, 1)
+  assert.equal(await evaluate(), "allow")
+  assert.equal(await evaluate(), "ask")
+  deliver("second")
+  await before()
+  assert.equal(prompts, 2)
+  identity = "A"
+  assert.equal(await evaluate(), "ask")
+  identity = "B"
+  deliver("third")
+  await before()
+  assert.equal(prompts, 3)
+  onPrompt = () => { identity = "C" }
+  await assert.rejects(before(), /подключени/)
+  assert.equal(await evaluate(), "ask")
+  identity = undefined
+  assert.equal(await evaluate(), "ask")
+  deliver("fourth")
+  onPrompt = () => {}
+  await before()
+  assert.equal(prompts, 5, "a source alone is not a connection fingerprint")
+  assert.equal(await evaluate(), "ask")
+  deliver("fifth")
+  onPrompt = () => { source = "another" }
+  await assert.rejects(before(), /подключени/)
 })
 
 test("v2 evaluation preserves native decisions and checks project and night denies without a tool source", async t => {
@@ -385,6 +530,115 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
   assert.equal(prompts.length, 1)
 })
 
+async function projectHooks(root, main, register = registerProjectPermissions) {
+  const hooks = { prompts: [] }
+  const hook = (name, fn) => { hooks[name] = fn }
+  await register({
+    session: { hook, get: () => ({location:{directory:root}}) }, shell: {hook}, tool: {hook},
+    permission: { hook, assert: event => hooks.prompts.push(...event.resources) },
+  }, {root, main, pluginRoot: PLUGIN_ROOT, policy, night: () => false, defer: () => {}})
+  hooks.run = (tool, input = {}) => hooks["execute.before"]({tool, input, sessionID:"test"})
+  return hooks
+}
+
+test("V2 enforces worktree guards and protects each checkout's settings", async t => {
+  const {root, other} = fixture(t)
+  const linked = await projectHooks(root, other)
+  const main = await projectHooks(root, root)
+  await main.run("execute")
+  assert.deepEqual(main.prompts, [])
+  await main.run("unknown")
+  assert.deepEqual(main.prompts, ["unknown"])
+  for (const tool of ["opencode_session_move", "opencode_worktree_create"])
+    await assert.rejects(linked.run(tool), /координатор/)
+  const remove = "opencode_worktree_remove"
+  await assert.rejects(main.run(remove, {directory:root}), /своё дерево/)
+  await assert.rejects(linked.run(remove, {directory:other}), /своё дерево/)
+  await assert.rejects(linked.run(remove, {directory:root, force:true}), /своё дерево/)
+  await linked.run(remove, {directory:root})
+  assert.deepEqual(linked.prompts, [])
+  await assert.rejects(linked.run("write", {path:".git"}), /владелец/)
+  await assert.rejects(main.run("edit", {path:".git/config"}), /владелец/)
+  await assert.rejects(main.run("edit", {path:".muagba/defaults/permissions/base.yaml"}), /владелец/)
+  await main.run("edit", {path:"opencode.json.backup"})
+})
+
+test("V2 reads validated delivery rules, not checkout overrides, in both hooks and sandbox", async t => {
+  const {root, other} = fixture(t)
+  const src = join(other, "src")
+  cpSync(join(PLUGIN_ROOT, "src"), src, {recursive:true})
+  symlinkSync(join(PLUGIN_ROOT, "node_modules"), join(other, "node_modules"))
+  const file = join(src, "permissions/defaults/project.yaml")
+  writeFileSync(join(root, "extra.jsonc"), "{}")
+  const config = parse(readFileSync(file, "utf8"))
+  config.fallback.local = "ask"
+  config.fallback.unmatched = "allow"
+  config.fallback.routineDay = "ask"
+  config.fallback.ownLinkedTreeWithoutForce = "ask"
+  config.managedSettings.files.push("extra.jsonc")
+  config.tools.coordinatorOnly.push("fixture_lookup")
+  config.tools.writes.push("fixture_write")
+  config.deferAtNight.push("fixture_interactive")
+  writeFileSync(file, stringify(config))
+  const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
+  const {loadLayers: copiedLayers} = await import(join(src,"permissions/layers.ts"))
+  mkdirSync(join(other,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(other,".muagba/permissions/base.yaml"),"version: 1\n")
+  assert.equal(copiedLayers(other,"day").decide("unknown","*").effect,"allow")
+  for (const projectMode of [true,false]) {
+    const deferred = []
+    const {before} = create({}, {root,main:root,pluginRoot:PLUGIN_ROOT,projectMode,
+      invalidPolicy:()=>false,nightMode:()=>true,noteMorning:tool=>deferred.push(tool)})
+    await assert.rejects(before({tool:"fixture_interactive",sessionID:"test"}),/до утра/)
+    assert.deepEqual(deferred,["fixture_interactive"])
+  }
+  const copy = await import(join(src, "project-permission-hooks.ts"))
+  const {createMonitor} = await import(join(src,"permissions/monitor.ts"))
+  const {policyForLaunch} = await import(join(src,"permissions/decision.ts"))
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\ndeny: [{edit: blocked.txt}]\n")
+  const monitor = createMonitor({root,main:root,mode:"day",night:()=>false,projectMode:true,
+    ...policyForLaunch(root,"day"),metadata:()=>({}),write:()=>{}})
+  const checked = monitor.before(async () => {})
+  for (const tool of ["write","fixture_write"]) {
+    const run = path => checked({tool,sessionID:"test",input:{path}})
+    await assert.rejects(run("blocked.txt"),/запрещено/)
+    await assert.rejects(run(".muagba/permissions/base.yaml"),/владелец/)
+    await run("allowed.txt")
+  }
+  const linked = await projectHooks(root, other, copy.registerProjectPermissions)
+  await linked.run("opencode_worktree_remove", {directory:root})
+  assert.deepEqual(linked.prompts, ["opencode_worktree_remove"])
+  await assert.rejects(linked.run("opencode_worktree_remove", {directory:root,force:true}), /своё дерево/)
+  const hooks = await projectHooks(root, root, copy.registerProjectPermissions)
+  await assert.rejects(hooks.run("fixture_lookup"), /координатор/)
+  await assert.rejects(hooks.run("edit", {path:"extra.jsonc"}), /владелец/)
+  await assert.rejects(hooks.prompt({sessionID:"test", prompt:{text:"Разрешаю изменить: extra.jsonc"}}), /владелец/)
+  const env = {}
+  await hooks["create.before"]({env, cwd:root, shell:"/bin/bash"})
+  assert.ok(JSON.parse(env.MUAGBA_SANDBOX_PROTECTED).includes(join(root,"extra.jsonc")))
+  for (const [action, input, resource] of [["read",{path:"file"},"read"], ["shell",{command:"node --test smoke.mjs"},"node --test smoke.mjs"]]) {
+    await hooks.run(action, input)
+    assert.equal(hooks.prompts.pop(), resource)
+    const event = {action, resources:[resource], effect:"allow", sessionID:"test"}
+    await hooks.evaluate(event)
+    assert.equal(event.effect, "ask")
+  }
+  config.managedSettings.files.push("../outside")
+  writeFileSync(file, stringify(config))
+  await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?invalid"), /project.yaml/)
+  config.managedSettings.files.pop()
+  for (const required of ["write","patch","edit"]) {
+    const changed = structuredClone(config)
+    changed.tools.writes = changed.tools.writes.filter(tool => tool !== required)
+    writeFileSync(file, stringify(changed))
+    await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?missing="+required), /project.yaml/)
+  }
+  config.tools.local.push("read")
+  writeFileSync(file, stringify(config))
+  await assert.rejects(import(join(src, "permissions/project-defaults.ts") + "?conflict"), /conflicting/)
+})
+
 test("routine shell defaults are daytime fallbacks for single commands", async t => {
   const { root } = fixture(t)
   const hooks = {}
@@ -417,6 +671,9 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   const hooks = {}
   const prompts = []
   const ready = "gh pr create --head fix/ready --base stable"
+  const missing = "gh pr create --head feature/demo --base develop"
+  let atNight = false
+  const deferred = []
   await registerProjectPermissions({
     session: { hook: async () => {} }, shell: { hook: async () => {} },
     tool: { hook: async (name, fn) => { hooks[name] = fn } },
@@ -426,9 +683,9 @@ test("V2 shell admission keeps the branch deny even when native approval would s
     },
   }, {
     root, main: root, pluginRoot: PLUGIN_ROOT,
-    night: () => false, defer: () => {},
+    night: () => atNight, defer: (_, resources) => deferred.push(...resources),
     policy: parseProjectPermissions({
-      version: 2, allow: ["git push origin stable", ready, "echo reviewed"], ask: [], deny: ["node forbidden.js"],
+      version: 2, allow: ["git push origin stable", ready, missing, "echo reviewed"], ask: [], deny: ["node forbidden.js"],
     }),
   })
   let id = 0
@@ -461,6 +718,47 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   assert.deepEqual(prompts, [allowed, allowed, allowed], "checker veto applies before any confirmation")
   await assert.rejects(shell("node forbidden.js"), /запрещено проектным правилом/)
   await assert.rejects(shell(allowed, other), /outside/)
+  writeFileSync(join(checkout, ".opencode/branch-rules.json"), JSON.stringify({
+    protected: ["develop"], branches: { feature: "feature/<key>" }, key: "[a-z]+",
+    worktrees: { agent: [], task: [], legacy: [] },
+  }))
+  prompts.length = 0
+  assert.equal(await shell(missing, checkout, "allow"), "allow")
+  assert.deepEqual(prompts, [missing])
+  const both = missing.replace("demo", "another")
+  assert.equal(await shell(both, checkout, "allow"), "allow")
+  assert.deepEqual(prompts, [missing, both], "two MUAGBA asks prompt only once per call")
+  atNight = true
+  await assert.rejects(shell(missing, checkout, "allow"), /до утра/)
+  assert.deepEqual(deferred, [missing])
+  assert.deepEqual(prompts, [missing, both])
+})
+
+test("V2 YAML grants cannot suppress a Git question or veto, even after a saved answer", async t => {
+  const {root} = fixture(t)
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),'version: 1\nallow: [{shell: "*"}]\n')
+  writeFileSync(join(root,".opencode/branch-rules.json"),JSON.stringify({
+    protected:["main","develop"],branches:{feature:"feature/<key>"},key:"[a-z]+",
+    worktrees:{agent:[],task:[],legacy:[]},
+  }))
+  const command = "gh pr create --head feature/demo --base develop"
+  const prompts = []
+  const hooks = {}
+  const hook = (name,fn)=>{ hooks[name]=fn }
+  const options = {root,main:root,mode:"day",night:()=>false,projectMode:true,
+    ...launchPolicy(root,"day"),metadata:()=>({}),write:()=>{},saved:()=>true}
+  assert.equal(options.layers.decide("shell",command,"build").effect,"allow")
+  await registerProjectPermissions({tool:{hook},session:{hook},shell:{hook},
+    permission:{hook,assert:request=>prompts.push(request)}},{
+    ...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options),
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]}),
+  })
+  const before = (id,command)=>hooks["execute.before"]({tool:"shell",input:{command},
+    sessionID:"fixture",agent:"build",id,messageID:"message"})
+  await before("1",command)
+  await assert.rejects(before("2","git push origin HEAD:main"),/branch_policy/)
+  assert.deepEqual(prompts.map(({resources,save})=>({resources,save})),[{resources:[command],save:[]}])
 })
 
 test("the shell cannot write protected files or see the neighboring directory", t => {

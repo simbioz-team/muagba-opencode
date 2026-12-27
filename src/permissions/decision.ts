@@ -4,6 +4,7 @@ import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { loadLayers } from "./layers.ts"
+import { tools } from "./project-defaults.ts"
 
 export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
@@ -20,11 +21,16 @@ export async function resolveOperation(layers: Layers, action: string, resources
     const stages = action === "shell" ? shellParts(resource) : [resource]
     for (const subject of new Set([resource, ...stages ?? []])) {
       const binding = await connection?.(action, [subject])
-      let decision = layers.decide(action, subject, role, binding)
+      // An independent restriction cannot replace a stricter file result.
+      const file = binding?.authoritative && !binding.layer ? undefined : binding
+      let decision = layers.decide(action, subject, role, file)
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
-      if (binding?.authoritative && rank[binding.effect] > rank[decision.effect])
-        decision = { ...decision, effect: binding.effect, source: binding.source }
+      const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined
+      if (boundary && boundary.effect !== "allow" && rank[boundary.effect] >= rank[decision.effect]) {
+        const {effect,source} = boundary
+        decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
+      }
       if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (!result || rank[decision.effect] > rank[result.effect] ||
@@ -38,7 +44,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
 export function toolSubjects(root: string, main: string, event: any) {
   const {tool, input = {}} = event
   if (tool === "shell") return {action: tool, resources: [String(input.command ?? "")]}
-  if (["edit", "write", "patch"].includes(tool)) {
+  if (tools.writes.includes(tool)) {
     const resources = fileOperations(tool, input).flatMap(op => op.to ? [op.path, op.to] : [op.path])
       .map(path => {
         const absolute = resolve(root, path)

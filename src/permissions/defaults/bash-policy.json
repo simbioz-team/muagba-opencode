@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "skipWhenOff": ["file", "write", "delete", "worktree", "commands", "frame", "branch"],
+  "source": {
+    "template": "template",
+    "package": "package.json",
+    "packageName": "muagba-opencode",
+    "scripts": "scripts",
+    "legacyPlugin": "plugins/muagba-base"
+  },
+  "owner": {
+    "directory": ".opencode",
+    "entry": ".git",
+    "file": ".muagba/manifest.json"
+  },
+  "locks": {
+    "frame-unlock": ["frame_lock\\.py", "(?:^|\\s)unlock(?:\\s|$)"],
+    "guards-off": [
+      "(?:guards_switch\\.py|\\.opencode/guards)",
+      "(?:^|\\s)off(?:\\s|$)"
+    ],
+    "guards-marker": ["muagba-guards-off"]
+  },
+  "machine": {
+    "executables": ["node", "nodejs"],
+    "options": ["-e", "--eval", "-p", "--print", "-pe", "-ep"],
+    "prefixes": ["--eval=", "--print="],
+    "patterns": [
+      "\\b(require|import)\\s*\\(",
+      "/bin/|process\\.argv\\s*=|\\b(jest|vitest|mocha|ava|next|webpack|vite|tsc)\\b"
+    ]
+  },
+  "commands": [
+    {
+      "argv": ["chmod"],
+      "all": [["-R", "--recursive"], ["777"]],
+      "message": [
+        "выдача прав 777 рекурсивно",
+        "укажи минимально необходимые права."
+      ]
+    },
+    {
+      "argv": ["git", "push"],
+      "all": [["--force", "-f"]],
+      "unlessPrefix": ["--force-with-lease"],
+      "message": [
+        "принудительный пуш",
+        "используй 'git push --force-with-lease' и только после согласования с человеком."
+      ]
+    },
+    {
+      "argv": ["git", "reset"],
+      "all": [["--hard"]],
+      "message": [
+        "жёсткий сброс дерева",
+        "сохрани работу через 'git stash' или коммит. Незакоммиченные правки могут принадлежать другому агенту."
+      ]
+    },
+    {
+      "argv": ["git", "clean"],
+      "all": [["--force"]],
+      "orShortFlags": "fd",
+      "message": [
+        "удаление неотслеживаемых файлов",
+        "проверь 'git clean -n' и удаляй точечно: в дереве могут лежать файлы окружения."
+      ]
+    }
+  ],
+  "recursive": {
+    "executables": ["rm"],
+    "short": "rR",
+    "long": ["--recursive"],
+    "exact": ["/", "/*", "~", "~/", "$HOME", "${HOME}", "."],
+    "literal": ["~/*", "~/."],
+    "maxDepth": 1
+  },
+  "worktree": {
+    "remove": ["worktree", "remove"],
+    "force": ["--force", "-f", "-ff"],
+    "branch": ["branch"],
+    "delete": [["-D"], ["-d", "--force"]],
+    "denyRemove": ["dirty"],
+    "denyBranch": ["unique"],
+    "denyRecursive": ["registered", "other"]
+  },
+  "heavy": {
+    "readers": [
+      "grep",
+      "egrep",
+      "rg",
+      "cat",
+      "echo",
+      "printf",
+      "sed",
+      "awk",
+      "head",
+      "tail",
+      "less",
+      "ls",
+      "find",
+      "git",
+      "which",
+      "type",
+      "man",
+      "wc",
+      "diff",
+      "file",
+      "stat",
+      "tee",
+      "gh",
+      "jq",
+      "curl"
+    ],
+    "shells": ["sh", "bash", "zsh", "dash"],
+    "slots": ["heavy-slot"],
+    "maxDepth": 3
+  },
+  "artifacts": {
+    "directories": [
+      ".venv",
+      "venv",
+      "node_modules",
+      "bower_components",
+      "dist",
+      "build",
+      "target",
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache",
+      ".ruff_cache",
+      ".tox",
+      ".nox",
+      ".cache",
+      ".next",
+      ".nuxt",
+      ".parcel-cache",
+      ".turbo",
+      "coverage",
+      "htmlcov",
+      ".gradle",
+      ".terraform",
+      ".eggs"
+    ],
+    "files": [
+      "*.pyc",
+      "*.pyo",
+      "*.class",
+      "*.o",
+      "*.so",
+      "*.log",
+      ".coverage",
+      "coverage.xml",
+      "*.egg-info"
+    ],
+    "askWhen": ["exists", "worktree", "ignored", "notArtifact"]
+  },
+  "paths": {
+    "fallback": ["file"],
+    "exclude": "!",
+    "once": "+",
+    "linkCounts": ["file"],
+    "allowUnknownOnce": true,
+    "word": "[A-Za-z0-9_]"
+  }
+}

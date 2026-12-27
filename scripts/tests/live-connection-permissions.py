@@ -41,7 +41,11 @@ export default { id: base.id, async setup(ctx) {
       try {
         const origin = nested ? {source:{type:"tool",id:"probe-call",messageID:"probe-message"},
                                  metadata:{input:{label}}} : {}
-        if (admission) {
+        if (admission && nested) {
+          await ctx.permission.assert({sessionID, agent:"build", action, resources:[resource], save:[], ...origin})
+          for (const hook of before) await hook({sessionID, agent:"build", tool:action,
+            ...origin.source, input:origin.metadata.input})
+        } else if (admission) {
           // Call the registered production guards, not the tool body or shell.
           for (const hook of before) await hook({sessionID, agent:"build", tool:"shell",
             id:"admission-call", messageID:"admission-message", input:{command:resource}})
@@ -162,8 +166,10 @@ def check_permissions(project, request, policy_version):
     }})
     wait_connected(request)
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        replacement = pool.submit(call, a, "identity_fixture_read", "replacement needs new approval")
+        replacement = pool.submit(call, a, "identity_fixture_read", "replacement needs new approval",
+                                  nested=policy_version == 2, admission=policy_version == 2)
         approvals = wait(lambda: request("GET", f"session/{a}/permission"), "replacement ask")
+        assert approvals[0]["action"] == "identity_fixture_read"
         request("POST", f"session/{a}/permission/{approvals[0]['id']}/reply", {"decision": "once"})
         replacement.result()
     expected = {"default": "allow", "session deny": "deny", "explicit session ask": "allow", "agent default": "allow",

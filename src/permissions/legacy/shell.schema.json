@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "dayExceptions",
+    "builtinReaders",
+    "location",
+    "secretName",
+    "secretExceptions",
+    "secretMessage",
+    "delegatedLauncher",
+    "temporaryRoot",
+    "dataDirectory",
+    "projectCommands",
+    "pytestPairs",
+    "pytestFlags",
+    "diagnostics",
+    "patterns"
+  ],
+  "properties": {
+    "dayExceptions": {
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": ["routine","ownerShell","gitAdd","worktreeAdd","rg","python",
+        "worktreePush","publicationFallback","unscopedPublication","audit"]}
+    },
+    "location": {
+      "type": "object",
+      "required": ["configs","agents","siblingConflicts","provision","pushRemote"],
+      "additionalProperties": false,
+      "properties": {
+        "configs": {"$ref":"#/$defs/files"},
+        "agents": {"$ref":"#/$defs/files"},
+        "siblingConflicts": {"$ref":"#/$defs/files"},
+        "provision": {"$ref":"#/$defs/files"},
+        "pushRemote": {"type":"string","pattern":"^[\\w][\\w.-]*$"}
+      }
+    },
+    "secretName": {"type":"string","pattern":"^\\.[\\w-]+$"},
+    "diagnostics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/expression" },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "patterns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseInfo",
+        "gitReview",
+        "chmod",
+        "treeOptions",
+        "statusOptions",
+        "gitOptions",
+        "logOptions",
+        "gitFormat",
+        "protectedPath",
+        "searchOptions",
+        "contextOptions",
+        "contextArgument",
+        "metadataList",
+        "metadataMarker",
+        "metadataPath",
+        "processField",
+        "ruffFile",
+        "dockerStats",
+        "ruff",
+        "ruffRead",
+        "dockerInput",
+        "opencode",
+        "opencodeOwner",
+        "gitGrep",
+        "gitFiles",
+        "mergeTree",
+        "pytestEnvironment",
+        "pytestExecutable",
+        "printenv",
+        "uv",
+        "uvRun",
+        "mypyOptions",
+        "coverage",
+        "testOptions",
+        "inputFile",
+        "logList",
+        "logRead",
+        "logMetadata",
+        "stat",
+        "date",
+        "streamArgument",
+        "streamOptions",
+        "sedRead",
+        "gitConfig",
+        "sibling",
+        "review",
+        "special",
+        "diagnosticOnly",
+        "unsafeInspection",
+        "lsRemote",
+        "test",
+        "refs",
+        "gitGeneric",
+        "gitArgument",
+        "serviceArgument",
+        "inspectionOption",
+        "relativeRead",
+        "python",
+        "unittest",
+        "inline",
+        "testModule",
+        "gitAdd",
+        "worktreeAdd",
+        "unsafeRg",
+        "unsafeRgOption",
+        "timeout",
+        "remote",
+        "stageAdd",
+        "stageCommit",
+        "publication",
+        "plugin",
+        "delivery",
+        "trackWrapper",
+        "createTree",
+        "wrapped",
+        "singleGit",
+        "push",
+        "wrapper"
+      ],
+      "properties": {
+        "baseInfo": { "$ref": "#/$defs/expression" },
+        "gitReview": { "$ref": "#/$defs/expression" },
+        "chmod": { "$ref": "#/$defs/expression" },
+        "treeOptions": { "$ref": "#/$defs/expression" },
+        "statusOptions": { "$ref": "#/$defs/expression" },
+        "gitOptions": { "$ref": "#/$defs/expression" },
+        "logOptions": { "$ref": "#/$defs/expression" },
+        "gitFormat": { "$ref": "#/$defs/expression" },
+        "protectedPath": { "$ref": "#/$defs/expression" },
+        "searchOptions": { "$ref": "#/$defs/expression" },
+        "contextOptions": { "$ref": "#/$defs/expression" },
+        "contextArgument": { "$ref": "#/$defs/expression" },
+        "metadataList": { "$ref": "#/$defs/expression" },
+        "metadataMarker": { "$ref": "#/$defs/expression" },
+        "metadataPath": { "$ref": "#/$defs/expression" },
+        "processField": { "$ref": "#/$defs/expression" },
+        "ruffFile": { "$ref": "#/$defs/expression" },
+        "dockerStats": { "$ref": "#/$defs/expression" },
+        "ruff": { "$ref": "#/$defs/expression" },
+        "ruffRead": { "$ref": "#/$defs/expression" },
+        "dockerInput": { "$ref": "#/$defs/expression" },
+        "opencode": { "$ref": "#/$defs/expression" },
+        "opencodeOwner": { "$ref": "#/$defs/expression" },
+        "gitGrep": { "$ref": "#/$defs/expression" },
+        "gitFiles": { "$ref": "#/$defs/expression" },
+        "mergeTree": { "$ref": "#/$defs/expression" },
+        "pytestEnvironment": { "$ref": "#/$defs/expression" },
+        "pytestExecutable": { "$ref": "#/$defs/expression" },
+        "printenv": { "$ref": "#/$defs/expression" },
+        "uv": { "$ref": "#/$defs/expression" },
+        "uvRun": { "$ref": "#/$defs/expression" },
+        "mypyOptions": { "$ref": "#/$defs/expression" },
+        "coverage": { "$ref": "#/$defs/expression" },
+        "testOptions": { "$ref": "#/$defs/expression" },
+        "inputFile": { "$ref": "#/$defs/expression" },
+        "logList": { "$ref": "#/$defs/expression" },
+        "logRead": { "$ref": "#/$defs/expression" },
+        "logMetadata": { "$ref": "#/$defs/expression" },
+        "stat": { "$ref": "#/$defs/expression" },
+        "date": { "$ref": "#/$defs/expression" },
+        "streamArgument": { "$ref": "#/$defs/expression" },
+        "streamOptions": { "$ref": "#/$defs/expression" },
+        "sedRead": { "$ref": "#/$defs/expression" },
+        "gitConfig": { "$ref": "#/$defs/expression" },
+        "sibling": { "$ref": "#/$defs/expression" },
+        "review": { "$ref": "#/$defs/expression" },
+        "special": { "$ref": "#/$defs/expression" },
+        "diagnosticOnly": { "$ref": "#/$defs/expression" },
+        "unsafeInspection": { "$ref": "#/$defs/expression" },
+        "lsRemote": { "$ref": "#/$defs/expression" },
+        "test": { "$ref": "#/$defs/expression" },
+        "refs": { "$ref": "#/$defs/expression" },
+        "gitGeneric": { "$ref": "#/$defs/expression" },
+        "gitArgument": { "$ref": "#/$defs/expression" },
+        "serviceArgument": { "$ref": "#/$defs/expression" },
+        "inspectionOption": { "$ref": "#/$defs/expression" },
+        "relativeRead": { "$ref": "#/$defs/expression" },
+        "python": { "$ref": "#/$defs/expression" },
+        "unittest": { "$ref": "#/$defs/expression" },
+        "inline": { "$ref": "#/$defs/expression" },
+        "testModule": { "$ref": "#/$defs/expression" },
+        "gitAdd": { "$ref": "#/$defs/expression" },
+        "worktreeAdd": { "$ref": "#/$defs/expression" },
+        "unsafeRg": { "$ref": "#/$defs/expression" },
+        "unsafeRgOption": { "$ref": "#/$defs/expression" },
+        "timeout": { "$ref": "#/$defs/expression" },
+        "remote": { "$ref": "#/$defs/expression" },
+        "stageAdd": { "$ref": "#/$defs/expression" },
+        "stageCommit": { "$ref": "#/$defs/expression" },
+        "publication": { "$ref": "#/$defs/expression" },
+        "plugin": { "$ref": "#/$defs/expression" },
+        "delivery": { "$ref": "#/$defs/expression" },
+        "trackWrapper": { "$ref": "#/$defs/expression" },
+        "createTree": { "$ref": "#/$defs/expression" },
+        "wrapped": { "$ref": "#/$defs/expression" },
+        "singleGit": { "$ref": "#/$defs/expression" },
+        "push": { "$ref": "#/$defs/expression" },
+        "wrapper": { "$ref": "#/$defs/expression" }
+      }
+    },
+    "version": {
+      "const": 1
+    },
+    "builtinReaders": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\r\\n\\u0000]+$"
+      }
+    },
+    "secretExceptions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\r\\n\\u0000]+$"
+      }
+    },
+    "secretMessage": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\r\\n\\u0000]+$"
+    },
+    "delegatedLauncher": {
+      "type": "string",
+      "pattern": "^(?:\\.?[\\w-]+/)*[\\w-]+(?:\\.[\\w-]+)*$"
+    },
+    "temporaryRoot": {
+      "type": "string",
+      "pattern": "^/(?:[\\w-]+/)+$"
+    },
+    "dataDirectory": {
+      "type": "string",
+      "pattern": "^\\.?[\\w-]+(?:/[\\w-]+)*$"
+    },
+    "projectCommands": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\r\\n\\u0000]+$"
+      }
+    },
+    "pytestPairs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\r\\n\\u0000]+$"
+      }
+    },
+    "pytestFlags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^\\r\\n\\u0000]+$"
+      }
+    }
+  },
+  "$defs": {
+    "files": {
+      "type":"array","minItems":1,"uniqueItems":true,
+      "items":{"type":"string","pattern":"^[\\w-]+(?:\\.[\\w-]+)*$"}
+    },
+    "expression": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\r\\n\\u0000]+$"
+        },
+        "flags": {
+          "enum": [
+            "i",
+            "u"
+          ]
+        }
+      }
+    }
+  }
+}

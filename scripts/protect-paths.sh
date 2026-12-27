@@ -2,49 +2,37 @@
 # PreToolUse: Edit|Write|NotebookEdit
 # Блокирует правку защищённых путей. exit 2 = запрет, агент получает причину.
 set -uo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
-read_hook_input
+source "$(dirname "${BASH_SOURCE[0]}")/_common.sh" || exit 2
+read_hook_input || exit 2
 
-FILE_PATH=$(jq_get tool_input.file_path)
+FILE_PATH=$(guard_get tool_input.file_path) || exit 2
 [ -z "$FILE_PATH" ] && exit 0
 FILE_PATH="${FILE_PATH//\\//}"   # нормализуем разделители Windows
 
 # Список берём у проекта, которому принадлежит файл; если определить не
 # вышло — у рабочей директории. Порядок именно такой: правила на файл
 # накладывает его проект, а не тот, из которого запущена сессия.
-OWNER_PATH=$(python3 -c 'import os, sys; print(os.path.abspath(os.path.join(*sys.argv[1:])))' "$(work_dir)" "$FILE_PATH")
-[ -n "$OWNER_PATH" ] || exit 2
-WORK=$(owner_dir "$OWNER_PATH") || WORK=$(work_dir)
-# Ограничения сняты человеком (guards_switch.py off) — защита путей молчит.
-guards_off "$WORK" && exit 0
-PATTERNS=()
-while IFS= read -r line; do
-  [ -n "$line" ] && PATTERNS+=("$line")
-done < <(protected_patterns "$WORK" file)
-
-# Исключения идут первыми: шаблон '.env' ловит по подстроке и '.env.example' —
-# файл-образец, который этап Э5 прямо поручает заполнить. Без отрицания
-# точечно это не разрулить, формат подстроки слишком груб.
-for p in "${PATTERNS[@]}"; do
-  case "$p" in
-    !*) if mentions "$OWNER_PATH" "${p#!}"; then exit 0; fi ;;
-  esac
-done
-
-for p in "${PATTERNS[@]}"; do
-  case "$p" in !*) continue ;; esac
-  WRITE_ONCE=0
-  case "$p" in
-    +*) WRITE_ONCE=1; p="${p#+}" ;;
-  esac
-  [ -z "$p" ] && continue
-  # Не просто подстрока: шаблон обязан стоять на границе, иначе `.env`
-  # накрывает `.environment/` и `os.environ`. См. mentions в _common.sh.
-  mentions "$OWNER_PATH" "$p" || continue
-
-  if [ "$WRITE_ONCE" -eq 1 ]; then
-    # Файла ещё нет — это создание, оно разрешено.
-    [ -e "$OWNER_PATH" ] || [ -L "$OWNER_PATH" ] || continue
+WORK=$(work_dir guard) || exit 2
+PATHS=$(python3 -c 'import os, sys, pathlib
+raw = os.path.join(*sys.argv[1:])
+for path in dict.fromkeys((os.path.abspath(raw), str(pathlib.Path(raw).resolve()))):
+    if "\n" in path or "\r" in path: sys.exit(2)
+    print(path)' "$WORK" "$FILE_PATH") || exit 2
+[ -n "$PATHS" ] || exit 2
+# Сохраняем ограничения как имени ссылки, так и её фактической цели.
+SESSION_WORK=$WORK
+p=
+while IFS= read -r OWNER_PATH; do
+  OWNER=$(guard_policy owner "$(dirname -- "$OWNER_PATH")") || exit 2
+  WORK=${OWNER:-$SESSION_WORK}
+  SKIP=$(guard_skips "$WORK") || exit 2
+  guard_enabled file || continue
+  p=$(printf '%s' "$OWNER_PATH" | guard_policy file "$WORK") || exit 2
+  [ -z "$p" ] || break
+done <<< "$PATHS"
+if [ -n "$p" ]; then
+  if [[ "$p" == +* ]]; then
+    p="${p#+}"
     log_event_at "$WORK" guard hook=protect-paths decision=deny class=write-once target="+$p"
     cat >&2 <<MSG
 Запрещено: $FILE_PATH попадает под шаблон '$p' — записывается один раз.
@@ -62,5 +50,5 @@ MSG
 либо снять шаблон из .opencode/protected-paths.txt, если запрет уже не нужен.
 MSG
   exit 2
-done
+fi
 exit 0

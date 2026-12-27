@@ -22,13 +22,10 @@ CMD=$(jq_get tool_input.command)
 
 WORK=$(work_dir)
 WORK=$(git -C "$WORK" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$WORK")
-RULES="$WORK/.opencode/branch-rules.json"
-# Нет файла — нет правила. Про то, что проект не завёл правила, скажет проба
-# git.branch-rules в setup_state, а не запрет посреди работы.
-[ -f "$RULES" ] || exit 0
-guards_off "$WORK" && exit 0
+SKIP=$(guard_skips "$WORK") || exit 2
+guard_enabled branch || exit 0
 
-if ! printf '%s' "$CMD" | python3 "$HERE/branch_rules.py" --cwd "$WORK" guard; then
+if ! printf '%s' "$CMD" | python3 "$HERE/branch_rules.py" --cwd "$WORK" project-guard; then
   log_event guard hook=branch-guard decision=deny class=branch-name
   exit 2
 fi

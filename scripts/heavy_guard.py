@@ -18,18 +18,16 @@ import re
 import sys
 from pathlib import Path
 
+from bash_policy import POLICY
 from shell_split import segments
 
 # Читающие команды: `grep jest`, `cat jest.config.js` — упоминание, не прогон.
-READERS = {"grep", "egrep", "rg", "cat", "echo", "printf", "sed", "awk", "head",
-           "tail", "less", "ls", "find", "git", "which", "type", "man", "wc",
-           "diff", "file", "stat", "tee", "gh", "jq", "curl"}
-SHELLS = {"sh", "bash", "zsh", "dash"}
+CFG = POLICY["heavy"]
 
 
 def patterns(root: Path) -> list[re.Pattern]:
     f = root / ".opencode" / "heavy-commands"
-    out = []
+    out: list[re.Pattern] = []
     try:
         lines = f.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -56,13 +54,13 @@ def check(command: str, pats: list[re.Pattern], depth: int = 0) -> tuple[str, st
         if not parts:
             continue
         names = [p.rsplit("/", 1)[-1] for p in parts]
-        if "heavy-slot" in names or names[0] in READERS:
+        if set(CFG["slots"]).intersection(names) or names[0] in CFG["readers"]:
             continue
         words = []
         for i, tok in enumerate(parts):
             if not any(ch.isspace() for ch in tok):
                 words.append(tok)
-            elif i and parts[i - 1] == "-c" and SHELLS & set(names[:i]) and depth < 3:
+            elif i and parts[i - 1] == "-c" and set(CFG["shells"]).intersection(names[:i]) and depth < CFG["maxDepth"]:
                 inner = check(tok, pats, depth + 1)
                 if inner:
                     return inner

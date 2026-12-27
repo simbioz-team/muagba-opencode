@@ -39,13 +39,16 @@ import datetime
 import hashlib
 import json
 import os
+import secrets
 import signal
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from guards_switch import is_off as guards_is_off  # noqa: E402
+from bash_policy import POLICY, is_base_repo  # noqa: E402
 from runtime_paths import append_journal  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parent.parent
@@ -77,10 +80,6 @@ def git(cwd, *args) -> subprocess.CompletedProcess:
 def project_root(cwd: Path) -> Path:
     r = git(cwd, "rev-parse", "--show-toplevel")
     return Path(r.stdout.decode().strip()) if r.returncode == 0 and r.stdout.strip() else cwd
-
-
-def is_base_repo(root: Path) -> bool:
-    return (root / "package.json").is_file() and (root / "scripts").is_dir() and (root / "template").is_dir()
 
 
 # --------------------------------------------------------------------------
@@ -120,6 +119,15 @@ def items(root: Path):
             yield f["path"], root / f["path"], SYNC / "files" / f["path"], None, f
     for b in man.get("blocks", []):
         yield f"block:{b['id']}", root / b["path"], SYNC / "blocks" / f"{b['id']}.md", b["id"], b
+
+
+def local_document(root: Path, dst: Path) -> bool:
+    """Запись блока по старой метке не должна менять чужой документ."""
+    try:
+        return (dst.is_file() and dst.resolve() == root.resolve() / dst.relative_to(root)
+                and dst.stat().st_nlink == 1)
+    except (OSError, RuntimeError):
+        return False
 
 
 def current(dst: Path, bid: str | None) -> bytes | None:
@@ -204,12 +212,58 @@ def update_window(root: Path):
 # --------------------------------------------------------------------------
 # Сторож
 # --------------------------------------------------------------------------
+def restore_file(root: Path, dst: Path, new: bytes, executable: bool) -> bool:
+    """Не открывать старый inode на запись и не ходить по ссылкам родителей."""
+    relative = dst.relative_to(root)
+    if ".." in relative.parts:
+        return False
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    with contextlib.ExitStack() as stack:
+        directory = os.open(root, flags)
+        stack.callback(os.close, directory)
+        for part in relative.parts[:-1]:
+            try:
+                child = os.open(part, flags, dir_fd=directory)
+            except FileNotFoundError:
+                os.mkdir(part, dir_fd=directory)
+                child = os.open(part, flags, dir_fd=directory)
+            except NotADirectoryError:
+                return False
+            directory = child
+            stack.callback(os.close, directory)
+        try:
+            info = os.stat(dst.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            info = None
+        if info is not None:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False
+            fd = os.open(dst.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as current_file:
+                if not os.path.samestat(info, os.fstat(fd)) or current_file.read() == new:
+                    return False
+        # Даже если перед заменой подставят hardlink, чужой inode не меняется.
+        tmp = ".muagba-frame-" + secrets.token_hex(12)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if info else 0o666, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(new)
+                mode = (info or os.fstat(fd)).st_mode & 0o777
+                os.fchmod(fd, mode | (0o111 if executable else 0))
+            os.replace(tmp, dst.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=directory)
+            raise
+        return True
+
+
 def guard(root: Path) -> list[str]:
     """Вернуть изменённые в обход окна файлы базы. Сторожит только то, чью
     текущую версию записала база: законный отпечаток (written) совпадает с
     копией в плагине. Конфликтное, закреплённое за проектом (held) и
     незаписанное — не его."""
-    if is_base_repo(root) or window(root) or guards_is_off(root):
+    if is_base_repo(root) or window(root) or ("frame" in POLICY["skipWhenOff"] and guards_is_off(root)):
         return []
     st = load(root / STATE)
     written, held = st.get("written") or {}, st.get("held") or {}
@@ -224,21 +278,18 @@ def guard(root: Path) -> list[str]:
             continue
         if sha(new) != legit:
             continue
+        if bid is None:
+            if restore_file(root, dst, new, bool(spec.get("exec"))):
+                restored.append(spec["path"])
+            continue
+        if not local_document(root, dst):
+            continue
         cur = current(dst, bid)
         if cur is not None and sha(cur) == legit:
             continue
-        if bid is None:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(new)
-            if spec.get("exec"):
-                dst.chmod(dst.stat().st_mode | 0o111)
-            restored.append(spec["path"])
-        else:
-            if not dst.exists():
-                continue  # файл целиком убрал человек или проект — не блок базы
-            text = dst.read_text(encoding="utf-8")
-            dst.write_text(put_block(text, bid, new.decode("utf-8")), encoding="utf-8")
-            restored.append(f"{spec['path']} (блок {bid})")
+        text = dst.read_text(encoding="utf-8")
+        dst.write_text(put_block(text, bid, new.decode("utf-8")), encoding="utf-8")
+        restored.append(f"{spec['path']} (блок {bid})")
     return restored
 
 
