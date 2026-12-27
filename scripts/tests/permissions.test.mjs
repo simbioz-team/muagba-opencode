@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gitDirectory, loadPolicy, projectPython, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
 import { shellRule } from "../../src/policy.ts"
+import {runGate} from "../../src/gate.ts"
 
 const root = mkdtempSync(join(tmpdir(),"muagba-permissions-"))
 try {
@@ -150,6 +152,48 @@ try {
   writeFileSync(join(sibling,".opencode/check.sh"),"changed")
   assert.throws(() => verifyInvocation(withArgs,"./.opencode/check.sh",main,sibling))
   assert.ok(!checkCommand(withArgs,"reviewer","./.opencode/check.sh",main,sibling))
+  const command = "./.opencode/check.sh --event agent_turn_completed --base origin/develop"
+  const checkFile = join(sibling,".opencode/check.sh")
+  const policyFile = join(main,".opencode/permissions.json")
+  const trusted = '#!/bin/sh\n[ "$MUAGBA_GATE_EVENT" = Stop ] && echo verified\n'
+  const pin = createHash("sha256").update(trusted).digest("hex")
+  const config = {version:1,profiles:[{...profile,checkArgs:true}]}
+  writeFileSync(policyFile,JSON.stringify(config))
+  rmSync(checkFile)
+  writeFileSync(checkFile,trusted,{mode:0o755})
+  git("-C",sibling,"add",".opencode/check.sh")
+  git("-C",sibling,"commit","-qm","updated check")
+  const approved = {...config,worktreeCheckSha256:pin}
+  writeFileSync(join(sibling,".opencode/permissions.json"),JSON.stringify(approved))
+  assert.throws(()=>verifyInvocation(loadPolicy(main),command,main,sibling))
+  writeFileSync(policyFile,JSON.stringify(approved))
+  const pinned = loadPolicy(main)
+  verifyInvocation(pinned,command,main,sibling)
+  assert.ok(checkCommand(pinned,"reviewer",command,main,sibling))
+  assert.ok(checkCommand(pinned,"reviewer",command,sibling,sibling))
+  const eventResult = await runGate(sibling,"Stop",5000)
+  assert.equal(eventResult.code,0)
+  assert.equal(eventResult.output,"verified")
+  assert.ok(!checkCommand(pinned,"architect",command,main,sibling))
+  assert.throws(()=>verifyInvocation(pinned,"cd sub && "+command,main,sibling),/аргументами/)
+  const replacement = join(root,"replacement")
+  writeFileSync(replacement,trusted)
+  rmSync(checkFile)
+  symlinkSync(replacement,checkFile)
+  assert.throws(()=>verifyInvocation(pinned,command,main,sibling),/эталоном/)
+  rmSync(checkFile)
+  writeFileSync(checkFile,"changed")
+  assert.throws(()=>verifyInvocation(pinned,command,main,sibling))
+  assert.ok(!checkCommand(pinned,"reviewer",command,main,sibling))
+  git("-C",sibling,"commit","-qam","changed again")
+  writeFileSync(checkFile,trusted)
+  assert.throws(()=>verifyInvocation(pinned,command,main,sibling))
+  writeFileSync(join(main,".opencode/check.sh"),trusted)
+  assert.throws(()=>verifyInvocation(pinned,command,main,main))
+  writeFileSync(join(main,".opencode/check.sh"),"approved")
+  writeFileSync(policyFile,JSON.stringify({...config,worktreeCheckSha256:"*"}))
+  assert.throws(()=>loadPolicy(main),/worktreeCheckSha256/)
+  writeFileSync(policyFile,JSON.stringify(config))
   writeFileSync(join(sibling,"rung_knowledge.py"),"def example(): pass")
   symlinkSync(join(root,".opencode/check.sh"),join(sibling,"link"))
   const rules = {version:1,profiles:[{roles:["build"],docker:["logs","exec"],chmod:true,readBranches:["fix/T-2534"]}]}

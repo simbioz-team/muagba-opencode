@@ -9,6 +9,7 @@ import { readConfiguration } from "./configuration/index.ts"
 import schema from "./permissions/legacy/policy.schema.json" with { type: "json" }
 import { ruleMatches } from "./night.ts"
 import { isRoutineShell, routineShell } from "./routine-shell.ts"
+import { pinnedWorktreeCheck } from "./permissions/legacy/worktree-check.ts"
 
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" }
 const legacy = readConfiguration(join(import.meta.dirname, "permissions/legacy/policy.yaml"), schema) as {
@@ -67,7 +68,10 @@ type Profile = {
   roles: string[]; checks?: string[]; skills?: string[]; tools?: string[]
   docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
 }
-export type Policy = { version: 1; profiles: Profile[]; launchers?: Record<string,string>; auditShellRechecks?: boolean }
+export type Policy = {
+  version: 1; profiles: Profile[]; launchers?: Record<string,string>; auditShellRechecks?: boolean
+  worktreeCheckSha256?: string
+}
 
 function digest(root: string, executable: string): string | undefined {
   const file = resolve(root,executable)
@@ -99,6 +103,9 @@ export function loadPolicy(main: string): Policy | undefined {
   if (realpathSync(file) !== file) throw new Error("permissions.json: symlink")
   const p = JSON.parse(readFileSync(file, "utf8"))
   if (p.version !== 1 || !Array.isArray(p.profiles)) throw new Error("Expected permissions v1 profiles")
+  if (p.worktreeCheckSha256 !== undefined && (typeof p.worktreeCheckSha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(p.worktreeCheckSha256)))
+    throw new Error("worktreeCheckSha256: expected a lowercase SHA-256 digest")
   if (p.auditShellRechecks !== undefined && typeof p.auditShellRechecks !== "boolean")
     throw new Error("auditShellRechecks: expected boolean")
   p.launchers = Object.create(null)
@@ -665,7 +672,13 @@ function profileCheck(p: Profile, command: string) {
 
 function launcherMatches(policy: Policy, executable:string, root:string, cwd:string) {
   const expected = policy.launchers?.[executable]
-  if (!expected || digest(cwd,executable) !== expected) return false
+  if (!expected) return false
+  const actual = digest(cwd,executable)
+  if (actual !== expected) {
+    if (!actual || executable !== legacy.launcher || actual !== policy.worktreeCheckSha256) return false
+    const main = projectRoot(root)
+    return projectRoot(cwd) === main && pinnedWorktreeCheck(main,cwd,executable,actual)
+  }
   if (cwd === root) return true
   try {
     const records = execFileSync("git",["-C",root,"worktree","list","--porcelain","-z"],
@@ -693,8 +706,10 @@ export function verifyInvocation(policy: Policy, command: string, root: string, 
     throw new Error("muagba: для чтения соседнего дерева используйте путь от корня Location")
   for (const executable of Object.keys(policy.launchers ?? {})) {
     if (!command.includes(executable)) continue
-    if (!policy.profiles.some(p => profileCheck(p,command)) || !launcherMatches(policy,executable,root,cwd))
-      throw new Error("muagba: запускайте проверку отдельно из корня назначенного дерева, сверьте её содержимое")
+    if (!policy.profiles.some(p => profileCheck(p,command)))
+      throw new Error("muagba: запускайте проверку отдельно, с разрешёнными аргументами")
+    if (!launcherMatches(policy,executable,root,cwd))
+      throw new Error("muagba: сверьте корень зарегистрированного дерева и содержимое запускателя с эталоном владельца")
   }
 }
 
