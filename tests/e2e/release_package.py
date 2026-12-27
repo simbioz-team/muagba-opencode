@@ -234,7 +234,20 @@ def recorded_calls(database):
     return rows
 
 
-def configured_upgrade(env, root, candidate, version):
+def migrate_manifest(project, clean_project):
+    source = clean_project / ".muagba"
+    target = project / ".muagba"
+    before = read_json(target / "manifest.json")
+    after = read_json(source / "manifest.json")
+    for section in ("schemaVersions", "managedFiles"):
+        require(before[section] == after[section], f"Migration needs a review of {section}")
+    for path in after["managedFiles"]:
+        require((source / path).read_bytes() == (target / path).read_bytes(),
+                f"Migration needs a review of the project default {path}")
+    (target / "manifest.json").write_bytes((source / "manifest.json").read_bytes())
+
+
+def configured_upgrade(env, root, candidate, version, clean_project):
     baseline = released_package(env, root, "configured", CONFIGURED, CONFIGURED_COMMIT)
     project = root / "configured-project"
     git(env, root, "init", "-q", project)
@@ -251,7 +264,8 @@ def configured_upgrade(env, root, candidate, version):
     local.parent.mkdir(exist_ok=True)
     local.write_text("# Private settings\n", encoding="utf-8")
     manifest = config / "manifest.json"
-    previous = {p: p.read_bytes() for p in (note, config / "config.yaml", local, manifest)}
+    original_manifest = manifest.read_bytes()
+    previous = {p: p.read_bytes() for p in (note, config / "config.yaml", local)}
     checks = [("read", {"path": str(note)}, USER_TEXT)]
     session(env, project, baseline, checks, f"Existing {CONFIGURED} project with journal")
     runtime = config / "runtime"
@@ -275,13 +289,15 @@ def configured_upgrade(env, root, candidate, version):
     git(env, project, "add", "opencode.jsonc", ".muagba", USER_FILE)
     git(env, project, "commit", "-qm", f"Working project on {CONFIGURED}")
     configure(project, candidate)
-    # Setup returns the existing manifest, not the version of the loaded package.
-    original = json.dumps(read_json(manifest), separators=(",", ":"))
+    migrate_manifest(project, clean_project)
+    migrated_manifest = manifest.read_bytes()
+    expected = json.dumps(read_json(manifest), separators=(",", ":"))
     report = ("muagba_cost", {"format": "detail", "until": 2}, "legacy-release-call")
-    session(env, project, candidate, [(SETUP, {}, original), *checks, report],
+    session(env, project, candidate, [(SETUP, {}, expected), *checks, report],
             f"Upgrade from {CONFIGURED} to npm {version}")
     preserved()
-    check_configuration(env, project, candidate, CONFIGURED[1:])
+    require(manifest.read_bytes() == migrated_manifest, "Upgrade rewrote the reviewed manifest")
+    check_configuration(env, project, candidate, version)
     calls = recorded_calls(database)
     git(env, project, "check-ignore", str(database))
     require(len(journal.read_bytes()) > len(history[journal]), "Upgrade did not append journal entries")
@@ -289,6 +305,7 @@ def configured_upgrade(env, root, candidate, version):
     rollback(env, project, baseline, CONFIGURED)
     session(env, project, baseline, checks, f"Rollback: restored {CONFIGURED} project")
     preserved()
+    require(manifest.read_bytes() == original_manifest, "Rollback did not restore the manifest")
     check_configuration(env, project, baseline, CONFIGURED[1:], fresh=True)
     require(len(journal.read_bytes()) > len(history[journal]), "Rollback did not resume journaling")
     require(recorded_calls(database) == calls, "Rollback changed candidate SQLite calls")
@@ -367,7 +384,7 @@ def main():
             require(path.read_bytes() == data, "Rollback changed the permission audit")
         session(env, project, baseline, checks, f"Rollback: restored {BASELINE} project and policy")
         check_legacy()
-        configured_upgrade(env, root, candidate, version)
+        configured_upgrade(env, root, candidate, version, clean)
     print(f"PASS release package install, upgrade and rollback ({monotonic() - start:.1f}s)", flush=True)
 
 
