@@ -1,6 +1,7 @@
 """Manual integration check with an isolated OpenCode TUI in tmux."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -40,7 +41,8 @@ def check(home):
         wait_for(lambda screen: "permissions-update enable" in screen)
         time.sleep(0.6)  # Let the slash-command picker settle before Enter.
         tm("send-keys", "Enter")
-        wait_for(lambda screen: "Оставить как есть" in screen and "Подтверждаю весь план" in screen)
+        wait_for(lambda screen: "Отмена без записи" in screen and "Принять всё" in screen
+                 and "Отклонить всё" in screen)
 
     tm("new-session", "-d", "-x", "100", "-y", "25", "opencode", "--standalone")
     try:
@@ -49,19 +51,42 @@ def check(home):
         base = project / ".muagba/defaults/permissions/base.yaml"
         open_form()
         tm("send-keys", "F4")
-        wait_for(lambda screen: "План разрешений ·" in screen and "base.yaml" in screen)
+        wait_for(lambda screen: "План разрешений ·" in screen and "Предыдущее решение" in screen
+                 and "[=] 1." in screen)
         tm("send-keys", "End")
         wait_for(lambda screen: "reviewer-deep.yaml" in screen)
+        colors = tm("capture-pane", "-p", "-e")
+        assert "38;2;87;202;131m[+]" in colors and "38;2;245;203;92m[~]" in colors
+        reviewer = re.search(r"\[\+\] (\d+)\. .*roles/reviewer-deep.yaml", tm("capture-pane", "-p"))[1]
+        tm("send-keys", *(["Up"] * 10))
+        wait_for(lambda screen: "base.yaml" in screen)
+        first = int(re.search(r"\[\+\] (\d+)\. .*permissions/base.yaml", tm("capture-pane", "-p"))[1])
         tm("send-keys", "Escape")
-        wait_for(lambda screen: "План разрешений ·" not in screen and "Оставить как есть" in screen)
+        wait_for(lambda screen: "План разрешений ·" not in screen and "Отмена без записи" in screen)
         assert not base.exists()
         tm("send-keys", "Enter")
         wait_for(lambda screen: "обновление отменено" in screen)
         assert not base.exists()
         open_form()
-        tm("send-keys", "Down", "Enter")
-        wait_for(lambda screen: base.exists() and "Подтверждаю весь план" not in screen)
-        print("PASS OpenCode TUI: visible choices, F4 plan and scroll, safe default, cancel, reopen and apply")
+        tm("send-keys", "Down", "Down", "Down", "Enter")
+        tm("send-keys", "-l", f"{first}-{first+1}, {reviewer}")
+        tm("send-keys", "Enter")
+        wait_for(lambda screen: base.exists() and "Принять всё" not in screen)
+        role = base.parent / "roles/reviewer-deep.yaml"
+        assert role.exists() and (base.parent / "day.yaml").exists() and not (base.parent / "night.yaml").exists()
+        role.write_text("version: 1\ndeny: [{edit: fixture}]\n")
+        open_form()
+        tm("send-keys", "F4")
+        wait_for(lambda screen: "План разрешений ·" in screen)
+        tm("send-keys", "End")
+        wait_for(lambda screen: "edit fixture" in screen and "конфликт" in screen and "Отклонено" in screen)
+        assert "38;2;255;104;104m[−]" in tm("capture-pane", "-p", "-e")
+        tm("send-keys", "Escape")
+        wait_for(lambda screen: "План разрешений ·" not in screen and "Отмена без записи" in screen)
+        tm("send-keys", "Down", "Down", "Enter")
+        wait_for(lambda screen: (base.parent / "night.yaml").exists() and "Принять всё" not in screen)
+        assert "fixture" not in role.read_text()
+        print("PASS OpenCode TUI: F4, colors, cancel, range, history, conflict and accept all")
     finally:
         tm("kill-server")
 

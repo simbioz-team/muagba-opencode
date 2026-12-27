@@ -6,19 +6,23 @@ import { installedPolicyDir, connectionPolicyDir, profileFallback, type ProfileM
 import { loadLayers } from "./layers.ts"
 import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
-import { installedRules, planJsonc } from "./update-jsonc.ts"
+import { installedRules, jsonRows } from "./update-jsonc.ts"
+import { yamlRows } from "./update-yaml.ts"
+import { available, changed, formatRows, row, ruleRows, type Row, type History, type Part } from "./update-rows.ts"
 import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { commitChanges, readSafe, type Change } from "./update-store.ts"
 
 export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean; projectMode?:ProfileMode}[]
 export type Supply = {version:string; template:string; layers:Map<string,string>; fallbacks:Map<string,string>; modes:Map<string,ProfileMode>}
-type Revision = {version:string; fingerprint:string; files:Record<string,string>; rules:Rule[]}
+type Revision = {version:string; fingerprint:string; files:Record<string,string>; rules:Rule[]; preserved?:Record<string,string>}
 type State = {
   revision?:Revision
   auto:boolean
   paused?:string
-  undo?:{revision?:Revision; changes:Change[]; diff:string[]; rules:Rule[]}
+  history?:History
+  reviewed?:string
+  undo?:{revision?:Revision; changes:Change[]; diff:string[]; rules:Rule[]; auto?:boolean; history?:History}
   restoredRules?:Rule[]
 }
 const hash = (value:string) => createHash("sha256").update(value).digest("hex")
@@ -108,6 +112,15 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
   let compatible = true
   let next:State
   const conflicts:string[] = []
+  const rows:Row[] = []
+  const parts = new Map<string,Part>()
+  let json:ReturnType<typeof jsonRows>|undefined
+  function block(path:string,reason:string,proposed:Row[]=[]) {
+    conflicts.push(`${path}: ${reason}`)
+    if (!proposed.length) proposed.push(row(path,"Проверка источника","?","?"))
+    rows.push(...proposed.map(item=>({...item,before:"?",blocked:reason})))
+    compatible=false
+  }
   const before = readSafe(root,config)
   const active = before !== null || previous !== undefined
   if (!active) conflicts.push("Нет opencode.jsonc — управление не включено")
@@ -126,38 +139,60 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       diff.push(...saved.undo.diff.map(line=>`Отменить: ${line}`))
     }
     compatible = false
-    next = {revision:saved.undo?.revision,auto:saved.auto,paused:delivery,restoredRules:saved.undo?.rules}
+    next = {revision:saved.undo?.revision,auto:saved.undo?.auto ?? saved.auto,paused:delivery,
+      restoredRules:saved.undo?.rules,history:saved.undo?.history}
   } else {
-    const revision:Revision = {version:supply.version,fingerprint:"",files:{},rules:readPermissionRules(supply.template) ?? []}
+    const revision:Revision = {version:supply.version,fingerprint:previous?.fingerprint ?? "",
+      files:{...previous?.files},preserved:{...previous?.preserved},rules:activeTemplate(root,supply.template)}
     try {
       if (before === null) throw new Error()
-      const json = planJsonc(before,supply.template,previous?.fingerprint)
-      revision.fingerprint = json.fingerprint
+      json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules)
+      const after = json.render(()=>true)
+      parts.set(config,json)
+      rows.push(...json.rows)
+      if (json.edited) conflicts.push(`${config}: ручные правки`)
       compatible = json.compatible
-      changes.push({path:config,before,after:json.text})
+      changes.push({path:config,before,after})
       diff.push(...json.diff)
-      if (before !== json.text && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
-    } catch { if (active) conflicts.push(`${config}: неизвестное происхождение или ручные правки`) }
+      if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
+    } catch {
+      if (active) block(config,"неизвестное происхождение или повреждён формат",
+        ruleRows(config,"База",[],readPermissionRules(supply.template) ?? []).rows)
+    }
     for (const key of [...new Set([...supply.layers.keys(),...Object.keys(previous?.files ?? {})])].sort()) {
       const path = `${installedPolicyDir}/${key}.yaml`
       const current = readSafe(root,path)
-      const desired = supply.layers.get(key) ?? null
+      const supplied = supply.layers.get(key) ?? null
+      const desired = supplied && current && previous?.files[key]===hash(current) &&
+        previous.preserved?.[key]===hash(supplied) ? current : supplied
       // Disconnected integrations retain their binding. Removing it could
       // silently grant the legacy fallback when a different server appears.
       if (desired === null && /^(mcp|plugins)\//.test(key)) {
         revision.files[key] = previous!.files[key]
+        if (current!==null) {
+          try {
+            const installed=layer(current,path)
+            rows.push(...yamlRows(path,current,current,installed,installed).rows)
+          } catch { block(path,"недопустимый формат сохранённого подключения") }
+        }
         continue
       }
       const known = previous?.files[key]
-      if (known ? current === null || hash(current) !== known : current !== null && current !== desired) {
-        conflicts.push(path)
+      const edited = !!known && (current===null || hash(current)!==known ||
+        (!!previous?.preserved?.[key] && current!==desired))
+      let value, old
+      try {
+        value = desired === null ? null : layer(desired,path)
+        old = current === null ? null : layer(current,path)
+      } catch {
+        block(path,"недопустимый формат слоя или доверие подключения",
+          value?yamlRows(path,null,desired,null,value).rows:[])
         continue
       }
-      if (desired !== null) revision.files[key] = hash(desired)
-      changes.push({path,before:current,after:desired})
-      const value = desired === null ? null : layer(desired,path)
-      if (current === desired) continue
-      const old = current === null ? null : layer(current,path)
+      if (!known && current !== null && current !== desired) {
+        block(path,"неизвестное происхождение",yamlRows(path,null,desired,null,value).rows)
+        continue
+      }
       const inert = (v:typeof value) => !v || Object.entries(v).every(([k,x]) =>
         k === "version" || (Array.isArray(x) && !x.length))
       if (!(inert(old) && inert(value)) && JSON.stringify(old) !== JSON.stringify(value)) compatible = false
@@ -170,23 +205,93 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         `Решение MCP по умолчанию: ${fallback ?? "неизвестно"} → ${target}; явные проектные правила сохраняются.` :
         key.startsWith("plugins/") ? "Плагин: без выдачи доверия; действуют только ограничения." :
         inert(old) && inert(value) ? "Решения без изменений." : "Слой до проектных переопределений (allow → ask → deny)."
-      diff.push(`${path}: ${old ? JSON.stringify(old) : "∅"} → ${value ? JSON.stringify(value) : "∅"}. ${effect}`)
+      if (current!==desired) diff.push(`${path}: ${old ? JSON.stringify(old) : "∅"} → ${value ? JSON.stringify(value) : "∅"}. ${effect}`)
+      if (value?.identity && ((old && old.identity!==value.identity) || (edited && !old))) {
+        block(path,"изменилась или утрачена идентичность подключения",yamlRows(path,null,desired,null,value).rows)
+        continue
+      }
+      const part = yamlRows(path,current,desired,old,value,key.startsWith("mcp/") ?
+        [fallback ?? "?",current===desired ? fallback ?? "?" : target] : undefined,edited)
+      if (edited) {
+        compatible=false
+        conflicts.push(`${path}: ручные правки`)
+        for (const r of part.rows) if (changed(r)) r.conflict="ручная правка управляемого слоя"
+      }
+      parts.set(path,part)
+      rows.push(...part.rows)
+      changes.push({path,before:current,after:desired})
     }
-    const modified = changes.filter(c=>c.before !== c.after)
-    next = {revision,auto:saved.auto,undo:modified.length ?
-      {revision:previous,changes:modified,diff,rules:activeTemplate(root,supply.template)} : saved.undo}
+    next = {revision,auto:saved.auto,undo:saved.undo}
   }
-  if (active) for (const mode of ["day","night"] as const) loadLayers(root,mode)
+  if (active) for (const mode of ["day","night"] as const) {
+    try { loadLayers(root,mode) } catch (error) {
+      if (!rows.some(r=>r.blocked && String(error).includes(r.path))) throw error
+    }
+  }
+  for (const r of rows) r.previous=saved.history?.[r.key]
   const id = hash(JSON.stringify([root,raw,delivery,changes,[...supply.fallbacks].sort(),[...supply.modes].sort(),context(root),rollback]))
   const count = changes.filter(c=>c.before !== c.after).length
-  const paused = !rollback && saved.paused === delivery
-  const pending = !!count || !previous || previous.version !== supply.version || !!conflicts.length
+  const paused = !rollback && (saved.paused === delivery || saved.reviewed === delivery)
+  const pending = !!count || !!conflicts.length || rows.some(available)
   const auto = saved.auto
-  return {id,count,diff,conflicts,auto,paused,compatible,pending,active,
+  function display(enable=auto) {
+    if (enable===auto) return rows
+    const toggle = row("MUAGBA","Автоприменение",auto?"вкл":"выкл",enable?"вкл":"выкл")
+    toggle.previous=saved.history?.[toggle.key]
+    return [...rows,toggle]
+  }
+  function commit(enable:boolean,selection:Set<Row>,automatic=false) {
+    if (!active || rollback) throw new Error("План недоступен")
+    const history={...saved.history}
+    const accepted=rows.filter(r=>available(r)&&selection.has(r))
+    for (const r of rows) if (available(r))
+      history[r.key]=selection.has(r) ? automatic?"Автоматически":"Принято" : "Отклонено"
+    const toggle=display(!auto).at(-1)!
+    if (enable!==auto) {
+      if ([...selection].some(r=>r.key===toggle.key)) history[toggle.key]="Принято"
+      else { history[toggle.key]="Отклонено"; enable=auto }
+    }
+    const chosen = (r:Row)=>selection.has(r)
+    const revision=structuredClone(next.revision!)
+    const actual:Change[]=[]
+    for (const item of changes) {
+      const part=parts.get(item.path)!
+      const after=part.render(chosen)
+      if (after!==item.before) actual.push({...item,after})
+      if (item.path===config) {
+        if (after!==null && (part.rows.some(chosen) || !json!.edited)) Object.assign(revision,json!.snapshot(after,chosen))
+      } else {
+        const key=item.path.slice(installedPolicyDir.length+1,-5)
+        if (after!==null) {
+          part.verify?.(layer(after,item.path),chosen)
+          if (after!==item.before || after===item.after) revision.files[key]=hash(after)
+          if (after!==item.before) {
+            delete revision.preserved![key]
+            if (item.after && after!==item.after)
+              revision.preserved![key]=part.rows.filter(available).every(chosen)?hash(item.after):"partial"
+          }
+        } else if (after!==item.before) delete revision.files[key]
+      }
+    }
+    const report = formatRows(enable!==auto?[...accepted,toggle]:accepted,display(enable)).slice(1)
+    const modified=actual.length>0 || enable!==auto || accepted.some(r=>r.path===config)
+    const declined=rows.some(r=>available(r)&&!chosen(r))
+    const result:State = modified || (!declined && !conflicts.length && selection.size>0) ? {...next,revision,auto:enable} : {...saved}
+    result.history=history
+    if (declined) result.reviewed=delivery
+    if (modified) result.undo={revision:previous,changes:actual,diff:report,rules:activeTemplate(root,supply.template),
+      auto,history:saved.history}
+    const after=JSON.stringify(result)
+    if (after!==raw || actual.length) commitChanges(root,[...actual,{path:stateKey,before:raw,after}])
+    return {count:actual.length,report}
+  }
+  return {id,count,diff,conflicts,auto,paused,compatible,pending,active,display,commit,
     from:previous?.version,to:next.revision?.version,
-    apply(enable=auto) {
+    apply(enable=auto,automatic=false) {
       if (conflicts.length) throw new Error("Конфликт настроек")
-      const after = JSON.stringify({...next,auto:enable})
+      if (!rollback) return commit(enable,new Set(display(enable).filter(available)),automatic)
+      const after = JSON.stringify(next)
       if (after !== raw || count) commitChanges(root,[...changes,{path:stateKey,before:raw,after}])
+      return {count,report:diff}
     }}
 }

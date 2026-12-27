@@ -21,7 +21,9 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
           <box padding={1} gap={1}>
             <text>План разрешений · ↑↓ прокрутка · Esc к решению</text>
             <scrollbox focused height={12}>
-              <text wrapMode="word">{text}</text>
+              {text.split("\n").map(line=>
+                <text wrapMode="word" fg={line.startsWith("[+]")?"#57ca83":line.startsWith("[−]")?"#ff6868":
+                  line.startsWith("[~]")?"#f5cb5c":undefined}>{line}</text>)}
             </scrollbox>
           </box>
         ))

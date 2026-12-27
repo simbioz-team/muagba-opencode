@@ -8,8 +8,140 @@ import {registerPermissionUpdate} from "../../src/permissions/update-command.ts"
 import {connectionPermissions} from "../../src/permissions/connection-rules.ts"
 import {readSafe} from "../../src/permissions/update-store.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
+import {available,selectNumbers,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
 
 const pluginRoot = resolve(import.meta.dirname,"../..")
+
+test("accepting one new MCP restriction retains comments between unchanged tools",t=>{
+  const {root,write}=fixture(t)
+  const identity="sha256:"+"a".repeat(64)
+  const supply=permissionSupply(pluginRoot,[{kind:"mcp",name:"abc",identity,canAllow:true,fallback:"ask"}])
+  const path=".muagba/defaults/permissions/mcp/abc.yaml"
+  const base=`version: 1\nidentity: ${identity}\nask:\n  - tool: abc_a\n  - tool: abc_b\n`
+  supply.layers.set("mcp/abc",base)
+  updatePlan(root,supply).apply()
+  write(path,base.replace("  - tool: abc_b","  # keep\n  - tool: abc_b"))
+  supply.layers.set("mcp/abc",base+"deny: [{tool: abc_c}]\n")
+  const p=updatePlan(root,supply)
+  p.commit(false,new Set(p.display().filter(available)))
+  assert.match(readSafe(root,path),/abc_a\n  # keep\n  - tool: abc_b/)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
+test("replacing a general rule preserves the priority of a rejected deletion",()=>{
+  const ask={action:"shell",resource:"demo *",effect:"ask"}
+  const deny={action:"shell",resource:"demo protected",effect:"deny"}
+  const allow={...ask,effect:"allow"}
+  const part=ruleRows("opencode.jsonc","База",[ask,deny],[allow])
+  assert.deepEqual(part.merge(r=>r===part.rows[0]).map(x=>x.rule),[allow,deny])
+})
+
+test("accepting the only change preserves manual YAML comments across repeat",t=>{
+  const {root,supply,write}=fixture(t)
+  const path=".muagba/defaults/permissions/base.yaml"
+  const base="version: 1\nallow:\n  - edit: mine\n  - read: shared\n"
+  supply.layers.set("base",base)
+  updatePlan(root,supply).apply(true)
+  write(path,base.replace("  - read","  # keep\n  - read"))
+  supply.layers.set("base",base+"deny: [{edit: new}]\n")
+  const p=updatePlan(root,supply)
+  p.commit(true,new Set(p.display().filter(available)))
+  assert.match(readSafe(root,path),/# keep/)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
+test("partial JSONC approval never imports an unapproved relaxation into mandatory rules",t=>{
+  const {root,supply,write}=fixture(t)
+  updatePlan(root,supply).apply()
+  const tag='"resource": "git tag *", "effect": "deny"'
+  write("opencode.jsonc",supply.template.replace(tag,tag.replace("deny","allow")))
+  supply.template=supply.template.replace('"pwd"', '"pwd2"')
+  const p=updatePlan(root,supply)
+  p.commit(false,new Set(p.display().filter(r=>r.label.endsWith(" pwd2"))))
+  const guard=()=>activeTemplate(root,supply.template).find(r=>r.resource==="git tag *").effect
+  assert.equal(guard(),"deny")
+  assert.match(readSafe(root,"opencode.jsonc"),/git tag \*", "effect": "allow"/)
+  const replay=updatePlan(root,supply)
+  const fix=replay.display().find(r=>r.label.endsWith(" git tag *"))
+  assert.ok(fix.conflict)
+  assert.equal(fix.previous,"Отклонено")
+  replay.commit(false,new Set([fix]))
+  assert.equal(guard(),"deny")
+  assert.doesNotMatch(readSafe(root,"opencode.jsonc"),/git tag \*", "effect": "allow"/)
+})
+
+test("MCP fallback and first or last group cannot be accepted independently",t=>{
+  const {root}=fixture(t)
+  const identity="sha256:"+"a".repeat(64)
+  const supply=permissionSupply(pluginRoot,[{kind:"mcp",name:"abc",identity,canAllow:true,fallback:"allow"}])
+  updatePlan(root,supply).apply()
+  const pin=supply.layers.get("mcp/abc")
+  supply.layers.set("mcp/abc",pin+"deny: [{tool: abc}]\n")
+  for (const fallback of ["allow","ask"]) {
+    supply.fallbacks.set("mcp/abc",fallback)
+    if (fallback==="ask") supply.layers.set("mcp/abc",pin)
+    const p=updatePlan(root,supply)
+    const rows=p.display().filter(available)
+    assert.equal(rows.length,2)
+    const before=readSafe(root,"@state")
+    for (const item of rows) assert.throws(()=>p.commit(false,new Set([item])),/MCP/)
+    assert.equal(readSafe(root,"@state"),before)
+    p.apply()
+  }
+})
+
+test("partial owner selection preserves rejected rules, records history and rolls back only writes",t=>{
+  const {root,supply,write}=fixture(t)
+  updatePlan(root,supply).apply()
+  const path=".muagba/defaults/permissions/base.yaml"
+  const manual="version: 1\nallow:\n  - edit: mine # keep\n  # keep too\n  - edit: second\n  - read: shared\n"
+  write(path,manual)
+  supply.layers.set("base","version: 1\ndeny: [{read: shared}, {edit: new}]\n")
+  supply.template=supply.template.replace('"pwd"', '"pwd -P"').replace('"ls *"', '"ls new"')
+  const p=updatePlan(root,supply)
+  const rows=p.display(true)
+  const num=label=>rows.findIndex(r=>r.label.trim()===label)+1
+  assert.ok(rows[num("read shared")-1].conflict)
+  assert.match(formatRows(rows).join("\n"),/Предыдущее решение/)
+  for (const bad of ["","0","2-1","1.2","999999999999","2,","1"]) assert.throws(()=>selectNumbers(bad,rows))
+  const a=num("read shared"), b=num("edit new")
+  const choice=selectNumbers(`${a}, ${a}-${b}, ${num("База shell pwd -P")}`,rows)
+  assert.equal(choice.size,3)
+  const result=p.commit(true,choice)
+  assert.equal(result.count,2)
+  assert.equal(result.report.length,3)
+  assert.match(readSafe(root,path),/edit: mine # keep/)
+  assert.match(readSafe(root,path),/# keep too/)
+  const installed=activeTemplate(root,supply.template)
+  for (const name of ["pwd","pwd -P","ls *"]) assert.ok(installed.some(r=>r.resource===name),name)
+  assert.ok(!installed.some(r=>r.resource==="ls new"))
+  const replay=updatePlan(root,supply)
+  assert.equal(replay.auto,false)
+  assert.equal(replay.display(true).at(-1).previous,"Отклонено")
+  assert.equal(replay.display().find(r=>r.label.trim()==="edit mine").previous,"Отклонено")
+  assert.equal(replay.display().find(r=>r.label.trim()==="read shared").previous,"Принято")
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,path),manual)
+})
+
+test("blocked sources leave independent rows and enable available; rejecting changes writes history only",t=>{
+  const {root,supply,write}=fixture(t)
+  write("opencode.jsonc",supply.template.replace('"pwd"','"private-secret"'))
+  const p=updatePlan(root,supply)
+  const rows=p.display(true)
+  assert.ok(rows.some(r=>r.blocked))
+  assert.throws(()=>selectNumbers("1",rows))
+  p.commit(true,new Set())
+  assert.equal(readSafe(root,".muagba/defaults/permissions/base.yaml"),null)
+  const replay=updatePlan(root,supply)
+  assert.equal(replay.auto,false)
+  const all=replay.display(true).filter(available)
+  assert.ok(all.every(r=>r.previous==="Отклонено"))
+  replay.commit(true,new Set(all))
+  assert.equal(updatePlan(root,supply).auto,true)
+  assert.match(readSafe(root,"opencode.jsonc"),/private-secret/)
+  assert.ok(readSafe(root,".muagba/defaults/permissions/base.yaml"))
+})
 function fixture(t) {
   const tmp = fs.mkdtempSync(join(tmpdir(),"update-"))
   const root = join(tmp,"project")

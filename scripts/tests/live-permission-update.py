@@ -224,16 +224,28 @@ def exercise(project, api, offer, auto):
     config = project / "opencode.jsonc"
     original = config.read_bytes()
 
-    def confirm(action):
+    def confirm(action, decision="apply"):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(api, f"session/{sid}/command", {"name": COMMAND, "text": action})
             forms = eventually(lambda: api(f"session/{sid}/form") or (future.done() and "finished"), "owner form")
             require(forms != "finished", [x.get("payload", {}).get("text") for x in api(inbox)][-2:])
             require(len(forms) == 1, "expected a single approval")
-            api(f"session/{sid}/form/{forms[0]['id']}/reply", {"answer": {"decision": "apply"}})
+            if decision == "base":
+                lines = forms[0]["metadata"]["muagbaPermissionPlan"].splitlines()
+                line, = [line for line in lines if ".muagba/defaults/permissions/base.yaml" in line]
+                require("Отклонено" in line and "Автоприменение" in lines[-1], line)
+                decision = line.split()[1].rstrip(".")
+            api(f"session/{sid}/form/{forms[0]['id']}/reply", {"answer": {"decision": decision}})
             future.result()
 
     require(not base.exists(), "unexpected write before approval")
+    child = api("session", {"title": "Child", "parentID": sid, "location": {"directory": str(project)}})
+    api(f"session/{child['id']}/command", {"name": COMMAND, "text": "enable"})
+    require(not api(f"session/{child['id']}/form") and not base.exists(), "child approval")
+    confirm("enable", "reject")
+    require(not base.exists(), "rejection changed defaults")
+    confirm("enable", "base")
+    require(base.exists() and not (base.parent / "day.yaml").exists(), "partial update failed")
     confirm("enable" if auto else "")
     require(base.exists() and config.read_bytes() == original, "manual update failed")
     prior = base.read_bytes()

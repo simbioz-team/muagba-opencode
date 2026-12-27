@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { generated, permissionBlocks, permissionDocument, readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
+import { changed, ruleRows, type PickRows } from "./update-rows.ts"
 
 // 0.7.0: contents between the brackets, or the two emitted blocks joined by LF.
 const original = "1b6d38e83c4ce5235e29e6cc8a455a4de37a73a79ea62766850959b91feb2675"
@@ -53,17 +54,18 @@ function changes(before: Rule[], after: Rule[], section: string) {
 
 const fragment = (body: string) => readPermissionRules(`{"permissions":[${body}\n]}`)!
 
-function plan(text: string, template: string, known?: string) {
+function plan(text: string, template: string, known?: string, inspectOnly=false) {
   const current = inspect(text)
   const target = inspect(template)
   if (target.markers.length) return conflict()
   const {array, markers, comments, content} = current
   if (!markers.length) {
-    if (known === undefined ? legacyHash(content) !== original : hash(content) !== known) return conflict()
+    if (!inspectOnly && (known === undefined ? legacyHash(content) !== original : hash(content) !== known)) return conflict()
     const eol = content.includes("\r\n") ? "\r\n" : "\n"
     const body = target.content.replace(/\r?\n/g, eol)
     const diff = changes(current.rules, target.rules, "permissions")
-    return {installed:current.rules,text: text.slice(0, array.start) + body + text.slice(array.end),
+    return {sections:[{start:array.start,end:array.end,name:"База"}],currentHash:hash(content),
+      installed:current.rules,text: text.slice(0, array.start) + body + text.slice(array.end),
       fingerprint: hash(body), compatible: !diff.length, diff}
   }
 
@@ -102,7 +104,7 @@ function plan(text: string, template: string, known?: string) {
       (legacyHash(target.content) === original && prefix === next.prefix &&
         (suffix === next.suffix || legacyHash(suffix) === legacySuffix))
     : hash(prior) === known
-  if (!verified) return conflict()
+  if (!verified && !inspectOnly) return conflict()
 
   const updated = text.slice(0, line(start.index)) + next.prefix.slice(0, next.prefix.lastIndexOf("\n") + 1) +
     cache + text.slice(line(end.index), line(tail.index)) + next.suffix + text.slice(finish)
@@ -112,7 +114,104 @@ function plan(text: string, template: string, known?: string) {
   ]
   const updatedRules = inspect(updated).rules
   const compatible = !diff.length && JSON.stringify(current.rules) === JSON.stringify(updatedRules)
-  return {installed:[...fragment(prefix),...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff}
+  const sections = [{start:start.index+start[0].length,end:cut,name:"База"},
+    {start:tail.index+tail[0].length,end:line(last.index),name:"Границы"}]
+  return {sections,currentHash:hash(prior),installed:[...fragment(prefix),...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff}
+}
+
+// Keep project rules, integration cache and markers outside all editable
+// ranges. Within a range preserve each unselected object byte for byte.
+function objects(body:string) {
+  const prefix = '{"permissions":['
+  const {syntax} = permissionDocument(prefix+body+"\n]}")
+  const spans:{start:number;end:number;comma?:number}[] = []
+  for (const token of syntax) {
+    const offset = token.index-prefix.length
+    if (offset<0 || offset>=body.length) continue
+    if (token[0]==="{") spans.push({start:offset,end:0})
+    if (token[0]==="}") spans.at(-1)!.end=offset+1
+    if (token[0]===",") {
+      const last = spans.at(-1)
+      if (last?.end) last.comma=offset
+    }
+  }
+  return spans
+}
+
+export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[]) {
+  const current = plan(text,template,known,true)
+  let edited = false
+  try { plan(text,template,known) } catch {
+    // A previous revision can prove ownership of effect-only edits. An
+    // unrecognised array, missing markers or changed subjects cannot.
+    if (!known || !baseline || baseline.length!==current.installed.length ||
+        baseline.some((r,i)=>r.action!==current.installed[i].action || r.resource!==current.installed[i].resource))
+      return conflict()
+    edited = true
+  }
+  const target = plan(current.text,template,current.fingerprint)
+  let offset=0
+  const sections = current.sections.map(({start,end,name},i)=>{
+    const body = text.slice(start,end)
+    const to = target.sections[i]
+    const desired = current.text.slice(to.start,to.end)
+    const old = fragment(body), next = fragment(desired)
+    const {rows,merge,byOriginal} = ruleRows("opencode.jsonc",name,old,next)
+    const guard = baseline?.slice(offset,offset+old.length) ?? old
+    offset+=old.length
+    if (known && baseline) {
+      if (guard.length!==old.length || guard.some((r,j)=>r.action!==old[j].action || r.resource!==old[j].resource))
+        return conflict()
+      for (const [j,r] of guard.entries()) {
+        if (r.effect===old[j].effect) continue
+        edited=true
+        const item=byOriginal(j)
+        item.before+=` (обязательная проверка: ${r.effect})`
+      }
+    }
+    const spans = objects(body)
+    function render(pick:PickRows) {
+      if (!rows.some(r=>changed(r)&&pick(r))) return body
+      const output = merge(pick)
+      const eol = body.includes("\r\n")?"\r\n":"\n"
+      const gaps = spans.map((s,i)=>body.slice(i ? spans[i-1].end : 0,s.start)
+        .replace(/^(\s*),/,"$1"))
+      const trailing = spans.at(-1)
+      const tail = trailing ? body.slice(trailing.end).replace(/^(\s*),/,"$1") : body
+      const parts = output.map(({rule,original})=>original===undefined ?
+        eol+"    "+JSON.stringify(rule) : gaps[original]+body.slice(spans[original].start,spans[original].end))
+      const result = parts.join(",")+(parts.length?",":"")+tail
+      if (JSON.stringify(fragment(result))!==JSON.stringify(output.map(x=>x.rule))) return conflict()
+      return result
+    }
+    function approved(pick:PickRows) {
+      return merge(pick).map(({rule,original})=>original===undefined ? rule : guard[original])
+    }
+    return {start,end,rows,render,approved}
+  })
+  const rows = sections.flatMap(s=>s.rows)
+  if (edited) for (const item of rows) if (changed(item)) item.conflict="в управляемом блоке есть ручные изменения"
+  if (!rows.some(changed) && text!==current.text) {
+    const format = {key:"json-format",path:"opencode.jsonc",label:"Оформление блока",before:"текущее",after:"из поставки",
+      conflict:edited?"ручная правка оформления":undefined}
+    rows.push(format)
+  }
+  function render(pick:PickRows) {
+    if (!edited && rows.filter(changed).every(pick)) return current.text
+    if (rows.some(r=>r.key==="json-format" && pick(r))) return current.text
+    let result = text
+    for (const section of sections.toReversed())
+      result = result.slice(0,section.start)+section.render(pick)+result.slice(section.end)
+    return result
+  }
+  return {rows,render,edited,compatible:current.compatible && !edited,diff:current.diff,
+    snapshot:(result:string,pick:PickRows)=>{
+      const actual=plan(result,template,known,true)
+      const rules=sections.flatMap(s=>s.approved(pick))
+      if (rules.length!==actual.installed.length || rules.some((r,i)=>
+        r.action!==actual.installed[i].action || r.resource!==actual.installed[i].resource)) return conflict()
+      return {rules,fingerprint:actual.currentHash}
+    }}
 }
 
 export function installedRules(text:string,template:string,known?:string) {
