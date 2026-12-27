@@ -28,14 +28,11 @@ import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
 import {
-  greenKeys,
   looksLikeQuestion,
-  markGreen,
   recordGateFailure,
   runGate,
   shouldGateSession,
   treeState,
-  unmarkGreen,
 } from "./gate"
 
 type SessionMeta = {
@@ -551,7 +548,7 @@ export default Plugin.define({
     })
 
     const gateBlocks = new Map<string, number>()
-    const gateHead = new Map<string, { head: string; green: boolean }>()
+    const gateHead = new Map<string, string>()
     const shells = new Map<string, Map<string, number>>()
     const gateAlways = process.env.MUAGBA_GATE_ALWAYS === "1"
     const gateStop = process.env.MUAGBA_GATE_STOP || ""
@@ -624,10 +621,6 @@ export default Plugin.define({
       const state = treeState(location)
 
       if (!gateAlways) {
-        if (greenKeys(location)[state.key]) {
-          logEvent("gate", { session_id: sessionID, decision: "cached", key: state.key.slice(0, 12) })
-          return
-        }
         const active = [...(shells.get(sessionID)?.values() ?? [])]
         if (event === "Stop" && active.some((started) => Date.now() - started < gateDeferMax * 1000)) {
           logEvent("gate", { session_id: sessionID, decision: "deferred", shells: active.length })
@@ -635,20 +628,18 @@ export default Plugin.define({
         }
         if (gateStop === "commit" && !meta.parentID) {
           const known = gateHead.get(sessionID)
-          if (known && known.head === state.head) {
-            if (!state.dirty && known.green) {
-              logEvent("gate", { session_id: sessionID, decision: "skipped_head" })
-              return
-            }
-            if (state.dirty) {
-              logEvent("gate", { session_id: sessionID, decision: "skipped_midtask" })
-              return
-            }
+          if (known && known === state.head && state.dirty) {
+            logEvent("gate", { session_id: sessionID, decision: "skipped_midtask" })
+            return
           }
         }
       }
 
       const result = await runGate(location, event, gateTimeoutMs, projectRunner)
+      if (result.skipped) {
+        logEvent("gate", {session_id:sessionID,decision:"skipped",reason:result.output.slice(-400)})
+        return
+      }
       const failure = result.ok ? undefined : recordGateFailure(location, result, state.head)
       const diagnostic = failure ? {
         output_tail: failure.outputTail.slice(-400),
@@ -673,13 +664,8 @@ export default Plugin.define({
         ...diagnostic,
       }
       logEvent("gate", record)
-      if (result.ok) {
-        markGreen(location, state.key)
-        gateHead.set(sessionID, { head: state.head, green: true })
-        return
-      }
-      unmarkGreen(location, state.key)
-      gateHead.set(sessionID, { head: state.head, green: false })
+      gateHead.set(sessionID, state.head)
+      if (result.ok) return
 
       const text = await lastAssistantText(sessionID)
       if (looksLikeQuestion(text)) {

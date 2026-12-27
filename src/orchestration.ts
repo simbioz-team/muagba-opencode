@@ -3,6 +3,7 @@ import { blocksDirectDispatch } from "./permissions/delegation.ts"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
 import type { GateFailure } from "./gate.ts"
+import { gateInputs } from "./gate-inputs.ts"
 import type { RuntimePaths } from "./shared/runtime-paths.ts"
 import { orchestrationStore } from "./shared/orchestration-store.ts"
 import { ownerExited, processOwner, type ProcessOwner } from "./shared/runtime-lock.ts"
@@ -25,6 +26,7 @@ type Attempt = {
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
+  gateInputKey?: string
   gateClaim?: {id: string; owner?: ProcessOwner}
   startOwner?: ProcessOwner
 }
@@ -41,7 +43,7 @@ export type Run = Scope & {
 type Direct = {id: string; owner: ProcessOwner; sessionID?: string}
 type State = { runs: Run[]; direct?: Direct[] }
 export type GateOutcome = {
-  status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure
+  status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure; inputKey?: string
 }
 type GateReceipt = Scope & GateOutcome & {
   id: string; owner: ProcessOwner; sessionID: string; step: string; attempt: number
@@ -211,10 +213,16 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         !["checking", "blocked", "failed"].includes(receipt.status) || typeof receipt.gate !== "string" ||
         typeof receipt.ended !== "number" || !Number.isSafeInteger(receipt.ended) ||
         (receipt.status === "checking" && (!receipt.head || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(receipt.head) ||
-          !["pass", "no-check"].includes(receipt.gate)))) return false
+          receipt.gate !== "pass"))) return false
     delete w.attempt.gateClaim
-    const {status, gate, head, gateFailure, ended} = receipt
-    Object.assign(w.attempt, {status, gate, head, gateFailure, ended})
+    const {status, gate, head, gateFailure, ended, inputKey} = receipt
+    // Both live publication and recovery may run long after the child exited.
+    const directory = w.attempt.directory
+    if (status === "checking" && (!directory || !inputKey || gateInputs(directory) !== inputKey)) {
+      Object.assign(w.attempt, {status: "blocked", gate: "inputs-changed", head, ended})
+    } else {
+      Object.assign(w.attempt, {status, gate, head, gateFailure, ended, gateInputKey: inputKey})
+    }
     return true
   }
   function clearReceipt(id: string) {
@@ -333,6 +341,11 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           if (!step || !a || a.number !== input.attempt || !input.evidence?.trim() ||
               !(action === "accept" ? ["checking"] : ["checking","failed","blocked"]).includes(a.status))
             throw new Error("Expected current finished attempt and evidence")
+          if (action === "accept" && a.gate === "no-check")
+            throw new Error("No successful check; request rework")
+          if (action === "accept" && a.gate === "pass" &&
+              (!a.directory || !a.gateInputKey || gateInputs(a.directory) !== a.gateInputKey))
+            throw new Error("Result changed since gate; request rework")
           if (run.managed && action === "accept" && (step.kind === "review" || step.kind === "acceptance")) {
             const reviews = run.steps.filter(s=>s.kind === "review")
             const checked = step.kind === "acceptance" ? reviews : reviews.filter(s=>current(s)?.status === "accepted")
