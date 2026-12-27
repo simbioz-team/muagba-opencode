@@ -9,6 +9,31 @@ import { parse, stringify } from "yaml"
 const repo = resolve(import.meta.dirname, "../..")
 const policy = {version: 1, profiles: []}
 
+test("V1: read-only Ruff modes and Docker input flags come from the distribution", async t => {
+  const root = mkdtempSync(join(tmpdir(),"ruff-policy-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  writeFileSync(join(root,"sample.py"),"")
+  for (const changed of [false,true]) {
+    const load = fixture(t,changed ? {shell({patterns}) { patterns.ruffRead.source = "^ruff check$" }} : {})
+    const {needsApproval} = await load("permissions")
+    const ask = args => needsApproval(policy,"reviewer",`ruff ${args} sample.py`,root,true)
+    assert.equal(ask("format --check"),changed)
+    assert.equal(ask("check"),false)
+    assert.equal(ask("check --fix"),true)
+    assert.equal(ask("format"),true)
+    const file = join(root,"sample.py")
+    const docker = {version:1,profiles:[{roles:["build"],tmpFiles:true,docker:["exec"]}]}
+    const check = await fixture(t,{shell(p) {
+      p.temporaryRoot = root+"/"
+      if (changed) p.patterns.dockerInput.source = "^--interactive "
+    }})("permissions")
+    const input = flag => check.needsApproval(docker,"build",`docker exec ${flag} app id < ${file}`,root,true)
+    assert.equal(input("-i"),changed)
+    assert.equal(input("--interactive"),false)
+    assert.equal(input("-t"),true)
+  }
+})
+
 // Each import sees its own complete distribution, not configuration from cwd.
 function fixture(t, changes = {}) {
   const dir = mkdtempSync(join(tmpdir(), "legacy-shell-"))

@@ -387,7 +387,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (base && (rx.baseInfo.test(stage) || rx.dockerStats.test(stage))) return true
   if (stage.startsWith("ruff ")) {
     const m = rx.ruff.exec(stage)
-    return base && !!m && (hasAccess("ruffWrite",role) || (m[1] === "format" ? m[2] === " --check" : !m[2])) &&
+    return base && !!m && (hasAccess("ruffWrite",role) || rx.ruffRead.test(`ruff ${m[1]}${m[2] ?? ""}`)) &&
       ruffFiles(root,m[3].split(" "))
   }
   if (stage.startsWith("chmod ")) return matches(legacy.chmod,stage) && hasAccess("chmod",role) &&
@@ -396,7 +396,7 @@ function diagnosticStage(policy: Policy, role: string, cmd: string, root: string
   if (docker && dockerOps.includes(docker[1])) {
     if (!base || (legacy.dockerWrite.includes(docker[1]) && !hasAccess("dockerWrite",role))) return false
     const input = rx.inputFile.exec(stage)
-    if (input?.[1]) return /^(?:-i|--interactive) /.test(input[1]) && !input[1].includes("<") &&
+    if (input?.[1]) return rx.dockerInput.test(input[1]) && !input[1].includes("<") &&
       tmpFile(policy,role,input[2] ?? input[3]) && diagnosticStage(policy,role,"docker exec "+input[1],root)
     return policy.profiles.some(p => p.roles.includes(role) && p.docker?.includes(docker[1])) &&
       /^(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*")(?: +(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*$/.test(docker[2])

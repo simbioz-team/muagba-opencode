@@ -326,7 +326,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
       original.every(cmd => !rx.wrapper.test(cmd) || shellRule(cmd,rules)?.effect === "allow") &&
       inner.every((cmd,i) => !cmd.startsWith("git -C ") || (directories[i] && (granted[i] || (!publication &&
         !needsApproval(permissions!,role,resources[i],directories[i]!.dir,
-          night || !resources[i].startsWith("git add ")))))))
+          night || !rx.gitAdd.test(resources[i])))))))
     if (wrapped) {
       for (const [i,stage] of original.entries()) for (const cmd of new Set([stage,inner[i],resources[i]])) {
         const rule = shellRule(cmd,rules)

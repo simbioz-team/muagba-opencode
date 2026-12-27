@@ -60,6 +60,8 @@ patterns:
   ruffFile: {"source":"^[\\w/-]+(?:\\.[\\w-]+)*\\.pyi?$"}
   dockerStats: {"source":"^docker stats(?: (?:--no-stream|--no-trunc|--all|-a|--format(?: |=)(?:json|'[\\w.{}% :/-]+'|\"[\\w.{}% :/-]+\")))*(?: [\\w][\\w.-]*)*$"}
   ruff: {"source":"^ruff (format|check)( --check| --fix)? (.+)$"}
+  ruffRead: {"source":"^ruff (?:check|format --check)$"}
+  dockerInput: {"source":"^(?:-i|--interactive) "}
   opencode: {"source":"^opencode (?:(?:[a-z][\\w-]* )*--help|--version|service status|mcp list|agent list|models(?: [\\w-]+)?)$"}
   opencodeOwner: {"source":"^opencode api get \\/(?:openapi\\.json|api\\/(?:info|agent|plugin|mcp|location|debug\\/location))$"}
   gitGrep: {"source":"^git grep (?:-[nliEFw]+ )*(?:[\\w.]+|'(?!-)[^'\\r\\n]+')(?: [\\w][\\w./-]*)?(?: --(?: (?:[\\w.][\\w./-]*|'[\\w][\\w./*()[\\]-]*'))+)?$"}
