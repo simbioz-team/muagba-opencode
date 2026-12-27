@@ -169,8 +169,7 @@ function protectedTarget(cwd:string, path:string, checkout:string) {
 }
 
 export function protectedInvocation(command:string, cwd:string, checkout:string) {
-  if (cwd === checkout) return false
-  if (realpathSync.native(cwd) !== cwd || protectedTarget(cwd,".",checkout)) return true
+  if (cwd !== checkout && (realpathSync.native(cwd) !== cwd || protectedTarget(cwd,".",checkout))) return true
   const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? []
   return words.slice(1).some(word => {
     const operand = word.replace(/^['"]|['"]$/g,"").split("::")[0]
@@ -766,7 +765,7 @@ export function ownerAllows(policy:Policy, role:string, cmd:string, night:boolea
 
 // Quote removal must not erase part of a path or flag. Only accept whole
 // literal words here; leave shell concatenation and escapes for approval.
-function daytimeRg(cmd:string) {
+function daytimeRg(cmd:string, root:string) {
   if (rx.unsafeRgOption.test(cmd.replace(/'[^']*'|"[^"$`\\]*"/g,""))) return false
   const word = /[ \t]+(?:'([^']*)'|"([^"$`\\]*)"|([^ \t'"]+))(?=[ \t]|$)/y
   for (let offset=2; offset<cmd.length;) {
@@ -774,7 +773,8 @@ function daytimeRg(cmd:string) {
     const m = word.exec(cmd)
     if (!m) return /^[ \t]+$/.test(cmd.slice(offset))
     const value = m[1] ?? m[2] ?? m[3]
-    if (rx.protectedPath.test(value) || (value.startsWith("-") && rx.unsafeRgOption.test(value))) return false
+    if (rx.protectedPath.test(value) || (value.startsWith("-") ? rx.unsafeRgOption.test(value) :
+        protectedTarget(root,value,root))) return false
     offset = word.lastIndex
   }
   return true
@@ -809,7 +809,7 @@ export function needsApproval(policy: Policy, role: string, cmd: string, root: s
   // exceptions. Don't turn its daytime rg allow back into ask for new flags,
   // path globs, brace expansion or regex syntax. Keep executable options out.
   if (daytime("rg",night) && hasAccess("rg",role) && cmd.startsWith("rg ") && inspectionGrant(cmd) &&
-      !rx.unsafeRg.test(cmd) && daytimeRg(cmd)) return false
+      !rx.unsafeRg.test(cmd) && daytimeRg(cmd,root)) return false
   const fromBase = cmd.startsWith("git -C ") || cmd.startsWith("chmod ") || dockerOps.some(op => cmd.startsWith(`docker ${op} `)) ||
     inspection.some(p => p.endsWith(" *") && matches(p,cmd))
   return (night || readers.has(role) || fromBase || cmd.startsWith("./")) &&
