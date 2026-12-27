@@ -1,7 +1,7 @@
 """Исполнение проектного набора проверок по событию и затронутым путям."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from io import TextIOWrapper
@@ -20,11 +20,12 @@ import time
 from src.configuration.manifest import read_project_configuration, read_project_manifest
 from src.checks.plan import CODE_KINDS, PR_EVENTS, comparison_revision, decisions, git, NON_UTF8, pr_candidate
 from src.checks.plan import select_checks as select_checks
+from src.checks.update_lock import checks_reader
 
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = Path(__file__).with_name("schema.json")
-FILES = ("config", "checks", "groups", "workflow", "readiness")
+PROFILE_FILES = json.loads(Path(__file__).with_name("profile-files.json").read_text(encoding="utf-8"))
 DEPENDENCY_PATHS = {"node": "node_modules", "python": ".venv"}
 ENVIRONMENT_NAMES = {
     "BASH_ENV", "CI", "ENV", "HOME", "LANG", "LANGUAGE", "PATH", "SHELL", "TZ", "VIRTUAL_ENV",
@@ -34,18 +35,19 @@ ENVIRONMENT_PREFIXES = ("GIT_", "LC_", "NODE_", "NPM_", "PIP_", "PYTEST_", "PYTH
 PRIVATE_OUTPUT_REASON = "вывод скрыт: проверка использует объявленные приватные входы"
 
 
-def configuration_layers(root):
+def configuration_layers(root, *, read_file=None):
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     installed = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
-    manifest = read_project_manifest(root)
+    manifest = read_project_manifest(root, read_file=read_file)
     if not manifest:
         raise ValueError(".muagba/manifest.json: проектная конфигурация не настроена")
     result = {}
     sources = {}
-    for name in FILES:
+    for name, definition in PROFILE_FILES.items():
         filename = f"checks/{name}.yaml"
         resolved = read_project_configuration(
-            root, filename, installed, [1], schema["$defs"][name], manifest=manifest,
+            root, filename, installed, [definition["schemaVersion"]], schema["$defs"][name],
+            manifest=manifest, read_file=read_file,
         )
         result[name] = resolved["value"]
         sources[name] = resolved["sources"]
@@ -429,13 +431,15 @@ def main(argv=None):
     def redact(text):
         return redact_environment(text, protected_values)
 
+    locks = ExitStack()
     try:
+        root = args.project.resolve()
+        locks.enter_context(checks_reader(root))
         # Если источник и назначение совпадают, сначала сохраняем предыдущий снимок в памяти.
         previous = load_previous(reuse_path)
         if report_path:
             write_report(report_path, report)
         artifacts = (report_path, reuse_path)
-        root = args.project.resolve()
         configuration, sources = configuration_layers(root)
         if args.entry:
             args.event = {"manual": "manual", "turn": "agent_turn_completed", "ready": "task_completed"}[args.entry]
@@ -558,6 +562,8 @@ def main(argv=None):
                 print(f"Не удалось сохранить отчёт {report_path}: {report_error}", file=sys.stderr)
         print(f"Проверки MUAGBA: {exc}", file=sys.stderr)
         return 2
+    finally:
+        locks.close()
 
 
 if __name__ == "__main__":

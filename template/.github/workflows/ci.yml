@@ -10,10 +10,74 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      # <Добавь сюда установку тулчейна проекта: setup-python / setup-node / ...>
+      # Укажите MUAGBA_REF в переменных репозитория: SHA согласованной
+      # версии MUAGBA. Копия пакета и отчёт лежат в игнорируемом runtime/.
+      - name: Версия MUAGBA
+        env:
+          MUAGBA_REF: ${{ vars.MUAGBA_REF }}
+        run: |
+          if [[ ! "$MUAGBA_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Задайте MUAGBA_REF: полный SHA версии MUAGBA' >&2
+            exit 2
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: simbioz-team/muagba-opencode
+          ref: ${{ vars.MUAGBA_REF }}
+          path: .muagba/runtime/muagba-package
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
 
-      # Тот же арбитр, что и локально: check.sh вызывается и хуком Stop,
-      # и здесь. Один источник истины про «зелёное».
+      - name: План проекта
+        id: plan
+        env:
+          MUAGBA_PLUGIN_ROOT: ${{ github.workspace }}/.muagba/runtime/muagba-package
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$GITHUB_EVENT_NAME:$BASE_REF" in
+            pull_request:main) event=merge_to_main ;;
+            pull_request:develop) event=merge_to_develop ;;
+            push:) event=scheduled ;;
+            *) echo "Для PR в $BASE_REF не задано событие проверок" >&2; exit 2 ;;
+          esac
+          candidate=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            candidate=(--base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF")
+          fi
+          plan=$(./.opencode/check.sh --event "$event" "${candidate[@]}" --explain-json)
+          printf '%s\n' "$plan"
+          printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
+          requires=$(python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["requires"]))' <<< "$plan")
+          printf 'requires=%s\n' "$requires" >> "$GITHUB_OUTPUT"
+
+      # Подготовьте зависимости проекта по steps.plan.outputs.requires,
+      # с версиями и lock-файлами проекта. Окружение выше — для планировщика.
       - name: Проверка проекта
-        run: ./.opencode/check.sh
+        env:
+          MUAGBA_PLUGIN_ROOT: ${{ github.workspace }}/.muagba/runtime/muagba-package
+          EVENT: ${{ steps.plan.outputs.event }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          candidate=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            candidate=(--base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF")
+          fi
+          ./.opencode/check.sh --event "$EVENT" "${candidate[@]}" --report .muagba/runtime/checks/ci.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checks-${{ github.run_attempt }}
+          path: .muagba/runtime/checks/ci.json
+          include-hidden-files: true

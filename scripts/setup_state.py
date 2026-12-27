@@ -32,6 +32,7 @@ import branch_rules  # noqa: E402
 from runtime_paths import shared_history  # noqa: E402
 from src.checks.plan import CODE_KINDS  # noqa: E402
 from src.checks.profile import has_checks_profile  # noqa: E402
+from src.checks.update_lock import checks_reader  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Вердикты
@@ -917,13 +918,15 @@ LEVEL_HINTS = {
 
 def checks_plan(c: Ctx) -> tuple[dict | None, str] | None:
     if c._checks_plan is None:
-        if not has_checks_profile(c.root):
-            return None
-        interpreter = c.p(".venv/bin/python")
+        plugin = HERE.parent
+        interpreter = plugin / ".venv/bin/python"
         try:
+            with checks_reader(c.root.resolve()):
+                if not has_checks_profile(c.root):
+                    return None
             result = subprocess.run(
                 [str(interpreter) if interpreter.is_file() else sys.executable,
-                 "-m", "src.checks.workflow", "--project", str(c.root), "--entry", "manual", "--explain-json"],
+                 "-B", "-m", "src.checks.workflow", "--project", str(c.root), "--entry", "manual", "--explain-json"],
                 cwd=HERE.parent, capture_output=True, text=True, timeout=15,
             )
             c._checks_plan = (
@@ -980,6 +983,13 @@ def pr_check_e2e(c: Ctx) -> V:
 
 
 def pr_check_green(c: Ctx) -> V:
+    yaml_plan = checks_plan(c)
+    if yaml_plan is not None:
+        plan, error = yaml_plan
+        if plan is None:
+            return bad(f"план YAML недоступен: {error}", ".muagba/checks/")
+        if not plan["codeConfigured"]:
+            return bad("в плане YAML нет блокирующих проверок кода", ".muagba/checks/checks.yaml")
     p = c.p(".opencode/check.sh")
     if not p.exists():
         return bad("нет .opencode/check.sh")

@@ -169,7 +169,7 @@ if [ -d "$TEMPLATE" ]; then
     || fail "copy_template затёр журнал агентов" "$OUT"
   [ -f "$DEST/opencode.jsonc" ] \
     || fail "copy_template не положил opencode.jsonc" "$OUT"
-  [ -f "$DEST/AGENTS.md" ] && [ -f "$DEST/.opencode/check.sh" ] \
+  [ -f "$DEST/AGENTS.md" ] && [ -f "$DEST/.opencode/plugin-root" ] && [ ! -e "$DEST/.opencode/check.sh" ] \
     || fail "copy_template не слил каталог .opencode/" "$OUT"
 
   # Повторный проход не перезаписывает свой AGENTS.md.
@@ -1214,7 +1214,7 @@ rm -rf "$GS" "$GSO"
 # Правились только docs/ и specs/ — цель check-docs, если проект её завёл;
 # иначе — быстрая часть, как обычно. Без сведений от гейта — тоже как обычно.
 TC=$(mktemp -d); mkdir -p "$TC/.opencode"
-cp "$SCRIPTS/../template/.opencode/check.sh" "$TC/.opencode/check.sh"
+cp "$SCRIPTS/../tests/fixtures/checks/legacy-check.sh" "$TC/.opencode/check.sh"
 printf 'import sys\n' > "$TC/.opencode/check-frames.py"
 printf 'check-docs:\n\t@echo DOCS\ncheck-quick:\n\t@echo QUICK\ncheck:\n\t@echo FULL\n' > "$TC/Makefile"
 tcheck() {  # <изменённые пути через пробел или «-»> [событие] → последняя строка
@@ -1296,7 +1296,8 @@ rm -rf "$CS"
 
 # Каркас check.sh: гейт гоняет быструю цель, если она есть; иначе — полную.
 TC=$(mktemp -d); mkdir -p "$TC/.opencode"
-cp "$SCRIPTS/../template/.opencode/check.sh" "$SCRIPTS/../template/.opencode/check-frames.py" "$TC/.opencode/"
+cp "$SCRIPTS/../tests/fixtures/checks/legacy-check.sh" "$TC/.opencode/check.sh"
+cp "$SCRIPTS/../template/.opencode/check-frames.py" "$TC/.opencode/"
 printf 'check:\n\t@echo FULL\ncheck-quick:\n\t@echo QUICK\n' > "$TC/Makefile"
 OUT=$(cd "$TC" && MUAGBA_GATE_EVENT=Stop bash .opencode/check.sh 2>&1)
 printf '%s' "$OUT" | grep -q QUICK && ! printf '%s' "$OUT" | grep -q FULL \
@@ -2895,7 +2896,8 @@ MUAGBA_HEAVY_SLOTS=2 hs -- sh -c 'exit 7'; [ $? = 7 ] || fail "heavy-slot: ко�
 MUAGBA_HEAVY_SLOTS=0 hs -- sh -c 'exit 3'; [ $? = 3 ] || fail "heavy-slot: без предела команда не идёт напрямую" ""
 # check.sh --ready: цель check-ready через слот, полная не идёт.
 CR=$(mktemp -d); mkdir -p "$CR/.opencode"
-cp "$TEMPLATE/.opencode/check.sh" "$TEMPLATE/.opencode/check-frames.py" "$HSB" "$CR/.opencode/"
+cp "$SCRIPTS/../tests/fixtures/checks/legacy-check.sh" "$CR/.opencode/check.sh"
+cp "$TEMPLATE/.opencode/check-frames.py" "$HSB" "$CR/.opencode/"
 printf 'check-ready:\n\ttouch ready.ran\ncheck:\n\ttouch full.ran\n' > "$CR/Makefile"
 MUAGBA_HEAVY_DIR="$HS" bash "$CR/.opencode/check.sh" --ready >/dev/null 2>&1
 [ -f "$CR/ready.ran" ] && [ ! -f "$CR/full.ran" ] || fail "check.sh --ready: шла не цель check-ready" "$(ls "$CR")"

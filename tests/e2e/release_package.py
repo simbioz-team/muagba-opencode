@@ -240,11 +240,13 @@ def migrate_manifest(project, clean_project):
     before = read_json(target / "manifest.json")
     after = read_json(source / "manifest.json")
     for section in ("schemaVersions", "managedFiles"):
-        require(before[section] == after[section], f"Migration needs a review of {section}")
-    for path in after["managedFiles"]:
+        prefix = "checks/" if section == "schemaVersions" else "defaults/checks/"
+        shared = {key: value for key, value in after[section].items() if not key.startswith(prefix)}
+        require(before[section] == shared, f"Migration needs a review of {section}")
+    for path in before["managedFiles"]:
         require((source / path).read_bytes() == (target / path).read_bytes(),
                 f"Migration needs a review of the project default {path}")
-    (target / "manifest.json").write_bytes((source / "manifest.json").read_bytes())
+    write_json(target / "manifest.json", {**before, "muagbaVersion": after["muagbaVersion"]})
 
 
 def configured_upgrade(env, root, candidate, version, clean_project):
@@ -340,6 +342,9 @@ def main():
         require(not (clean / ".muagba").exists(), "Install fixture is not clean")
         session(env, clean, candidate, [setup], "Clean project: initialize from npm candidate")
         check_configuration(env, clean, candidate, version, fresh=True)
+        plan = json.loads(run(env, clean, "./.opencode/check.sh", "--explain-json", timeout=60))
+        require(plan["status"] == "not_configured" and plan["event"] == "manual" and not plan["checks"],
+                f"Clean package did not install a portable empty checks profile: {plan}")
 
         baseline = released_package(env, root, "baseline", BASELINE, BASELINE_COMMIT)
 
@@ -348,9 +353,12 @@ def main():
         configure(project, baseline)
         policy_file = project / POLICY
         policy_file.parent.mkdir()
+        legacy_launcher = project / ".opencode/check.sh"
+        legacy_launcher.write_text("#!/usr/bin/env bash\nprintf 'legacy checks\\n'\n", encoding="utf-8")
+        legacy_launcher.chmod(0o755)
         write_json(policy_file, {"version": 2, "allow": ["read", SETUP], "ask": [], "deny": ["write"]})
         (project / USER_FILE).write_text(USER_TEXT + "\n", encoding="utf-8")
-        previous = {name: (project / name).read_bytes() for name in (POLICY, USER_FILE)}
+        previous = {name: (project / name).read_bytes() for name in (POLICY, USER_FILE, ".opencode/check.sh")}
         manifest = project / ".muagba/manifest.json"
         checks = [
             ("read", {"path": str(project / USER_FILE)}, USER_TEXT),
@@ -366,7 +374,7 @@ def main():
         session(env, project, baseline, checks, f"Existing project: baseline {BASELINE} policy")
         check_legacy()
         require(not manifest.exists(), "Legacy fixture has a manifest before explicit update")
-        git(env, project, "add", "opencode.jsonc", POLICY, USER_FILE)
+        git(env, project, "add", "opencode.jsonc", POLICY, USER_FILE, ".opencode/check.sh")
         git(env, project, "commit", "-qm", f"Working project on {BASELINE}")
         configure(project, candidate)
         session(env, project, candidate, checks, "Existing project: swap package without updating configuration")

@@ -12,9 +12,9 @@
 
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
-| (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
+| (корень) | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | docs | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Итого** | **16** | **1** | **0** | **0** | **0** | **0** | **17** |
+| **Итого** | **17** | **1** | **0** | **0** | **0** | **0** | **18** |
 
 ## Документы
 
@@ -28,6 +28,7 @@
 | [Обновление разрешений проекта MUAGBA](permissions-update.md) | spec | feature | active | Ручной и автоматический запуск, согласование изменений полномочий и безопасный откат. | #permissions #opencode |
 | [Разрешения MUAGBA](permissions.md) | spec | feature | active | Правила автономной работы, доступа агентов и проверки ночного режима. | #permissions #night #opencode |
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
+| [Установка и обновление профиля проверок](reference/check-profile-install.md) | reference | feature-derived | active | Команды первого запуска, предпросмотра, применения, восстановления и отката. | #checks #setup #migration |
 | [Действующие технические ограничения MUAGBA](reference/current-implementation.md) | reference | foundation | active | Правила работы с текущими хуками, каркасом и выпуском. | #foundation #opencode |
 | [Переход с MUAGBA v0.6.1 на v0.7.0](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
 | [Разрешения и разбор отказов](reference/permission-audit.md) | reference | feature-derived | active | Правила YAML, журнал разрешений, отчёты, перенос настроек и откат. | #permissions #night #opencode |
