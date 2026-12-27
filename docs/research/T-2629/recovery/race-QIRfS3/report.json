@@ -1,0 +1,9 @@
+{
+  "plan: lock / ok": 30,
+  "transfer: lock / ok": 30,
+  "reserve: lock / ok": 30,
+  "pause/reserve: lock / ok": 29,
+  "pause/reserve: Step is not ready / ok": 1,
+  "old -> new -> old: delayed patch applied": true,
+  "existing attempt mutable after pause": true
+}
