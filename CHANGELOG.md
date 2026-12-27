@@ -51,6 +51,11 @@
   [отчёт пилота OpenCode Go](docs/research/T-2622-go-results.md)
   ([#52](https://github.com/simbioz-team/muagba-opencode/pull/52)).
   Пилотная инструкция не включена в рабочие настройки агента.
+- Добавлены [исследование оркестрации](docs/research/T-2629/reference/orchestration-research.md),
+  [целевая архитектура](docs/research/T-2629/orchestration-architecture.md)
+  и модель восстановления отправок
+  ([#53](https://github.com/simbioz-team/muagba-opencode/pull/53)).
+  Эксперименты проведены на версиях до реализации #51.
 
 ### Обновление с 0.7.3 и откат
 
