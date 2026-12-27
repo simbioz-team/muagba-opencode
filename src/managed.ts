@@ -312,6 +312,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     let before: ReturnType<typeof treeState>
     let after: ReturnType<typeof treeState>
     let inputs: string | undefined
+    let unchanged: boolean
     let branch: string
     const location = claim.attempt.directory!
     try {
@@ -319,6 +320,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       inputs = gateInputs(location)
       result = await runGate(location, "SubagentStop",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
+      unchanged = result.ok && !!inputs && gateInputs(location) === inputs
       after = treeState(location)
       branch = git(location, "branch", "--show-current")
     } catch (error) {
@@ -328,9 +330,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
     const sameTree = !before.dirty && !after.dirty && after.head === before.head &&
       branch === claim.attempt.branch && after.head !== claim.attempt.base
-    const passed = result.ok && sameTree && !!inputs
+    const passed = result.ok && sameTree && unchanged
     const gate = result.timedOut ? "timeout" : result.skipped ? "no-check" :
-      !result.ok ? "block" : !sameTree ? "tree-or-commit" : !inputs ? "inputs-changed" : "pass"
+      !result.ok ? "block" : !sameTree ? "tree-or-commit" : !unchanged ? "inputs-changed" : "pass"
     await publish({status: passed ? "checking" : "blocked", gate, head: after.head,
       gateFailure: failure, inputKey: passed ? inputs : undefined})
     return true

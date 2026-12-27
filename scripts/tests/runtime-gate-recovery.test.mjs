@@ -159,8 +159,8 @@ test("a venv alias and generated Python test caches allow a stable gate result",
   }),/changed since gate/)
 })
 
-for (const edited of [false,true]) test(
-  `recovery ${edited ? "blocks stale" : "accepts current"} evidence after lock contention`,
+for (const edit of ["none","after command","restored before publish"]) test(
+  `recovery handles inputs ${edit} after lock contention`,
   {timeout: 16_000}, async t => {
   let signalGate
   const gateStarted = new Promise(resolve => { signalGate = resolve })
@@ -179,6 +179,7 @@ for (const edited of [false,true]) test(
   const {child, closed} = await stoppedWriter(t, f)
   assert.ok(existsSync(f.locations.commonLock))
   const lockSince = Date.now()
+  if (edit === "restored before publish") git(f.worker,"config","muagba.fixtureInput","different")
   reply.end("checked")
   // Deliberately keep both locks longer than the old retry budget.
   await delay(1900)
@@ -191,7 +192,8 @@ for (const edited of [false,true]) test(
   assert.equal(facts.attempt, claimed.number)
   assert.deepEqual(facts.owner, claimed.gateClaim.owner)
   assert.equal(facts.head, git(f.worker, "rev-parse", "HEAD"))
-  if (edited) put(join(f.worker,".local"),"second")
+  if (edit === "after command") put(join(f.worker,".local"),"second")
+  if (edit === "restored before publish") git(f.worker,"config","--unset","muagba.fixtureInput")
   child.stdin.end("continue")
   assert.deepEqual(await closed, [0, null])
   assert.ok(Date.now() - lockSince >= 1800)
@@ -203,8 +205,8 @@ for (const edited of [false,true]) test(
     plugin.register({add: tool => { if (tool.name === "muagba_run") command = tool.execute }});
     await command({...${JSON.stringify(scope)}, action: "resume"}, {sessionID: ${JSON.stringify(coordinator)}});
   `], {cwd: f.root, timeout: 5000})
-  assert.equal(f.engine.worker(sessionID).attempt.status, edited ? "blocked" : "checking")
-  assert.equal(f.engine.worker(sessionID).attempt.gate, edited ? "inputs-changed" : "pass")
+  assert.equal(f.engine.worker(sessionID).attempt.status, edit === "none" ? "checking" : "blocked")
+  assert.equal(f.engine.worker(sessionID).attempt.gate, edit === "none" ? "pass" : "inputs-changed")
   assert.equal(existsSync(receipt), false)
   assert.equal(count, 1)
 })
