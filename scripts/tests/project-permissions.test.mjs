@@ -292,7 +292,7 @@ test("V2 replaced MCP requires a real answer for this invocation only", async t 
   }
   const options = {root, main:root, pluginRoot:root, policy, night:()=>night, defer:()=>{},
     mode:"day", projectMode:true, metadata:()=>({}), write:()=>{},
-    connection:async () => ({authoritative:true, effect:blocked ? "deny" : "ask"})}
+    connection:async () => ({identity:"sha256:" + "a".repeat(64), authoritative:true, effect:blocked ? "deny" : "ask"})}
   const monitor = permissionMonitor(options)
   await registerProjectPermissions({tool:domain, session:domain, permission:domain, shell:domain}, {...options, monitor})
   const source = {type:"tool",messageID:"m",id:"c"}
@@ -305,7 +305,8 @@ test("V2 replaced MCP requires a real answer for this invocation only", async t 
   const before = extra => hooks["execute.before"]({...source, sessionID:"s", tool:request.action,
     input:request.metadata.input, ...extra})
   let sequence = 0
-  const answer = (reply, extra, sessionID = "s") => {
+  const answer = async (reply, extra, sessionID = "s") => {
+    await evaluate(extra)
     const id = String(++sequence)
     monitor.observe({type:"permission.asked",data:{...request,id,...extra}})
     if (reply) monitor.observe({type:"permission.replied",data:{sessionID,requestID:id,reply}})
@@ -314,19 +315,19 @@ test("V2 replaced MCP requires a real answer for this invocation only", async t 
   await assert.rejects(before(), /rejected/)
   assert.equal(await evaluate(), "ask")
   for (const reply of [undefined, "reject"]) {
-    answer(reply)
+    await answer(reply)
     await assert.rejects(before(), /rejected/)
   }
-  answer("once", {}, "another")
+  await answer("once", {}, "another")
   await assert.rejects(before(), /rejected/)
   for (const extra of [{input:{id:2}}, {id:"other"}, {messageID:"other"}, {sessionID:"other"}, {tool:"other"}]) {
-    answer("once")
+    await answer("once")
     await assert.rejects(before(extra), /rejected/)
   }
-  answer("once", {resources:["unrelated"]})
+  await answer("once", {resources:["unrelated"]})
   await assert.rejects(before(), /rejected/)
   for (const reply of ["once","always"]) {
-    answer(reply)
+    await answer(reply)
     const previous = prompts
     await before()
     assert.equal(prompts, previous)
@@ -335,32 +336,92 @@ test("V2 replaced MCP requires a real answer for this invocation only", async t 
     await assert.rejects(before(), /rejected/)
   }
   for (const extra of [{metadata:{input:{id:2}}}, {metadata:undefined}, {effect:"ask"}, {effect:"deny"}]) {
-    answer("once")
+    await answer("once")
     await before()
     assert.equal(await evaluate(extra), extra.effect ?? "ask")
     assert.equal(await evaluate(), "ask")
   }
-  answer("once")
+  await answer("once")
   await before()
   hooks["execute.after"]({...source, sessionID:"s", tool:request.action})
   assert.equal(await evaluate(), "ask")
-  answer("once")
-  answer("reject")
+  await answer("once")
+  await answer("reject")
   await assert.rejects(before(), /rejected/)
-  answer("once")
+  await answer("once")
   const attempts = await Promise.allSettled([before(),before()])
   assert.deepEqual(attempts.map(result => result.status).sort(), ["fulfilled","rejected"])
-  answer("once")
+  await answer("once")
   blocked = true
   await assert.rejects(before(), /запрещено/)
   blocked = false
   await assert.rejects(before(), /rejected/)
-  answer("once")
+  await answer("once")
   night = true
   await assert.rejects(before(), /до утра/)
   assert.equal(await evaluate(), "deny")
   night = false
   await assert.rejects(before(), /rejected/)
+})
+
+test("V2 binds consent to the evaluated connection and refuses replayed request IDs", async t => {
+  const {root} = fixture(t)
+  let identity = "A", source = "changed", prompts = 0, onPrompt = () => {}
+  const hooks = {}
+  const domain = {hook:(name, fn) => {hooks[name] = fn}, assert:async () => { prompts++; onPrompt() }}
+  const options = {root, main:root, pluginRoot:root, policy, night:()=>false, defer:()=>{},
+    mode:"day", projectMode:true, metadata:()=>({}), write:()=>{},
+    connection:async () => ({identity:identity && `sha256:${identity.toLowerCase().repeat(64)}`,
+      source, authoritative:true, effect:"ask"})}
+  const monitor = permissionMonitor(options)
+  await registerProjectPermissions({tool:domain, session:domain, permission:domain, shell:domain}, {...options, monitor})
+  const request = {sessionID:"s", source:{type:"tool", messageID:"m", id:"c"},
+    action:"fixture_lookup", resources:["*"], metadata:{input:{id:1}}}
+  const evaluate = async () => {
+    const event = {...request, effect:"allow"}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  const before = () => hooks["execute.before"]({...request.source, sessionID:"s", tool:request.action,
+    input:request.metadata.input})
+  const deliver = id => {
+    monitor.observe({type:"permission.asked",data:{...request,id}})
+    monitor.observe({type:"permission.replied",data:{sessionID:"s",requestID:id,reply:"once"}})
+  }
+  assert.equal(await evaluate(), "ask")
+  deliver("first")
+  identity = "B"
+  await before()
+  assert.equal(prompts, 1)
+  identity = "C"
+  assert.equal(await evaluate(), "ask")
+  deliver("second")
+  await before()
+  assert.equal(prompts, 1)
+  assert.equal(await evaluate(), "allow")
+  assert.equal(await evaluate(), "ask")
+  deliver("second")
+  await before()
+  assert.equal(prompts, 2)
+  identity = "A"
+  assert.equal(await evaluate(), "ask")
+  identity = "B"
+  deliver("third")
+  await before()
+  assert.equal(prompts, 3)
+  onPrompt = () => { identity = "C" }
+  await assert.rejects(before(), /подключени/)
+  assert.equal(await evaluate(), "ask")
+  identity = undefined
+  assert.equal(await evaluate(), "ask")
+  deliver("fourth")
+  onPrompt = () => {}
+  await before()
+  assert.equal(prompts, 5, "a source alone is not a connection fingerprint")
+  assert.equal(await evaluate(), "ask")
+  deliver("fifth")
+  onPrompt = () => { source = "another" }
+  await assert.rejects(before(), /подключени/)
 })
 
 test("v2 evaluation preserves native decisions and checks project and night denies without a tool source", async t => {

@@ -4,7 +4,8 @@ import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
 
-type Hook = (event: any, policy?: Decision, consumeConfirmation?: () => boolean, approved?: () => void) => Promise<void>
+type Hook = (event: any, policy?: Decision, consumeConfirmation?: (identity?: string) => boolean,
+  approved?: (identity?: string) => void) => Promise<void>
 
 function invocation(session: string, source: any) {
   if (session && source?.messageID && source.id) return JSON.stringify([session,source.messageID,source.id])
@@ -68,9 +69,12 @@ export function createMonitor(options: Options) {
   const receipts = new Map<string,string>()
   // Code Mode can ask before execute.before. Each phase consumes the
   // previous one, even on a mismatch, a policy veto or a failed assertion.
-  type ProjectCall = {phase:"pending"; request:string; digest:string} |
-    {phase:"confirmed" | "admitted"; digest:string}
+  type ProjectCall = {phase:"pending"; request:string; digest:string; identity:string} |
+    {phase:"evaluated" | "confirmed" | "admitted"; digest:string; identity:string}
   const projectCalls = new Map<string, ProjectCall>()
+  // Keep tombstones for this monitor's whole lifetime. At capacity, fall
+  // back to a fresh assertion rather than allowing old replies to replay.
+  const seenRequests = new Set<string>()
   function remember(call: string, state: ProjectCall) {
     if (projectCalls.size >= 512) projectCalls.delete(projectCalls.keys().next().value!)
     projectCalls.set(call,state)
@@ -125,21 +129,23 @@ export function createMonitor(options: Options) {
         }
         stage = "guard"
         let approved = false
-        await next(event, result?.trace.length ? result : undefined, () => {
+        let binding: string | undefined
+        await next(event, result?.trace.length ? result : undefined, identity => {
           if (project) {
             // The async event stream may deliver the reply during policy checks.
             const state = projectCalls.get(project)
             projectCalls.delete(project)
-            return state?.phase === "confirmed" && state.digest === toolDigest(event.tool,event.input)
+            return state?.phase === "confirmed" && state.identity === identity &&
+              state.digest === toolDigest(event.tool,event.input)
           }
           const key = !options.projectMode && event.tool === "shell" &&
             shellKey(event.sessionID,event,event.input)
           return !!key && confirmed.delete(key)
-        }, () => { approved = true })
+        }, identity => { approved = true; binding = identity })
         if (project) projectCalls.delete(project)
-        if (approved && project) {
+        if (approved && project && binding) {
           const digest = toolDigest(event.tool,event.input)
-          if (digest) remember(project,{phase:"admitted",digest})
+          if (digest) remember(project,{phase:"admitted",digest,identity:binding})
         }
         // Some SDK paths evaluate shell after execute.before. Bind the
         // completed one-shot assertion to the same call and exact command.
@@ -205,8 +211,11 @@ export function createMonitor(options: Options) {
           }
         }
         const proposed = event.effect
-        if (proposed !== "deny") await next(event, result, () =>
-          state?.phase === "admitted" && state.digest === nativeToolDigest(event))
+        let binding: string | undefined
+        if (proposed !== "deny") await next(event, result, identity => {
+          binding = identity
+          return state?.phase === "admitted" && state.identity === identity && state.digest === nativeToolDigest(event)
+        })
         if (original === "deny" || proposed === "deny") event.effect = "deny"
         else if (!options.projectMode && result?.effect === "ask" && event.effect === "allow") event.effect = "ask"
         if (proposed !== event.effect) source = "guard"
@@ -216,6 +225,11 @@ export function createMonitor(options: Options) {
           kind = "deferred"
         } else if (unattended && event.effect === "deny" && /отлож/i.test(event.message ?? "")) {
           kind = "deferred"
+        }
+        if (project && event.effect === "ask") {
+          projectCalls.delete(project)
+          const digest = nativeToolDigest(event)
+          if (binding && digest) remember(project,{phase:"evaluated",digest,identity:binding})
         }
       } catch {
         source = "configuration"
@@ -240,11 +254,17 @@ export function createMonitor(options: Options) {
           data.resources?.length === 1 && data.resources[0] === input?.command
         ? shellKey(data.sessionID,data.source,input) : undefined
       const project = options.projectMode ? invocation(data.sessionID,data.source) : undefined
+      if (options.projectMode && data.id) {
+        if (seenRequests.has(data.id)) return
+        if (seenRequests.size < 65536) seenRequests.add(data.id)
+      }
       questions.set(data.id, {row,shell,project})
       if (project) {
+        const state = projectCalls.get(project)
         projectCalls.delete(project)
         const digest = nativeToolDigest(data)
-        if (digest && data.id) remember(project,{phase:"pending",request:data.id,digest})
+        if (state?.phase === "evaluated" && digest === state.digest && seenRequests.has(data.id))
+          remember(project,{...state,phase:"pending",request:data.id})
       }
       record(row)
     } else if (event.type === "permission.replied") {
@@ -257,7 +277,7 @@ export function createMonitor(options: Options) {
         if (state?.phase === "pending" && state.request === data.requestID) {
           projectCalls.delete(pending.project)
           if (data.reply === "once" || data.reply === "always")
-            remember(pending.project,{phase:"confirmed",digest:state.digest})
+            remember(pending.project,{phase:"confirmed",digest:state.digest,identity:state.identity})
         }
       } else if (pending?.shell && data.reply === "once") {
         if (confirmed.size >= 512) confirmed.delete(confirmed.values().next().value!)
@@ -267,5 +287,5 @@ export function createMonitor(options: Options) {
         request:data.requestID, answer:data.reply, at:event.created, id:event.id})
     }
   }
-  return {before, evaluate, observe, finish}
+  return {before, evaluate, observe, finish, connection}
 }

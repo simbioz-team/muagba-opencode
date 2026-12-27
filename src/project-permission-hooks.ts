@@ -61,9 +61,9 @@ export async function registerProjectPermissions(ctx: any, options: {
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
   const deny = (reason: string): never => { throw new Error(`MUAGBA: ${reason}`) }
   const nightFiles = nightPolicyFiles(pluginRoot, main, root)
-  async function resolveSubject(tool: string, resources: string[], explicit: ReturnType<typeof projectRuleEffect>) {
+  function resolveSubject(tool: string, resources: string[], explicit: ReturnType<typeof projectRuleEffect>,
+      integration: Awaited<ReturnType<ResolveConnection>>) {
     if (explicit === "deny") return "deny"
-    const integration = await connection?.(tool, resources)
     const restricted = profile?.(tool, resources)?.effect
     if (restricted === "deny") return restricted
     if (integration?.effect === "deny") return "deny"
@@ -71,14 +71,14 @@ export async function registerProjectPermissions(ctx: any, options: {
         (integration?.effect === "ask" && integration.authoritative)) return "ask"
     return explicit ?? integration?.effect
   }
-  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
+  async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
     const projectRule = projectRuleEffect(policy, tool)
-    if (tool !== "shell") return (await resolveSubject(tool, resources, projectRule)) ?? fallback
 
     const {subjects, stages, complete} = shellRequest(resources)
     if (projectRule === "deny" || (isNight && nightDenied(subjects, tool, nightFiles))) return "deny"
     const decisions = await Promise.all((subjects.length ? subjects : ["*"]).map(async subject =>
-      [subject, await resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject))] as const))
+      [subject, resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject),
+        await connection?.(tool,[subject]))] as const))
     if (decisions.some(([, effect]) => effect === "deny")) return "deny"
     if (projectRule === "ask" || decisions.some(([, effect]) => effect === "ask")) return "ask"
     // Rules for the unsplit command can restrict it, but only decisions for
@@ -89,6 +89,22 @@ export async function registerProjectPermissions(ctx: any, options: {
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
   const external = (tool: string) => !localTools.has(tool) && tool !== "shell"
+  // The guard can omit ordinary layer matches. Read the underlying connection
+  // for consent, not the policy file name or the saved expected fingerprint.
+  const resolveBinding = options.monitor?.connection ?? connection
+  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
+    if (tool === "shell") return {effect:await resolveShell(tool,resources,fallback,isNight)}
+    const explicit = projectRuleEffect(policy,tool)
+    if (explicit === "deny") return {effect:explicit}
+    const guard = await connection?.(tool,resources)
+    const effect = resolveSubject(tool,resources,explicit,guard) ?? fallback
+    if (effect === "deny" || !external(tool)) return {effect}
+    const current = resolveBinding === connection || (guard && "identity" in guard && guard.identity)
+      ? guard : await resolveBinding?.(tool,resources)
+    if (!current) return {effect}
+    const identity = "identity" in current && typeof current.identity === "string" ? current.identity : undefined
+    return {effect, binding:{identity, source:current.source, effect:current.effect}}
+  }
   // Extra runtimes are provisioned by the OpenCode service owner, never by
   // a task checkout. This is for installed tools and dependencies, not credentials.
   const runtimePaths: unknown = JSON.parse(process.env.MUAGBA_SANDBOX_READONLY ?? "[]")
@@ -110,7 +126,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     instructions.set(event.sessionID, instruction)
   })
 
-  const before = async (event: any, layer?: Decision, confirmed?: () => boolean, approved?: () => void) => {
+  const before = async (event: any, layer?: Decision, confirmed?: (identity?: string) => boolean,
+      approved?: (identity?: string) => void) => {
     const { tool, sessionID, input = {} } = event
     const isNight = await night(sessionID)
     if (tools.coordinatorOnly.includes(tool))
@@ -144,7 +161,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     const resource = command ?? tool
     const base = layer?.effect === "allow" ? "allow" : defaultEffect(tool, [resource], isNight)
-    const resolved = await resolveEffect(tool, [resource], base, isNight)
+    const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight)
     let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
     if (command !== undefined && cwd !== undefined && isPublicationCommand(command)) {
@@ -159,10 +176,16 @@ export async function registerProjectPermissions(ctx: any, options: {
         defer(tool, [resource], sessionID, event.agent)
         deny(`действие ${tool} отложено до утра`)
       }
-      if (!external(tool) || !confirmed?.()) await ctx.permission.assert({
+      if (!external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
         action: approval, resources: [resource], save: [],
       })
+      if (external(tool)) {
+        const {effect:latest,binding:current} = await resolveEffect(tool,[resource],base,isNight)
+        if (current?.identity !== original?.identity || current?.source !== original?.source ||
+            current?.effect !== original?.effect || latest === "deny")
+          deny("подключение изменилось во время подтверждения, повторите вызов")
+      }
     }
     if (consumed) {
       if (instructions.get(sessionID) !== consumed) deny("указание пользователя уже использовано")
@@ -170,7 +193,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     if (event.id && event.messageID) {
       const call = toolKey(sessionID, event, tool)
-      if (effect === "ask" && external(tool)) approved?.()
+      if (effect === "ask" && external(tool)) approved?.(original?.identity)
       else if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
     }
@@ -181,7 +204,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     options.monitor?.finish(event)
     admitted.delete(toolKey(event.sessionID, event, event.tool))
   })
-  const evaluate = async (event: any, layer?: Decision, confirmed?: () => boolean) => {
+  const evaluate = async (event: any, layer?: Decision, confirmed?: (identity?: string) => boolean) => {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
@@ -196,10 +219,10 @@ export async function registerProjectPermissions(ctx: any, options: {
         ? receipt && receipt !== true && resources.length > 0 && resources.every(resource => receipt.has(resource.trim()))
         : receipt === true
     }
-    const approved = external(event.action) ? confirmed?.() :
-      approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
     const base = layer?.effect === "allow" ? "allow" : defaultEffect(event.action, resources, isNight)
-    const decision = await resolveEffect(event.action, resources, base, isNight)
+    const {effect:decision,binding} = await resolveEffect(event.action, resources, base, isNight)
+    const approved = external(event.action) ? confirmed?.(binding?.identity) :
+      approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
     if (decision === "deny") {
       event.effect = "deny"
       event.message = `MUAGBA: запрещено для ${event.action} политикой проекта или запуска`
