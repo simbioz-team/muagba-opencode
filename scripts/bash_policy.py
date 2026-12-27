@@ -191,26 +191,47 @@ def deletion(root, path):
 
 
 def batch(mode, work):
+    from guards_switch import is_off
+
     # NUL не встречается в путях. Прочитать весь пакет до первого решения:
     # закрытие канала раньше времени могло бы оборвать отправителя (pipefail).
     command, *fields = sys.stdin.read().split("\0")
     if fields.pop() != "":
         raise ValueError("incomplete guard batch")
+    switches = {}
+
+    def skipped(root):
+        if mode not in POLICY["skipWhenOff"]:
+            return False
+        if root not in switches:
+            switches[root] = is_off(root)
+        return switches[root]
+
     for target in fields:
-        owner = None
         if not target:
-            pattern = None
-        elif mode == "write" and target == "?":
-            pattern = protected(Path(work), "computed", command)
-        else:
-            owner = owner_dir(Path(target).parent)
-            pattern = protected(owner or Path(work), "shell", target)
-        if pattern:
-            print("deny:" + pattern)
-        elif target and mode == "delete" and owner and deletion(owner, Path(target)):
-            print("ask")
-        else:
             print("allow")
+            continue
+        if mode == "write" and target == "?":
+            pattern = None if skipped(Path(work)) else protected(Path(work), "computed", command)
+            print("deny:" + pattern if pattern else "allow")
+            continue
+        # Сохраняем проверку исходного имени, даже если ссылка ведёт в
+        # проект со снятой защитой. rm меняет саму ссылку, не её цель.
+        path = Path(target)
+        resolved = path.resolve() if mode == "write" else path.parent.resolve() / path.name
+        decision = "allow"
+        for candidate in dict.fromkeys((path, resolved)):
+            owner = owner_dir(candidate.parent)
+            root = owner or Path(work)
+            if skipped(root):
+                continue
+            pattern = protected(root, "shell", target if candidate == path else str(candidate))
+            if pattern:
+                decision = "deny:" + pattern
+                break
+            if mode == "delete" and owner and deletion(owner, candidate):
+                decision = "ask"
+        print(decision)
 
 
 if __name__ == "__main__":

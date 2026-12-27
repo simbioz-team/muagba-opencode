@@ -55,6 +55,73 @@ def test_batch_uses_target_owner(install):
     hook(install, "echo x > private; echo x > nested/private", 2, reason="путь 'nested/private'")
 
 
+@pytest.mark.parametrize("command", ["echo x >", "rm"])
+def test_off_stops_at_project_boundary(install, command):
+    _, project, _ = install
+    (project / ".git/muagba-guards-off").touch()
+    other = project.parent / "other"
+    subprocess.run(["git", "init", "-q", other], check=True)
+    for root in (project, other):
+        (root / ".opencode").mkdir()
+        (root / ".opencode/protected-paths.txt").write_text("private\n")
+    hook(install, f"{command} private", 0)
+    mixed = "rm private ../other/private" if command == "rm" else "echo x > private; echo x > ../other/private"
+    hook(install, mixed, 2, reason="../other/private")
+    hook(install, f"{command} {other}/private", 2, reason=str(other / "private"))
+    hook((install[0], other, install[2]), f"{command} ../project/private", 0)
+    (project / "alias").symlink_to(other, target_is_directory=True)
+    hook(install, f"{command} alias/private", 2, reason="alias/private")
+    (project / "shortcut").symlink_to(other / "private")
+    hook(install, f"{command} shortcut", 0 if command == "rm" else 2)
+    if command == "rm":
+        (other / ".gitignore").write_text("*.data\n")
+        (other / "db.data").touch()
+        answer = hook(install, "rm db.data ../other/db.data", 0)
+        assert json.loads(answer)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    config = json.loads(install[2].read_text())
+    config["skipWhenOff"].remove("delete" if command == "rm" else "write")
+    install[2].write_text(json.dumps(config))
+    hook(install, f"{command} private", 2)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "parent", "dangling", "missing"])
+def test_frame_restores_only_local_files(install, kind):
+    scripts, project, _ = install
+    repo = Path(__file__).resolve().parents[2]
+    shutil.copytree(repo / "sync", scripts.parent / "sync")
+    (project / ".opencode").mkdir()
+
+    def run(script, *args):
+        return subprocess.run(["python3", scripts / script, *args], cwd=project, check=True,
+                              input=json.dumps({"cwd": str(project)}), text=True, capture_output=True)
+
+    run("template_sync.py")
+    managed = project / ".opencode/guards"
+    original = managed.read_bytes()
+    managed.unlink()
+    foreign = project.parent / "foreign"
+    if kind == "parent":
+        managed.parent.rename(foreign)
+        managed.parent.symlink_to(foreign, target_is_directory=True)
+        foreign = foreign / managed.name
+    if kind != "dangling":
+        foreign.write_text("untouched")
+        foreign.chmod(0o600)
+    if kind in ("symlink", "dangling"):
+        managed.symlink_to(foreign)
+    if kind == "hardlink":
+        managed.hardlink_to(foreign)
+    result = run("frame_lock.py", "guard")
+    if kind == "missing":
+        assert managed.read_bytes() == original and os.access(managed, os.X_OK)
+    else:
+        assert not result.stdout
+    if kind == "dangling":
+        assert not foreign.exists()
+    else:
+        assert foreign.read_text() == "untouched" and foreign.stat().st_mode & 0o777 == 0o600
+
+
 def test_source_identity_and_missing_document(install):
     scripts, project, policy = install
     repo = Path(__file__).resolve().parents[2]

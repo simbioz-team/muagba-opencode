@@ -133,7 +133,7 @@ check_targets() {
 # Ловятся очевидные формы — перенаправление, tee, sed -i, cp/mv, dd.
 # Полного разбора оболочки здесь нет и быть не может.
 TARGETS=$(printf '%s' "$CMD" | python3 "$(dirname "${BASH_SOURCE[0]}")/write_targets.py") || exit 2
-if guard_enabled write && [ -n "$TARGETS" ]; then
+if [ -n "$TARGETS" ]; then
   check_targets write "$TARGETS"
   for i in "${!paths[@]}"; do
     target="${paths[i]}"
@@ -176,7 +176,7 @@ fi
 # снос — нет. Нашёл сосед, доводивший проект на базе.
 DELETES=$(printf '%s' "$CMD" | python3 "$(dirname "${BASH_SOURCE[0]}")/rm_targets.py") || exit 2
 
-if guard_enabled delete && [ -n "$DELETES" ]; then
+if [ -n "$DELETES" ]; then
   check_targets delete "$DELETES"
   for i in "${!paths[@]}"; do
     target="${paths[i]}"
