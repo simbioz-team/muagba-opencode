@@ -26,6 +26,10 @@ export function executionReport(run: Run & { complete: boolean }, input: ReportI
     a?.reason,
     a?.log,
   ].filter(Boolean).join(" — "))
+  const deliveries = run.steps.flatMap(step => step.attempts.flatMap(a =>
+    (a.dispatches ?? []).map(d=>({step:step.id,attempt:a.number,sessionID:a.sessionID,
+      dispatch:d.id,answer:d.answerID,state:d.state,epoch:d.epoch}))))
+  if (run.narta) checks.unshift(`Narta ${run.narta.taskID}, шаг ${run.narta.stepID}, круг ${run.narta.round}`)
   const sections = Object.fromEntries(settings.sections.map(name => [
     name,
     steps.filter(s => name === "changes" ? s.writer : s.kind === name).map(({id, title, latest, attempts}) =>
@@ -35,6 +39,8 @@ export function executionReport(run: Run & { complete: boolean }, input: ReportI
   // verifies the current Narta conditions before calling the Narta adapter.
   return {
     complete: run.complete,
+    narta:run.narta,
+    deliveries,
     handoff: {
       ...(input.branch !== undefined ? { branch: input.branch } : {}),
       ...(input.pull_request !== undefined ? { pull_request: input.pull_request } : {}),
