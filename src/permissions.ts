@@ -163,9 +163,20 @@ function inspectionGrant(command: string) {
 // A relative operand must pass both in its invocation directory and in
 // the registered checkout. Directory changes must not hide a path prefix.
 function protectedTarget(cwd:string, path:string, checkout:string) {
+  // Resolve the original traversal before collapsing '..': a symlink can
+  // change its parent. Also check the lexical name for writes to links.
+  const raw = path.startsWith("/") ? path : `${cwd}/${path}`
   const target = resolve(cwd,path)
-  return protectedOperand(path) || protectedOperand(relative(checkout,target)) ||
-    (existsSync(target) && protectedOperand(relative(checkout,realpathSync.native(target))))
+  if (protectedOperand(path) || protectedOperand(relative(checkout,target))) return true
+  let parent = raw
+  while (!existsSync(parent)) {
+    const next = dirname(parent)
+    if (next === parent) return true
+    parent = next
+  }
+  const actual = join(realpathSync.native(parent),raw.slice(parent.length))
+  return protectedOperand(relative(checkout,actual)) ||
+    (path.split("/").includes("..") && actual !== target)
 }
 
 export function protectedInvocation(command:string, cwd:string, checkout:string) {
@@ -179,7 +190,7 @@ export function protectedInvocation(command:string, cwd:string, checkout:string)
 
 function inside(root: string, path: string) {
   try {
-    const target = realpathSync(resolve(root, path))
+    const target = realpathSync.native(path.startsWith("/") ? path : `${root}/${path}`)
     return (target === root || target.startsWith(root + "/")) &&
       !protectedOperand(path) && !protectedOperand(relative(root,target))
   } catch { return false }

@@ -18,12 +18,19 @@ test("V1: changing cwd cannot drop protected path prefixes from operands", async
   writeFileSync(join(workdir,"probe.py"),"")
   writeFileSync(join(workdir,"probe_a.py"),"")
   symlinkSync("scripts/probe.py",join(root,"alias.py"))
+  mkdirSync(join(workdir,"nested"))
+  symlinkSync("scripts/nested",join(root,"linked"))
   for (const [pattern,expected] of [["^other/","allow"],["^scripts(?:/|$)","ask"],["^scripts/probe","ask"]]) {
     const load = fixture(t,{shell({patterns}) { patterns.protectedPath.source = pattern }})
     const {createPermissionHooks} = await load("permission-hooks")
     const hooks = createPermissionHooks({}, {root, main:root,pluginRoot:repo,permissions:policy,
       invalidPolicy:()=>false,nightMode:()=>false,compiledPermissions:()=>false,logEvent:()=>{},sessionAgent:()=>"build"})
     const source = {id:"call",messageID:"message",type:"tool"}
+    const indirect = "rg abc linked/../probe.py"
+    await hooks.before({...source,sessionID:"s",tool:"shell",input:{command:indirect}})
+    const check = {sessionID:"s",action:"shell",source,resources:[indirect],effect:"allow"}
+    await hooks.evaluate(check)
+    assert.equal(check.effect,"ask","ambiguous parent after following a symlink")
     for (const path of ["scripts/probe.py","./scripts/probe.py",join(workdir,"probe.py"),"alias.py"]) {
       const command = "rg abc "+path
       await hooks.before({...source,sessionID:"s",tool:"shell",input:{command}})
