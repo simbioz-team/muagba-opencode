@@ -57,6 +57,25 @@ test("real guard asks once for this call even with native allow; no command is e
   assert.equal(readFileSync(join(root,"probe.data"),"utf8"),"intact")
 })
 
+test("a Bash approval covers only the next matching native request and never overrides deny", async t => {
+  const {before, evaluate} = fixture(t)
+  async function check(effect, expected, resources = [command], origin = source) {
+    const request = {sessionID:"s", source:origin, action:"shell", resources, effect}
+    await evaluate(request)
+    assert.equal(request.effect,expected)
+  }
+  await before(event)
+  await check("ask","ask",[command],{...source,id:"other"})
+  await check("ask","allow")
+  await check("ask","ask")
+  await before(event)
+  await check("deny","deny")
+  await check("ask","ask")
+  await before(event)
+  await check("ask","ask",[command,"other"])
+  await check("ask","ask")
+})
+
 test("night defers without an interactive prompt", async t => {
   const {before, requests, deferred} = fixture(t,true)
   await assert.rejects(before(event),/отложен/)

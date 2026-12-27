@@ -63,7 +63,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
     {encoding:"utf8",timeout:3000}).split("\0").filter(r=>r.startsWith("worktree ")).map(r=>r.slice(9)))
   const callKey = (session:string, source:any) => JSON.stringify([session,source?.messageID,source?.id])
 
-  const before = async (event: any, _policy?: unknown, consumeConfirmation?: () => boolean) => {
+  const before = async (event: any, _policy?: unknown, consumeConfirmation?: () => boolean, approved?: () => void) => {
     if (invalidPolicy()) throw new Error("muagba: проверьте .opencode/permissions.json в основном checkout и выполните /reload")
     const night = await nightMode(event.sessionID)
     if (event.tool === "question" && night) {
@@ -111,7 +111,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
           env: { MUAGBA_PROJECT_DIR: root, MUAGBA_PLUGIN_ROOT: pluginRoot },
           timeoutMs: 15_000,
         })
-        if (result.code === 2) {
+        if (result.timedOut || result.code !== 0) {
           let owner = dirname(resolve(root, path))
           while (!existsSync(owner) && dirname(owner) !== owner) owner = dirname(owner)
           logEvent("guard", { hook: "protect-paths", tool: event.tool, path, cwd: owner, session_id: event.sessionID })
@@ -184,6 +184,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
             action:bashApproval, resources:[command], save:[],
             metadata:{required:true, cwd:resolve(root,input.workdir || "."), reason:question},
           })
+          approved?.()
         }
       }
       if (event.id && event.messageID && (permissions || isPublicationCommand(command) || /\btimeout\b|git -[cC] /.test(command))) {

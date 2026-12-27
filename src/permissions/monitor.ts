@@ -3,7 +3,11 @@ import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
 
-type Hook = (event: any, policy?: Decision, consumeConfirmation?: () => boolean) => Promise<void>
+type Hook = (event: any, policy?: Decision, consumeConfirmation?: () => boolean, approved?: () => void) => Promise<void>
+
+function invocation(session: string, source: any) {
+  if (session && source?.messageID && source.id) return JSON.stringify([session,source.messageID,source.id])
+}
 
 // An evaluation alone is not consent: OpenCode also evaluates dry checks.
 function shellKey(session: string, source: any, input: any) {
@@ -45,6 +49,7 @@ export function createMonitor(options: Options) {
   const { main, root, layers, mode, connection } = options
   const questions = new Map<string, {row:AuditEvent; shell?:string}>()
   const confirmed = new Set<string>()
+  const receipts = new Map<string,string>()
   const warn = () => console.warn("MUAGBA: журнал разрешений неполон")
   function record(row: AuditEvent) {
     try {
@@ -65,6 +70,8 @@ export function createMonitor(options: Options) {
   }
   function before(next: Hook): Hook {
     return async event => {
+      const call = !options.projectMode && event.tool === "shell" && invocation(event.sessionID,event)
+      if (call) receipts.delete(call)
       const row = base(event, event.tool, event.input?.command)
       let result: Decision | undefined
       let stage = "configuration"
@@ -86,11 +93,18 @@ export function createMonitor(options: Options) {
           }
         }
         stage = "guard"
+        let approved = false
         await next(event, result?.trace.length ? result : undefined, () => {
           const key = !options.projectMode && event.tool === "shell" &&
             shellKey(event.sessionID,event,event.input)
           return !!key && confirmed.delete(key)
-        })
+        }, () => { approved = true })
+        // Some SDK paths evaluate shell after execute.before. Bind the
+        // completed one-shot assertion to the same call and exact command.
+        if (approved && call && typeof event.input?.command === "string") {
+          if (receipts.size >= 512) receipts.delete(receipts.keys().next().value!)
+          receipts.set(call,event.input.command)
+        }
       } catch (error) {
         const deferred = mode === "night" && error instanceof Error && /отложен/.test(error.message)
         record({...row, stage, kind: deferred ? "deferred" : stage === "configuration" ? "error" :
@@ -105,6 +119,9 @@ export function createMonitor(options: Options) {
       const resources: string[] = (event.resources ?? []).map(String)
       const row = base(event, event.action, resources[0])
       const original = event.effect
+      const call = event.action === "shell" && event.source?.type === "tool" && invocation(event.sessionID,event.source)
+      const approved = call && resources.length === 1 && receipts.get(call) === resources[0]
+      if (call) receipts.delete(call)
       let result: Decision | undefined
       let source = "opencode"
       let kind: AuditEvent["kind"] = "decision"
@@ -112,12 +129,18 @@ export function createMonitor(options: Options) {
       try {
         if (options.invalid) throw new Error("invalid policy")
         const unattended = await options.night(event.sessionID)
+        if (approved && !unattended && original === "ask") {
+          event.effect = "allow"
+          source = "guard"
+        }
         if (layers && original !== "deny" && event.action !== "muagba_project_operation") {
           const role = event.agent ?? options.metadata(event.sessionID).role
           result = await resolveOperation(layers, event.action, resources, role, connection)
           // A native ask may be an explicit restriction. Only OpenCode can
           // discharge that request from its own saved permissions.
           if (options.projectMode && !result.trace.length) result = undefined
+          if (approved && !unattended && result?.effect === "ask" && acceptsSaved(result))
+            result = {...result, effect:"allow"}
           if (result?.effect === "ask" && original === "allow" && !unattended &&
               acceptsSaved(result) && await options.saved?.(event.action, resources)) {
             saved = true
