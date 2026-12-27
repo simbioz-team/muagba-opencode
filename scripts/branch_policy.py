@@ -37,7 +37,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from branch_rules import Rules, RulesError, RulesNotFound, load, match_branch
+from branch_rules import Rules, RulesError, RulesNotFound, check_remote_head, load, match_branch
 
 # Подстановка выполняется и внутри двойных кавычек — лексер её не видит.
 SUBST = ("`", "$(")
@@ -95,6 +95,12 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
                 if configured.stdout.strip() != remote:
                     return decision(unresolved, f"git push: без вопроса проверяется только remote {remote}")
                 break
+        else:
+            # Porcelain identifies the destination ref, not the remote name.
+            # Never check a different remote's HEAD for an implicit push.
+            remotes = subprocess.run(["git", "remote"], cwd=cwd, text=True, capture_output=True)
+            if remotes.returncode or remotes.stdout.splitlines() != [remote]:
+                return decision(unresolved, f"git push: явно укажите remote {remote}")
     elif positional[0] != remote:
         return decision(unresolved, f"git push: без вопроса проверяется только remote {remote}")
     try:
@@ -110,6 +116,10 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
     branches = {ref.removeprefix("refs/heads/") for ref in destinations if ref.startswith("refs/heads/")}
     if blocked := protected_push(branches, rules):
         return blocked
+    try:
+        check_remote_head(rules, remote, *branches, cwd=cwd)
+    except (OSError, RulesError) as error:
+        return decision(effects["protectedPush"], f"git push: {error}")
     if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
         return decision(unresolved, "git push: Git не подтвердил назначение только в рабочие ветки")
     if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):

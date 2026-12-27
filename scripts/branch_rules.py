@@ -208,15 +208,15 @@ def validate_task_routes(policy: dict, branches: dict[str, str], *, distribution
             raise RulesError(f"{PUBLICATION}: нет приёмника для branches.{kind}")
 
 
-def check_remote_head(rules: Rules, remote: str, branch: str) -> None:
+def check_remote_head(rules: Rules, remote: str, *branches: str, cwd: str | None = None) -> None:
     prefix = f"refs/remotes/{remote}/"
     default = subprocess.run(["git", "symbolic-ref", "-q", prefix + "HEAD"],
-                             text=True, capture_output=True)
+                             cwd=cwd, text=True, capture_output=True)
     ref = default.stdout.strip()
     if rules.publication["requireKnownRemoteHead"] and (default.returncode or not ref.startswith(prefix)):
         raise RulesError(f"не определена основная ветка {remote}")
-    if ref == prefix + branch:
-        raise RulesError(f"push-branch: {branch} — основная ветка {remote}")
+    if ref.startswith(prefix) and ref[len(prefix):] in branches:
+        raise RulesError(f"push-branch: {ref[len(prefix):]} — основная ветка {remote}")
 
 
 def push_protected(rules: Rules) -> set[str]:

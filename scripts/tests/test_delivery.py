@@ -67,9 +67,14 @@ test ! -f bad
         self.cmd("git", "push", "origin", "refs/tags/v1.0.0")
 
     def test_delivery_protects_remote_head(self):
+        self.cmd("./.opencode/land", self.target, self.task(1))
+        head = self.cmd("git", "rev-parse", "HEAD")
         self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + self.target)
         self.cmd("./.opencode/push-branch", "--final", fail=True)
         self.assertFalse(self.cmd("git", "ls-remote", "origin"))
+        self.cmd("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        self.cmd("./.opencode/push-branch", "--final")
+        self.assertEqual(self.cmd("git", "ls-remote", "--heads", "origin"), head + "\trefs/heads/" + self.target)
 
     def test_stricter_installed_hook_requires_known_head(self):
         installed = self.path / ".git/hooks/muagba-delivery/git-publication.json"

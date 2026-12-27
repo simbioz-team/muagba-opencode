@@ -25,6 +25,8 @@ class LegacyPublication(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, f"{self.repo}\n")
         if args == ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]:
             return subprocess.CompletedProcess(args, 0, f"{self.repo / '.git'}\n")
+        if args == ["git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]:
+            return subprocess.CompletedProcess(args, 1, "")
         self.fail(f"unexpected subprocess: {args}")
 
     def assert_decision(self, cmd: str, expected: str) -> str:
@@ -163,6 +165,47 @@ class BranchPolicyTest(unittest.TestCase):
 
 
 class GitPush(BranchPolicyTest):
+    def test_remote_head_without_delivery(self) -> None:
+        fixture = RepoOnBranch("feature/demo")
+        with fixture as repo:
+            config = Path(repo) / ".opencode/branch-rules.json"
+            data = json.loads(config.read_text())
+            del data["delivery"]
+            config.write_text(json.dumps(data))
+            fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/demo")
+            for cmd in ("git push origin feature/demo", "git push", "git push origin feat/x feature/demo",
+                        "git push origin feat/x:refs/heads/feature/demo"):
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(self.verdict(cmd, repo), "deny")
+            self.assertEqual(self.verdict(f"git -C {repo} push origin feature/demo"), "deny")
+            self.assertEqual(self.verdict("git push origin feat/x", repo), "allow")
+
+    def test_push_requires_known_head_for_configured_remote(self) -> None:
+        fixture = RepoOnBranch("feature/demo")
+        with fixture as repo:
+            fixture.git("remote", "rename", "origin", "team")
+            config = Path(repo) / ".opencode/branch-rules.json"
+            data = json.loads(config.read_text())
+            data["delivery"]["remote"] = "team"
+            config.write_text(json.dumps(data))
+            cmd = "git push team feature/demo"
+            self.assertEqual(self.verdict(cmd, repo), "allow")
+            policy = json.loads(branch_rules.PUBLICATION.read_text())
+            local = Path(repo) / "policy.json"
+            local.write_text(json.dumps({**policy, "requireKnownRemoteHead": True}))
+            with mock.patch.object(branch_rules, "PUBLICATION", local):
+                self.assertEqual(self.verdict(cmd, repo), "deny")
+                fixture.git("symbolic-ref", "refs/remotes/team/HEAD", "refs/remotes/team/feature/demo")
+                self.assertEqual(self.verdict(cmd, repo), "deny")
+                fixture.git("symbolic-ref", "refs/remotes/team/HEAD", "refs/remotes/team/develop")
+                self.assertEqual(self.verdict(cmd, repo), "allow")
+                self.assertEqual(self.verdict("git push", repo), "allow")
+                fixture.git("remote", "add", "origin", str(Path(repo).parent / "origin.git"))
+                fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/demo")
+                self.assertEqual(self.verdict("git push", repo), "ask")
+                fixture.git("config", "remote.pushDefault", "team")
+                self.assertEqual(self.verdict("git push", repo), "allow")
+
     def test_push_to_feature_branch_allowed(self) -> None:
         self.assertEqual(self.verdict("git push -u origin setup/e7"), "allow")
 
