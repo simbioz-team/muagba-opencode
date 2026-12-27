@@ -1,8 +1,6 @@
 name: check
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
 jobs:
@@ -44,17 +42,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          case "$GITHUB_EVENT_NAME:$BASE_REF" in
-            pull_request:main) event=merge_to_main ;;
-            pull_request:develop) event=merge_to_develop ;;
-            push:) event=scheduled ;;
+          case "$BASE_REF" in
+            main) event=merge_to_main ;;
+            develop) event=merge_to_develop ;;
             *) echo "Для PR в $BASE_REF не задано событие проверок" >&2; exit 2 ;;
           esac
-          candidate=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            candidate=(--base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF")
-          fi
-          plan=$(./.opencode/check.sh --event "$event" "${candidate[@]}" --explain-json)
+          plan=$(./.opencode/check.sh --event "$event" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF" --explain-json)
           printf '%s\n' "$plan"
           printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
           requires=$(python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["requires"]))' <<< "$plan")
@@ -70,11 +63,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          candidate=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            candidate=(--base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF")
-          fi
-          ./.opencode/check.sh --event "$EVENT" "${candidate[@]}" --report .muagba/runtime/checks/ci.json
+          ./.opencode/check.sh --event "$EVENT" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --pr-base-branch "$BASE_REF" --report .muagba/runtime/checks/ci.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

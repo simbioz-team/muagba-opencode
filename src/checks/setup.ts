@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import type { ConfigurationDefinition } from "../configuration/index.ts"
@@ -21,11 +22,15 @@ function checksSetup(root: string): ConfigurationSetup {
   const profiles: Record<string, Pick<ConfigurationDefinition, "description" | "example" | "schemaVersion">> =
     JSON.parse(read("./profile-files.json"))
   const schema = JSON.parse(read("./schema.json"))
-  const resolver = exists(root, ".opencode/plugin-root")
-  const resolverTemplate = read("../../template/.opencode/plugin-root")
-  if (resolver && (!resolver.isFile() || !(resolver.mode & 0o100)
-      || readFileSync(join(root, ".opencode/plugin-root"), "utf8") !== resolverTemplate)) {
-    throw new Error(".opencode/plugin-root: отличается от штатного; нужен совместимый резолвер")
+  const resolverPath = ".opencode/plugin-root"
+  const resolver = exists(root, resolverPath)
+  const resolverTemplate = read(`../../template/${resolverPath}`)
+  if (resolver) {
+    const known: string[] = JSON.parse(read("../../sync/history.json"))[resolverPath] ?? []
+    if (!resolver.isFile() || !(resolver.mode & 0o100)
+        || !known.includes(createHash("sha256").update(readFileSync(join(root, resolverPath))).digest("hex"))) {
+      throw new Error(`${resolverPath}: отличается от штатного; нужен совместимый резолвер`)
+    }
   }
   return {
     definitions: Object.entries(profiles).map(([name, definition]) => ({
@@ -37,7 +42,7 @@ function checksSetup(root: string): ConfigurationSetup {
     entryPoints: [
       { path: ".opencode/check.sh", text: launcher, mode: 0o755 },
       ...(!resolver ? [{
-        path: ".opencode/plugin-root", text: resolverTemplate, mode: 0o755,
+        path: resolverPath, text: resolverTemplate, mode: 0o755,
       }] : []),
     ],
   }

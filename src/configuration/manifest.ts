@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync,
+} from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import type { AnySchema } from "ajv/dist/2020.js"
 import { parseConfiguration, resolveConfiguration, validateConfiguration } from "./reader.ts"
@@ -50,7 +52,16 @@ function directoryPath(root: string, name: string) {
 
 function writeNewFile(file: string, content: string, mode?: number) {
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, content, { flag: "wx", mode })
+  const draft = join(dirname(file), `.muagba-install-${randomUUID()}.tmp`)
+  const fd = openSync(draft, "wx", mode)
+  try {
+    writeFileSync(fd, content)
+    fsyncSync(fd)
+    linkSync(draft, file)
+  } finally {
+    closeSync(fd)
+    unlinkSync(draft)
+  }
 }
 
 function hasRequiredIgnoreRules(text: string) {

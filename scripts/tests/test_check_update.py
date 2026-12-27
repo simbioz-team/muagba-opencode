@@ -25,7 +25,7 @@ def git(root, *args):
 def run(root, *args, status=0):
     output = subprocess.run(
         [sys.executable, "-B", "-m", "src.checks.update", "--project", root, *args],
-        cwd=ROOT, text=True, capture_output=True,
+        cwd=ROOT, env=ENV, text=True, capture_output=True,
     )
     assert output.returncode == status, output.stderr
     return json.loads(output.stdout) if not status else output.stderr
@@ -86,6 +86,7 @@ def test_preview_is_read_only_and_switches_normal_entry_points(legacy, draft):
     before = files(legacy, include_git=True)
     preview = run(legacy, "preview", "--overrides", draft, "--changed", "src/case.py")
     assert preview["before"]["unresolved"][0]["line"] == 2
+    assert preview["before"]["groups"]["ready"] == [2]
     assert preview["after"]["checks"]["unit"]["reuse"] is False
     entries = preview["after"]["routes"]["workflow/agent_turn_completed"]
     assert entries["выбранные пути"]["checks"][0]["selected"]
@@ -119,7 +120,8 @@ def test_changed_draft_and_existing_override_conflicts(legacy, draft):
     output = legacy / ".muagba/checks"
     output.mkdir(parents=True)
     (output / "checks.yaml").write_text("# User notes.\n{}")
-    assert "объедините их вручную" in run(legacy, "preview", "--overrides", draft, status=2)
+    conflict = run(legacy, "preview", "--overrides", draft, status=2)
+    assert "объедините их вручную" in conflict and "# User notes." in conflict and "# Since preview." in conflict
 
 
 def test_update_preserves_overrides_and_rollback_conflict_writes_nothing(legacy, draft):
@@ -169,7 +171,7 @@ sys.exit(update.main(sys.argv[1:]))
 """
     exit_code = subprocess.call(
         [sys.executable, "-Bc", command, stopped_path, "--project", root, *command_args],
-        cwd=ROOT,
+        cwd=ROOT, env=ENV,
     )
     assert exit_code == 73
 
@@ -246,7 +248,30 @@ def test_refuses_unknown_resolver_without_executing_or_replacing_it(legacy):
     assert files(legacy, include_git=True) == before
 
 
-def test_rollback_rechecks_all_paths_after_saving_journal(legacy, draft):
+def test_refuses_a_resolver_pointing_at_another_installation(legacy, tmp_path):
+    shutil.copy2(ROOT / "template/.opencode/plugin-root", legacy / ".opencode/plugin-root")
+    stale = tmp_path / "old-package"
+    (stale / "scripts").mkdir(parents=True)
+    (stale / "scripts/night_switch.py").touch()
+    (legacy / ".opencode/muagba-root").write_text(f"{stale}\n")
+    before = files(legacy, include_git=True)
+    assert f"выбирает пакет {stale}" in run(legacy, "preview", status=2)
+    assert files(legacy, include_git=True) == before
+
+
+def test_transition_uses_the_verified_installed_package_without_an_environment_override(legacy, draft):
+    (legacy / ".opencode/muagba-root").write_text(f"{ROOT}\n")
+    report = transition(legacy, draft)
+    assert report["runtime"] == {"package": str(ROOT), "source": "plugin-root"}
+    environment = {key: value for key, value in ENV.items() if key != "MUAGBA_PLUGIN_ROOT"}
+    output = subprocess.run([legacy / ".opencode/check.sh", "--explain-json"], cwd=legacy, env=environment,
+                            text=True, capture_output=True)
+    assert output.returncode == 0, output.stderr
+    assert json.loads(output.stdout)["codeConfigured"]
+
+
+@pytest.mark.parametrize("edit", ["after-journal", "first-project-write"])
+def test_rollback_preserves_all_other_paths_when_user_edits_during_apply(legacy, draft, edit):
     transition(legacy, draft)
     token = run(legacy, "preview-rollback")["approval"]
     before = files(legacy, include_git=True)
@@ -254,19 +279,27 @@ def test_rollback_rechecks_all_paths_after_saving_journal(legacy, draft):
 import sys
 from pathlib import Path
 from src.checks import update
+edit = sys.argv.pop(1)
 launcher = Path(sys.argv[2]) / ".opencode/check.sh"
 replace = update.replace
+edited = False
 def concurrent_edit(fd, path, *args):
-    replace(fd, path, *args)
-    if path == update.PENDING:
+    global edited
+    during_journal = path == update.PENDING
+    if during_journal:
+        replace(fd, path, *args)
+    if not edited and during_journal == (edit == "after-journal"):
         with launcher.open("ab") as stream:
             stream.write(b"# user edit after journal\\n")
+        edited = True
+    if not during_journal:
+        replace(fd, path, *args)
 update.replace = concurrent_edit
 sys.exit(update.main(sys.argv[1:]))
 """
     result = subprocess.run(
-        [sys.executable, "-Bc", command, "--project", legacy, "rollback", "--confirm", token],
-        cwd=ROOT, capture_output=True, text=True,
+        [sys.executable, "-Bc", command, edit, "--project", legacy, "rollback", "--confirm", token],
+        cwd=ROOT, env=ENV, capture_output=True, text=True,
     )
     assert result.returncode == 2 and "файл изменился" in result.stderr
     expected, mode = before[".opencode/check.sh"]
@@ -274,7 +307,8 @@ sys.exit(update.main(sys.argv[1:]))
     assert files(legacy, include_git=True) == before
 
 
-def test_cold_and_warm_launcher_keep_project_python_on_path(legacy, draft, tmp_path):
+@pytest.mark.parametrize("partial", [False, True])
+def test_cold_and_warm_launcher_keep_project_python_on_path(legacy, draft, tmp_path, partial):
     checks = draft / "checks.yaml"
     checks.write_text(checks.read_text().replace('[bash, -c, "echo NEW"]', '[python, --version]'))
     transition(legacy, draft)
@@ -287,8 +321,18 @@ def test_cold_and_warm_launcher_keep_project_python_on_path(legacy, draft, tmp_p
     shutil.copytree(ROOT / "src/checks", package / "src/checks", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(ROOT / "src/configuration", package / "src/configuration", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(ROOT / "package.json", package / "package.json")
+    if partial:
+        (package / ".venv/bin").mkdir(parents=True)
+        incomplete = package / ".venv/bin/python"
+        incomplete.write_text("#!/usr/bin/env bash\nexit 1\n")
+        incomplete.chmod(0o755)
     uv = project_bin / "uv"
-    uv.write_text('#!/usr/bin/env bash\nset -eu\n[ "$1" = sync ]\nln -s "$TEST_VENV" "$UV_PROJECT_ENVIRONMENT"\n')
+    uv.write_text(
+        '#!/usr/bin/env bash\nset -eu\n[ "$1" = sync ]\n'
+        'if [[ -d "$UV_PROJECT_ENVIRONMENT/bin" ]]; then\n'
+        '  printf \'#!/usr/bin/env bash\\nexec "$TEST_VENV/bin/python" "$@"\\n\' > "$UV_PROJECT_ENVIRONMENT/bin/python"\n'
+        'else\n  ln -s "$TEST_VENV" "$UV_PROJECT_ENVIRONMENT"\nfi\n',
+    )
     uv.chmod(0o755)
     environment = {
         **ENV, "PATH": f"{project_bin}:{os.environ['PATH']}", "MUAGBA_PLUGIN_ROOT": str(package),

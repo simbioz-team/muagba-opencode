@@ -25,6 +25,10 @@ LAUNCHER = ".opencode/check.sh"
 RESOLVER = ".opencode/plugin-root"
 OLD_LAUNCHER = ".claude/check.sh"
 BACKUP = ".opencode/check-legacy.sh"
+RUNTIME_INPUTS = (
+    ".opencode/muagba-root", ".claude/muagba-root", "opencode.jsonc", "opencode.json",
+    ".opencode/opencode.jsonc", ".opencode/opencode.json",
+)
 LAST = "muagba-checks-last.json"
 FILES = [f"checks/{name}.yaml" for name in PROFILE_FILES]
 GENERAL = "config.yaml"
@@ -94,7 +98,7 @@ def legacy_summary(path, image):
         return {"launcher": None, "status": "not_configured"}
     # Reconnaissance only: dynamic Bash, sourced files and Make targets can
     # change the commands and the route. None are evaluated during preview.
-    commands, branches, dependencies = [], [], set()
+    commands, branches, dependencies, groups = [], [], set(), {}
     for index, line in enumerate(image.data.decode("utf-8", "replace").splitlines(), 1):
         text = line.strip()
         if not text or text.startswith("#"):
@@ -104,10 +108,18 @@ def legacy_summary(path, image):
         if match := re.match(r"(?:run|run_target|heavy_target|exec|make|just|npm|npx|uv|python3?|pytest|bash)\b", text):
             commands.append({"line": index, "text": text})
             dependencies.add(match[0])
+        labels = re.findall(r"(?<![\w.-])check(?:-docs|-quick|-ready)?(?![\w.-])", text)
+        if "MUAGBA_GATE_EVENT" in text:
+            labels.append("gate")
+        if "--ready" in text:
+            labels.append("ready")
+        for label in dict.fromkeys(labels):
+            groups.setdefault(label, []).append(index)
     return {
         "launcher": path, "commands": commands, "dependencies": sorted(dependencies - {"run", "exec", "run_target",
                                                                                   "heavy_target"}),
-        "routes": "Bash: ручной запуск, гейт и --ready нуждаются в сверке с прежним скриптом",
+        "groups": groups,
+        "routes": "Группы — найденные цели и развилки; точное соответствие событиям нужно сверить вручную",
         "unresolved": branches, "warning": "Статический обзор неполон; Bash не импортируется и не выполняется",
     }
 
@@ -166,7 +178,11 @@ def prepare_profile(root, before, stage, overrides):
         target_manifest["managedFiles"][base_name] = sha256(base).hexdigest()
         current_user = before(user_path)
         if file in overrides and current_user is not None and current_user.data != overrides[file]:
-            raise ValueError(f"{user_path}: черновик отличается от существующего файла; объедините их вручную")
+            raise ValueError(
+                f"{user_path}: черновик отличается от существующего файла; объедините их вручную\n"
+                f"Существующий файл:\n{current_user.data.decode('utf-8', 'replace')}\n"
+                f"Черновик:\n{overrides[file].decode('utf-8', 'replace')}"
+            )
         if current_user is None:
             reference = f"../defaults/{file}" if "/" in file else f"./defaults/{file}"
             stage(user_path, overrides.get(file, text_override(definition, reference)))
@@ -184,7 +200,30 @@ def prepare_profile(root, before, stage, overrides):
     return installed
 
 
-def prepare_launcher(before, stage, installed, replace_launcher):
+def resolve_runtime(root, read, resolver_template):
+    for path in RUNTIME_INPUTS:
+        read(path)
+    # Run the packaged resolver, not the project's script. No shell startup
+    # files, project commands or user Python modules participate in preview.
+    result = subprocess.run(
+        ["/bin/bash", "-s", "--", "--project", str(root)], input=resolver_template,
+        env={"PATH": os.defpath}, capture_output=True, check=True, timeout=5,
+    )
+    location = os.fsdecode(result.stdout).removesuffix("\n")
+    hint = os.environ.get("MUAGBA_PLUGIN_ROOT")
+    explicit = Path(hint).resolve() if hint and (Path(hint) / "src/checks/entry.py").is_file() else None
+    if explicit and explicit != ROOT:
+        raise ValueError(f"MUAGBA_PLUGIN_ROOT выбирает другой пакет: {explicit}; ожидался {ROOT}")
+    selected = Path(location).resolve() if location else explicit
+    if selected != ROOT:
+        raise ValueError(
+            f"Лаунчер проекта выбирает пакет {selected or 'не найден'} вместо {ROOT}; "
+            "сначала подключите этот пакет и обновите запись о его корне"
+        )
+    return {"package": str(selected), "source": "plugin-root" if location else "MUAGBA_PLUGIN_ROOT"}
+
+
+def prepare_launcher(root, before, stage, installed, replace_launcher):
     launcher = (ROOT / "src/checks/check.sh").read_bytes()
     resolver_template = (ROOT / "template/.opencode/plugin-root").read_bytes()
     current = before(LAUNCHER)
@@ -193,8 +232,10 @@ def prepare_launcher(before, stage, installed, replace_launcher):
     resolver = before(RESOLVER)
     if resolver is None:
         stage(RESOLVER, resolver_template, 0o755)
-    elif resolver.data != resolver_template or not resolver.mode & 0o100:
+    elif (not resolver.mode & 0o100 or sha256(resolver.data).hexdigest() not in
+          json.loads((ROOT / "sync/history.json").read_bytes())[RESOLVER]):
         raise ValueError(f"{RESOLVER}: отличается от штатного; согласуйте совместимый резолвер до перехода")
+    runtime = resolve_runtime(root, before, resolver_template)
     if current and current.data != launcher:
         if installed and not replace_launcher:
             raise ValueError(f"{LAUNCHER}: проектная точка входа; замена требует --replace-launcher")
@@ -202,7 +243,7 @@ def prepare_launcher(before, stage, installed, replace_launcher):
             raise ValueError(f"{BACKUP}: путь занят; исходный скрипт нельзя сохранить")
         stage(BACKUP, current.data, current.mode)
     stage(LAUNCHER, launcher, 0o755 if current is None or current.data != launcher else current.mode | 0o100)
-    return (LAUNCHER, current) if current else (OLD_LAUNCHER, old)
+    return (LAUNCHER, current, runtime) if current else (OLD_LAUNCHER, old, runtime)
 
 
 def collect_plan(root, root_fd, overrides, sample_paths, replace_launcher):
@@ -222,7 +263,7 @@ def collect_plan(root, root_fd, overrides, sample_paths, replace_launcher):
     # The first project write blocks the legacy launcher; by the time it is
     # restored (on rollback or recovery), the old profile has been restored.
     installed = prepare_profile(root, before, stage, overrides)
-    legacy_path, legacy_image = prepare_launcher(before, stage, installed, replace_launcher)
+    legacy_path, legacy_image, runtime = prepare_launcher(root, before, stage, installed, replace_launcher)
 
     def after(path):
         return content(outputs.get(path, before(path)))
@@ -236,7 +277,7 @@ def collect_plan(root, root_fd, overrides, sample_paths, replace_launcher):
     changes = {name: (inputs[name], outputs[name]) for name in [LAUNCHER, RESOLVER, *outputs] if name in outputs}
     report = {
         "project": str(root), "operation": "update" if installed else "transition",
-        "pluginVersion": VERSION, "scenarios": sample_paths,
+        "pluginVersion": VERSION, "runtime": runtime, "scenarios": sample_paths,
         "before": old_plan, "after": new_plan,
         "files": [
             {"path": name, "before": digest(old), "after": digest(new),
@@ -323,7 +364,8 @@ def load_journal(admin, name, identity):
     if (len(changes) != len(data["changes"]) or not changes or changes.keys() - TARGETS
             or set(data["createdDirectories"]) - DIRECTORIES or not isinstance(data["inputs"], dict)
             or changes.keys() & data["inputs"].keys()
-            or any(path != OLD_LAUNCHER and path not in TARGETS and not path.startswith(".muagba/defaults/")
+            or any(path not in (*RUNTIME_INPUTS, OLD_LAUNCHER) and path not in TARGETS
+                   and not path.startswith(".muagba/defaults/")
                    for path in data["inputs"])):
         raise ValueError(f"{name}: недопустимые пути в журнале")
     data["changes"] = changes
@@ -385,19 +427,43 @@ def execute_plan(root, fd, admin, identity, operation, changes, inputs, remove_d
 
     preflight()
     replace(admin, PENDING, None, data, transaction)
+    written = []
     try:
         preflight()
-    except (OSError, ValueError):
-        os.unlink(PENDING, dir_fd=admin)
-        os.fsync(admin)
+        for path, (old, new) in changes.items():
+            replace(fd, path, old, new, transaction, lambda: written.append(path))
+        guard_files(fd, {path: new for path, (_, new) in changes.items()})
+        guard_hashes(fd, inputs)
+        cleanup_directories(fd, remove_directories)
+        validate_tree(root, fd)
+    except (OSError, ValueError) as error:
+        try:
+            compensate(fd, written, changes, transaction)
+            cleanup_directories(fd, created)
+            if written:
+                validate_tree(root, fd)
+            finish_recovery(admin)
+        except (OSError, ValueError) as recovery_error:
+            raise ValueError(f"{error}; незавершённое обновление: {recovery_error}") from error
         raise
-    for path, (old, new) in changes.items():
-        replace(fd, path, old, new, transaction)
-    guard_files(fd, {path: new for path, (_, new) in changes.items()})
-    guard_hashes(fd, inputs)
-    cleanup_directories(fd, remove_directories)
-    validate_tree(root, fd)
     os.replace(PENDING, LAST, src_dir_fd=admin, dst_dir_fd=admin)
+    os.fsync(admin)
+
+
+def compensate(fd, written, changes, transaction):
+    conflicts = []
+    for path in reversed(written):
+        old, new = changes[path]
+        try:
+            replace(fd, path, new, old, transaction)
+        except (OSError, ValueError) as error:
+            conflicts.append(f"{path}: {error}")
+    if conflicts:
+        raise ValueError("; ".join(conflicts))
+
+
+def finish_recovery(admin):
+    os.unlink(PENDING, dir_fd=admin)
     os.fsync(admin)
 
 
@@ -422,8 +488,7 @@ def recover(root, fd, admin, identity):
     guard_files(fd, {path: old for path, (old, _) in changes.items()})
     cleanup_directories(fd, journal["createdDirectories"])
     validate_tree(root, fd)
-    os.unlink(PENDING, dir_fd=admin)
-    os.fsync(admin)
+    finish_recovery(admin)
     return {"status": "recovered", "files": list(changes)}
 
 

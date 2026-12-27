@@ -85,7 +85,7 @@ def _unlink(fd, name):
         pass
 
 
-def replace(root_fd, path, before, after, transaction_id):
+def replace(root_fd, path, before, after, transaction_id, on_replace=None):
     with parent_directory(root_fd, path, create=after is not None) as (fd, name):
         draft = f".{name}.{transaction_id}.tmp"
         created = False
@@ -104,6 +104,8 @@ def replace(root_fd, path, before, after, transaction_id):
                 os.unlink(name, dir_fd=fd)
             else:
                 os.replace(draft, name, src_dir_fd=fd, dst_dir_fd=fd)
+            if on_replace is not None:
+                on_replace()
             os.fsync(fd)
         finally:
             if created:

@@ -67,6 +67,28 @@ test("setup resumes an interrupted first install with the bundled launcher and p
   assert.ok(existsSync(join(root, ".opencode/plugin-root")))
 })
 
+test("interruption before publishing the entry point leaves no partial check.sh", async t => {
+  const root = project(t)
+  const source = `
+    import fs from "node:fs"
+    import { syncBuiltinESMExports } from "node:module"
+    import { withChecksSetup } from "./src/checks/setup.ts"
+    import { configurationSetupTool } from "./src/configuration/setup.ts"
+    const link = fs.linkSync
+    fs.linkSync = (draft, target) => {
+      if (target.endsWith("/check.sh")) process.exit(83)
+      link(draft, target)
+    }
+    syncBuiltinESMExports()
+    await configurationSetupTool(process.argv[1], undefined, withChecksSetup).execute()
+  `
+  assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", source, root]), { status: 83 })
+  assert.ok(!existsSync(join(root, ".opencode/check.sh")))
+  const { content } = await configurationSetupTool(root, orchestrationDefinitions, withChecksSetup).execute()
+  assert.equal(JSON.parse(content).schemaVersions["checks/config.yaml"], 1)
+  assert.ok(statSync(join(root, ".opencode/check.sh")).mode & 0o100)
+})
+
 test("normal setup preserves a previous manifest or a previous check script", async t => {
   const root = project(t)
   const original = await configurationSetupTool(root).execute()
