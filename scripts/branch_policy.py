@@ -37,7 +37,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from branch_rules import Rules, RulesError, RulesNotFound, check_remote_head, load, match_branch
+from branch_rules import Rules, RulesError, RulesNotFound, check_remote_head, load, match_branch, targets_branch
 
 # Подстановка выполняется и внутри двойных кавычек — лексер её не видит.
 SUBST = ("`", "$(")
@@ -69,7 +69,7 @@ def explicit_destinations(args: list[str]) -> set[str]:
 
 
 def protected_push(destinations: set[str], rules: Rules) -> dict | None:
-    blocked = destinations.intersection(rules.protected)
+    blocked = {name for name in rules.protected if targets_branch(destinations, name)}
     if blocked:
         return decision(rules.publication["effects"]["protectedPush"],
                         "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
@@ -89,6 +89,12 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
         # Unsupported options must not turn a known veto into a question.
         # Never pass them to the Git probe.
         targets = set(explicit)
+        if not targets:
+            configured = subprocess.run(["git", "config", "--get-all", f"remote.{remote}.push"],
+                                        cwd=cwd, text=True, capture_output=True)
+            for spec in configured.stdout.splitlines():
+                target = spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/")
+                targets.add(target or "*")
         if branch and (not targets or "HEAD" in targets):
             targets.add(branch)
         if veto := protected_push(targets, rules):
@@ -99,9 +105,8 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
             return decision(effects["protectedPush"], f"git push: {error}")
         return decision(unresolved, reason)
 
-    if any(arg.startswith("-") and arg not in rules.publication["probeFlags"] for arg in args) or any(
-        spec.startswith(("+", ":")) for spec in positional[1:]
-    ):
+    unsupported = any(arg.startswith("-") and arg not in rules.publication["probeFlags"] for arg in args)
+    if unsupported or any(spec.startswith(("+", ":")) for spec in positional[1:]):
         return unverified("git push: параметры требуют решения человека")
     ambiguous = False
     if not positional:

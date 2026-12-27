@@ -208,6 +208,12 @@ def validate_task_routes(policy: dict, branches: dict[str, str], *, distribution
             raise RulesError(f"{PUBLICATION}: нет приёмника для branches.{kind}")
 
 
+def targets_branch(targets, branch: str) -> bool:
+    # A configured push refspec may map an entire namespace, including HEAD.
+    return any(target == branch or ("*" in target and
+               re.fullmatch(re.escape(target).replace(r"\*", ".*"), branch)) for target in targets)
+
+
 def check_remote_head(rules: Rules, remote: str, *branches: str, cwd: str | None = None) -> None:
     prefix = f"refs/remotes/{remote}/"
     default = subprocess.run(["git", "symbolic-ref", "-q", prefix + "HEAD"],
@@ -215,7 +221,7 @@ def check_remote_head(rules: Rules, remote: str, *branches: str, cwd: str | None
     ref = default.stdout.strip()
     if rules.publication["requireKnownRemoteHead"] and (default.returncode or not ref.startswith(prefix)):
         raise RulesError(f"не определена основная ветка {remote}")
-    if ref.startswith(prefix) and ref[len(prefix):] in branches:
+    if ref.startswith(prefix) and targets_branch(branches, ref[len(prefix):]):
         raise RulesError(f"push-branch: {ref[len(prefix):]} — основная ветка {remote}")
 
 
