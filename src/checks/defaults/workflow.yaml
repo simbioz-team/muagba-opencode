@@ -1,3 +1,6 @@
+manual:
+  group: full
+  scope: all
 agent_turn_completed:
   group: quick
   scope: affected

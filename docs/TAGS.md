@@ -6,7 +6,7 @@
 
 | path | scope | type | tier | status | updated | tags | title | summary |
 |---|---|---|---|---|---|---|---|---|
-| docs/checks.md | product | spec | feature | draft | 2026-12-27 | #checks #configuration #ci | Единый механизм проверок MUAGBA | Выбор и запуск проверок, доказательства готовности, совместимость и обновление настроек. |
+| docs/checks.md | product | spec | feature | active | 2026-12-27 | #checks #configuration #ci | Единый механизм проверок MUAGBA | Выбор и запуск проверок, доказательства готовности, совместимость и обновление настроек. |
 | docs/constitution.md | product | spec | foundation | active | 2026-12-25 | #foundation #architecture | Конституция MUAGBA | Обязательные принципы продукта и разработки MUAGBA. |
 | docs/decisions/adr-0023-muagba-product-boundary.md | product | adr | foundation | active | 2026-12-25 | #foundation #architecture | ADR-0023. Границы настройки и управления мультиагентной разработкой | Разделение ответственности MUAGBA и подключённых систем. |
 | docs/definition-of-done.md | product | spec | foundation | active | 2026-12-25 | #foundation #checks | Критерии готовности MUAGBA | Техническая готовность, подтверждающие результаты и сдача работы. |

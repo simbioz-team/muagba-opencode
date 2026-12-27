@@ -75,6 +75,15 @@ test ! -f bad
         self.cmd("./.opencode/land", self.target, task, fail=True)
         self.assertEqual(self.cmd("git", "rev-parse", "HEAD"), previous)
 
+    def test_land_cannot_credit_unconfigured_yaml(self):
+        check = self.path / ".opencode/check.sh"
+        check.write_text("#!/bin/sh\nprintf '%s\\n' 'Нет настроенных проверок.'\n")
+        self.cmd("git", "add", ".opencode/check.sh")
+        self.cmd("git", "commit", "-qm", "empty checks profile")
+        previous = self.cmd("git", "rev-parse", "HEAD")
+        self.cmd("./.opencode/land", self.target, self.task(1), fail=True)
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD"), previous)
+
     def custom_plugin(self):
         plugin = self.path.parent / "plugin"
         shutil.copytree(ROOT / "scripts", plugin / "scripts")

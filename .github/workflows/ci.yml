@@ -37,23 +37,23 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          event=merge_to_main
-          args=()
-          if [[ -n "$BASE_REF" && "$BASE_REF" != main ]]; then
-            event=merge_to_develop
-            args=(--base "$BASE_SHA")
-          fi
-          plan=$(./.opencode/check.sh --event "$event" "${args[@]}" --plan-json)
+          case "$BASE_REF" in
+            main) event=merge_to_main ;;
+            develop) event=merge_to_develop ;;
+            *) echo "Для PR в $BASE_REF не задано событие проверок" >&2; exit 2 ;;
+          esac
+          plan=$(./.opencode/check.sh --event "$event" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --explain-json)
           printf '%s\n' "$plan"
           printf 'event=%s\n' "$event" >> "$GITHUB_OUTPUT"
-          npm=$(python3 -c 'import json, sys; print(json.dumps(any("node" in item["requires"] for item in json.load(sys.stdin))))' <<< "$plan")
+          npm=$(python3 -c 'import json, sys; print(json.dumps("node" in json.load(sys.stdin)["requires"]))' <<< "$plan")
           printf 'npm=%s\n' "$npm" >> "$GITHUB_OUTPUT"
-          release_package=$(python3 -c 'import json, sys; print(json.dumps(any(item["check"] == "release-package" for item in json.load(sys.stdin))))' <<< "$plan")
-          printf 'release_package=%s\n' "$release_package" >> "$GITHUB_OUTPUT"
+          opencode=$(python3 -c 'import json, sys; print(json.dumps("opencode" in json.load(sys.stdin)["requires"]))' <<< "$plan")
+          printf 'opencode=%s\n' "$opencode" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
-        if: steps.plan.outputs.npm == 'true'
+        if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.opencode == 'true'
         with:
           node-version: "22.18.0"
           cache: npm
@@ -62,8 +62,8 @@ jobs:
         if: steps.plan.outputs.npm == 'true'
         run: npm ci --no-audit --no-fund
 
-      - name: OpenCode для проверки релизного пакета
-        if: steps.plan.outputs.release_package == 'true'
+      - name: OpenCode для проверок
+        if: steps.plan.outputs.opencode == 'true'
         run: |
           prefix="$RUNNER_TEMP/muagba-release-runtime"
           npm install --global --prefix "$prefix" --no-audit --no-fund @opencode/cli@2.6.7
@@ -73,10 +73,9 @@ jobs:
         env:
           EVENT: ${{ steps.plan.outputs.event }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          args=()
-          if [[ "$EVENT" == merge_to_develop ]]; then args=(--base "$BASE_SHA"); fi
-          ./.opencode/check.sh --event "$EVENT" "${args[@]}" --report .muagba/runtime/checks/ci.json
+          ./.opencode/check.sh --event "$EVENT" --base "$BASE_SHA" --pr-head "$HEAD_SHA" --report .muagba/runtime/checks/ci.json
 
       - name: Доказательства проверок
         if: always()

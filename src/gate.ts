@@ -76,7 +76,7 @@ export async function runGate(
   })
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim()
   const skipped = result.code === 0 && !result.timedOut &&
-    /^(?:check\.sh: проверка кода ещё не настроена .*гейта нет\.|==> .* \(пропущено: зелёное в прошлом прогоне\))\s*$/m.test(output)
+    /^(?:Нет (?:настроенных|применимых) проверок\.|check\.sh: проверка кода ещё не настроена .*гейта нет\.|==> .* \(пропущено: зелёное в прошлом прогоне\))\s*$/m.test(output)
   return {
     ok: result.code === 0 && !result.timedOut && !skipped,
     skipped,

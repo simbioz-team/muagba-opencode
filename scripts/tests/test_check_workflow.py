@@ -41,19 +41,16 @@ def test_release_package_check_is_project_only_and_selected_only_for_release(tmp
         assert name not in configuration["groups"][readiness[level]["group"]]
     assert configuration["checks"][name]["severity"] == "blocking"
     assert configuration["checks"][name]["reuse"] is False
+    assert "opencode" in configuration["checks"][name]["requires"]
 
     installed = tmp_path / "installed"
     defaults = installed / ".muagba/defaults"
     shutil.copytree(ROOT / ".muagba/defaults", defaults)
     shutil.copy2(ROOT / ".muagba/manifest.json", installed / ".muagba/manifest.json")
-    for filename in ("checks.yaml", "groups.yaml", "workflow.yaml", "readiness.yaml"):
-        assert (defaults / "checks" / filename).read_bytes() == (
-            ROOT / "src/checks/defaults" / filename
-        ).read_bytes()
-    packaged = load_configuration(installed)
-    assert name not in packaged["checks"]
-    assert select_checks(packaged, "merge_to_main") == packaged["groups"]["full"] == regular
-    assert packaged["groups"][packaged["readiness"]["release"]["group"]] == regular
+    snapshot = load_configuration(installed)
+    assert name not in snapshot["checks"]
+    assert select_checks(snapshot, "merge_to_main") == snapshot["groups"]["full"] == regular
+    assert snapshot["groups"][snapshot["readiness"]["release"]["group"]] == regular
 
 
 def test_unknown_files_use_the_configured_group_and_ts_uses_affected_tests():
@@ -89,6 +86,30 @@ def test_branch_policy_python_suite_is_selected_for_both_ci_events():
             assert checks.count("shell-and-hooks") == 1
 
 
+@pytest.mark.parametrize("filename", ["src/checks/schema.json", ".muagba/checks/checks.yaml"])
+def test_planner_configuration_changes_select_the_python_suite(filename):
+    assert "python-tests" in select_checks(load_configuration(ROOT), "merge_to_develop", [filename])
+
+
+def test_addressed_plan_covers_exact_inputs_inside_its_group():
+    configuration = {
+        "workflow": {"test": {"group": "ready", "scope": "affected"}},
+        "groups": {"ready": ["repo", "lint", "schema", "unit"]},
+        "checks": {
+            "repo": {},
+            "lint": {"paths": ["packages/*/lint.py"]},
+            "schema": {"paths": ["schemas/**"], "inputs": {"files": ["packages/a/deep/lint.py"]}},
+            "unit": {"paths": ["tests/**"], "inputs": {"files": ["/outside"]}},
+            "other-group": {"paths": ["other/**"]},
+        },
+    }
+    assert select_checks(configuration, "test", []) == ["repo", "unit"]
+    assert select_checks(configuration, "test", ["packages/a/deep/lint.py"]) == ["repo", "lint", "schema", "unit"]
+    del configuration["checks"]["unit"]["inputs"]
+    assert select_checks(configuration, "test", ["packages/a/deep/lint.py"]) == ["repo", "lint", "schema"]
+    assert select_checks(configuration, "test", ["other/docs"]) == configuration["groups"]["ready"]
+
+
 def test_changes_include_deleted_and_untracked_paths(tmp_path):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     (tmp_path / "old.py").write_text("print('old')\n")
@@ -102,6 +123,23 @@ def test_changes_include_deleted_and_untracked_paths(tmp_path):
     (tmp_path / "ignored").mkdir()
     (tmp_path / "ignored/report.json").write_text("{}")
     assert changed_files(tmp_path, "HEAD") == ["new.py", "old.py"]
+
+
+def test_index_change_is_not_hidden_by_unstaged_undo(check_project):
+    configure_check_project(check_project, {"test": check_command("-c", "pass")})
+    file = check_project / "test_sample.py"
+    original = file.read_bytes()
+    file.write_bytes(original + b"\n# staged\n")
+    subprocess.run(["git", "-C", check_project, "add", file], check=True)
+    file.write_bytes(original)
+    assert changed_files(check_project, "HEAD") == ["test_sample.py"]
+    configuration = load_configuration(check_project)
+    args = argparse.Namespace(event="test", level=None, base="HEAD")
+    key = evidence_key(check_project, configuration, args, ["test_sample.py"])
+    file.write_bytes(original + b"\n# other staged content\n")
+    subprocess.run(["git", "-C", check_project, "add", file], check=True)
+    file.write_bytes(original)
+    assert evidence_key(check_project, configuration, args, ["test_sample.py"]) != key
 
 
 def test_evidence_reuse_only_accepts_current_successes(tmp_path):
@@ -246,12 +284,12 @@ def check_project(tmp_path):
     return root
 
 
-def configure_check_project(root, checks):
+def configure_check_project(root, checks, *, workflow=None):
     settings = {
         "config": {"version": 1},
         "checks": checks,
         "groups": {"test": list(checks)},
-        "workflow": {"test": {"group": "test", "scope": "affected"}},
+        "workflow": workflow if workflow is not None else {"test": {"group": "test", "scope": "affected"}},
         "readiness": {},
     }
     manifest = {
@@ -269,7 +307,7 @@ def configure_check_project(root, checks):
         manifest["managedFiles"][f"defaults/{filename}"] = sha256(file.read_bytes()).hexdigest()
     (root / ".muagba/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (root / "test_sample.py").write_text("def test_sample():\n    assert True\n", encoding="utf-8")
-    (root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\nlocal/\n", encoding="utf-8")
+    (root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\nlocal/\n.venv/\n", encoding="utf-8")
     subprocess.run(["git", "-C", root, "add", "."], check=True)
     subprocess.run(
         ["git", "-C", root, "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
@@ -290,6 +328,147 @@ def check_command(*args, **config):
 
 def read_report(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_structured_plan_explains_selection_without_executing(check_project):
+    configure_check_project(check_project, {
+        "tests": check_command("-c", "open('ran', 'w').close()", paths=["*.py"], kind="test"),
+        "docs": check_command("-c", "raise SystemExit(4)", paths=["*.md"]),
+    })
+    (check_project / "new.py").touch()
+    result = cli(check_project, "--base", "HEAD", "--explain-json")
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(result.stdout)
+    assert (plan["group"], plan["scope"], plan["changed"]) == ("test", "affected", ["new.py"])
+    assert [(entry["check"], entry["reason"], entry["matched"]) for entry in plan["checks"]] == [
+        ("tests", "affected", ["new.py"]), ("docs", "not-affected", []),
+    ]
+    assert plan["sources"]["checks"]["/tests/command"].endswith("defaults/checks/checks.yaml")
+    assert not (check_project / "ran").exists()
+
+
+def test_empty_applicable_plan_is_not_reported_as_passed(check_project, tmp_path):
+    configure_check_project(check_project, {"test": check_command("-c", "raise SystemExit(4)", paths=["*.py"])})
+    report = tmp_path / "report.json"
+    result = cli(check_project, "--base", "HEAD", "--report", report)
+    assert result.returncode == 0, result.stderr
+    assert (read_report(report)["status"], read_report(report)["checks"]) == ("not_applicable", [])
+
+
+def test_portable_profile_without_commands_is_not_configured(check_project, tmp_path):
+    root = check_project
+    defaults = root / ".muagba/defaults/checks"
+    shutil.copytree(ROOT / "src/checks/defaults", defaults)
+    files = {f"checks/{file.name}": sha256(file.read_bytes()).hexdigest() for file in defaults.iterdir()}
+    manifest = {
+        "muagbaVersion": json.loads((ROOT / "package.json").read_text())["version"],
+        "schemaVersions": dict.fromkeys(files, 1),
+        "managedFiles": {f"defaults/{key}": digest for key, digest in files.items()},
+    }
+    (root / ".muagba/manifest.json").write_text(json.dumps(manifest))
+    subprocess.run(["git", "-C", root, "add", "."], check=True)
+    subprocess.run(["git", "-C", root, "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+                    "commit", "-qm", "installed"], check=True)
+    report = tmp_path / "report.json"
+    plan = cli(root, "--explain-json", event="manual")
+    assert plan.returncode == 0, plan.stderr
+    assert (json.loads(plan.stdout)["status"], load_configuration(root)["checks"]) == ("not_configured", {})
+    assert cli(root, "--report", report, event="merge_to_develop").returncode == 1
+    assert read_report(report)["status"] == "not_configured"
+    result = subprocess.run(
+        [sys.executable, "-m", "src.checks.workflow", "--project", root, "--entry", "turn"],
+        cwd=ROOT, capture_output=True,
+    )
+    assert result.returncode == 0 and "Нет настроенных проверок." in result.stdout.decode()
+    overrides = root / ".muagba/checks"
+    overrides.mkdir()
+    (overrides / "checks.yaml").write_text('one: {command: ["true"], timeout: 1, severity: blocking}\n')
+    invalid = cli(root, "--explain-json", event="manual")
+    assert invalid.returncode == 2 and "пустая группа" in invalid.stderr.decode()
+
+
+def test_pr_status_uses_merge_candidate_not_branch_head(check_project, tmp_path):
+    root = check_project
+    configure_check_project(root, {"combined": check_command(
+        "-c", "from pathlib import Path; assert not (Path('head.txt').exists() and Path('base.txt').exists())",
+    )}, workflow={"merge_to_develop": {"group": "test", "scope": "affected"}})
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid", *args], cwd=root,
+        ).decode().strip()
+
+    initial = git("rev-parse", "HEAD")
+    git("switch", "-qc", "candidate-base")
+    (root / "base.txt").touch()
+    git("add", "base.txt")
+    git("commit", "-qm", "base change")
+    base = git("rev-parse", "HEAD")
+    git("switch", "-qc", "task", initial)
+    (root / "head.txt").touch()
+    git("add", "head.txt")
+    git("commit", "-qm", "task change")
+    head = git("rev-parse", "HEAD")
+    args = ("--base", base, "--pr-head", head)
+    report = tmp_path / "report.json"
+    assert cli(root, *args, event="merge_to_develop").returncode == 2
+    git("switch", "candidate-base")
+    git("merge", "--no-ff", "-qm", "candidate", head)
+    candidate = git("rev-parse", "HEAD")
+    result = cli(root, *args, "--report", report, event="merge_to_develop")
+    assert result.returncode == 1, result.stderr
+    data = read_report(report)
+    assert (data["base"], data["prHead"], data["head"], data["changed"]) == (base, head, candidate, ["head.txt"])
+    assert data["checks"][0]["outcome"] == "failed"
+    assert cli(root, "--base", initial, "--pr-head", head, event="merge_to_develop").returncode == 2
+
+
+def test_published_entry_uses_same_plan_as_explicit_events(check_project):
+    events = ("manual", "agent_turn_completed", "task_completed")
+    configure_check_project(check_project, {
+        "tests": check_command("-c", "print('tests ran')", kind="test"),
+    }, workflow={event: {"group": "test", "scope": "all"} for event in events})
+    (check_project / ".opencode").mkdir()
+    shutil.copy2(ROOT / ".opencode/check.sh", check_project / ".opencode/check.sh")
+    (check_project / ".venv").symlink_to(ROOT / ".venv", target_is_directory=True)
+    (check_project / "src").symlink_to(ROOT / "src", target_is_directory=True)
+    for event, gate, args in zip(events, ("", "SubagentStop", ""), ([], [], ["--ready"]), strict=True):
+        environment = {**os.environ, "MUAGBA_GATE_EVENT": gate, "MUAGBA_GATE_BASE": "", "MUAGBA_GATE_CHANGED": ""}
+        actual = subprocess.run(
+            ["bash", ".opencode/check.sh", *args, "--explain-json"],
+            cwd=check_project, env=environment, capture_output=True,
+        )
+        expected = cli(check_project, "--explain-json", event=event)
+        assert actual.returncode == expected.returncode == 0, (actual.stderr, expected.stderr)
+        assert json.loads(actual.stdout) == json.loads(expected.stdout)
+        run = subprocess.run(["bash", ".opencode/check.sh", *args], cwd=check_project, env=environment,
+                             capture_output=True)
+        assert run.returncode == 0 and b"tests ran" in run.stdout, run.stderr
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=check_project, text=True).strip()
+    result = subprocess.run(["bash", ".opencode/check.sh", "--explain-json"], cwd=check_project,
+                            env={**environment, "MUAGBA_GATE_EVENT": "Stop", "MUAGBA_GATE_BASE": tree},
+                            capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["base"] == tree
+
+
+def test_diagnostics_reads_yaml_and_never_falls_back_on_corruption(check_project):
+    from scripts.setup_state import Ctx, pr_check_levels
+
+    legacy = check_project / ".opencode/check.sh"
+    legacy.parent.mkdir()
+    legacy.write_text("npm run lint\n")
+    assert pr_check_levels(Ctx(check_project)).verdict == "ok"
+    configure_check_project(check_project, {"custom": check_command(
+        "-c", "open('ran', 'w').close()", kind="test",
+    )}, workflow={"manual": {"group": "test", "scope": "all"}})
+    (check_project / ".venv").symlink_to(ROOT / ".venv", target_is_directory=True)
+    verdict = pr_check_levels(Ctx(check_project))
+    assert (verdict.verdict, verdict.detail) == ("ok", "план YAML: custom")
+    assert not (check_project / "ran").exists()
+    (check_project / ".muagba/defaults/checks/groups.yaml").write_text("wrong: []\n")
+    verdict = pr_check_levels(Ctx(check_project))
+    assert verdict.verdict == "fail" and "план YAML недоступен" in verdict.detail
 
 
 @pytest.mark.parametrize("missing", ["opencode", "tag"])

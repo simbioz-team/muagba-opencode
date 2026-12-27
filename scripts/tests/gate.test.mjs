@@ -17,6 +17,10 @@ test("the turn gate starts at the first step, never credits a resumed run",async
   })
   assert.equal(result.skipped,true)
   assert.equal(result.ok,false)
+  writeFileSync(script,"echo 'Нет применимых проверок.'\n")
+  const empty=await runGate(root,"Stop",5000)
+  assert.equal(empty.skipped,true)
+  assert.equal(empty.ok,false)
   writeFileSync(script,"echo 'check.sh: проверка кода ещё не настроена (этап Э6) — гейта нет.'\n")
   for (const exists of [true,false]){
     if (!exists) rmSync(script)

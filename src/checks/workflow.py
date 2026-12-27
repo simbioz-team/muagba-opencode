@@ -3,7 +3,6 @@
 import argparse
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from fnmatch import fnmatchcase
 from hashlib import file_digest, sha256
 from io import TextIOWrapper
 import json
@@ -19,6 +18,8 @@ from tempfile import NamedTemporaryFile, TemporaryFile
 import time
 
 from src.configuration.manifest import read_project_configuration, read_project_manifest
+from src.checks.plan import comparison_revision, decisions, git, NON_UTF8, pr_candidate
+from src.checks.plan import select_checks as select_checks
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,25 +31,29 @@ ENVIRONMENT_NAMES = {
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
 }
 ENVIRONMENT_PREFIXES = ("GIT_", "LC_", "NODE_", "NPM_", "PIP_", "PYTEST_", "PYTHON", "UV_", "XDG_")
-NON_UTF8 = re.compile(r"[\udc80-\udcff]")
 PRIVATE_OUTPUT_REASON = "вывод скрыт: проверка использует объявленные приватные входы"
 
 
-def load_configuration(root):
+def configuration_layers(root):
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     installed = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
     manifest = read_project_manifest(root)
     if not manifest:
         raise ValueError(".muagba/manifest.json: проектная конфигурация не настроена")
     result = {}
+    sources = {}
     for name in FILES:
         filename = f"checks/{name}.yaml"
-        result[name] = read_project_configuration(
+        resolved = read_project_configuration(
             root, filename, installed, [1], schema["$defs"][name], manifest=manifest,
-        )["value"]
+        )
+        result[name] = resolved["value"]
+        sources[name] = resolved["sources"]
     checks = result["checks"]
     groups = result["groups"]
     for name, members in groups.items():
+        if checks and not members:
+            raise ValueError(f"groups.yaml: {name}: пустая группа при настроенных проверках")
         unknown = set(members) - checks.keys()
         if unknown:
             raise ValueError(f"groups.yaml: {name}: неизвестные проверки: {', '.join(sorted(unknown))}")
@@ -56,19 +61,24 @@ def load_configuration(root):
         for name, rule in result[section].items():
             if rule["group"] not in groups:
                 raise ValueError(f"{section}.yaml: {name}: неизвестная группа {rule['group']}")
-    return result
+    return result, sources
 
 
-def changed_files(root, base, artifacts=()):
+def load_configuration(root):
+    return configuration_layers(root)[0]
+
+
+def changed_files(root, base, artifacts=(), *, candidate=None):
     if not base:
         return None
-    result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, "--"],
-        cwd=root,
-        check=True,
-        stdout=subprocess.PIPE,
-    )
-    paths = set(filter(None, result.stdout.split(b"\0"))) | set(untracked_paths(root, artifacts))
+    diff = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
+    if candidate:
+        data = git(root, *diff, base, candidate, "--").split(b"\0")
+    else:
+        data = git(root, *diff, base, "--").split(b"\0")
+        data += git(root, *diff, "--cached", base, "--").split(b"\0")
+        data += list(untracked_paths(root, artifacts))
+    paths = set(filter(None, data))
     return sorted(name.decode("utf-8", errors="surrogateescape") for name in paths)
 
 
@@ -78,22 +88,6 @@ def untracked_paths(root, artifacts=()):
     )
     excluded = {path.parent.resolve() / path.name for path in artifacts if path is not None}
     return [name for name in filter(None, paths.split(b"\0")) if root / os.fsdecode(name) not in excluded]
-
-
-def select_checks(configuration, event, changed=None):
-    workflow = configuration["workflow"][event]
-    group = configuration["groups"][workflow["group"]]
-    checks = configuration["checks"]
-    if workflow["scope"] != "affected" or changed is None:
-        return group
-
-    def covers(check, path):
-        return any(fnmatchcase(path, pattern) for pattern in checks[check].get("paths", []))
-
-    if any(NON_UTF8.search(path) or not any(covers(check, path) for check in group) for path in changed):
-        # Новый или неизвестный путь не даёт оснований пропустить проверку.
-        return group
-    return [check for check in group if not checks[check].get("paths") or any(covers(check, path) for path in changed)]
 
 
 def run_checks(root, configuration, selected, reused=None, dependency_keys=None, inputs=None, redact=str):
@@ -201,6 +195,19 @@ def dependency_key(directory):
     return digest.hexdigest()
 
 
+def dependency_fingerprint(root, name):
+    if name != "opencode":
+        return dependency_key(root / DEPENDENCY_PATHS[name])
+    binary = shutil.which("opencode")
+    if not binary:
+        return None
+    try:
+        with Path(binary).open("rb") as stream:
+            return file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
 def shared_environment():
     return {
         name: value for name, value in os.environ.items()
@@ -240,11 +247,13 @@ def evidence_key(root, configuration, args, changed, *, head=None, artifacts=())
     if head is None:
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
     base = subprocess.check_output(["git", "rev-parse", args.base], cwd=root) if args.base else None
-    diff = subprocess.check_output(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
+    diff = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--")
+    staged = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--cached", "HEAD", "--")
     digest = sha256(head)
     if base:
         digest.update(base)
     digest.update(sha256(diff).digest())
+    digest.update(sha256(staged).digest())
     for name in untracked_paths(root, artifacts):
         file = root / os.fsdecode(name)
         content = os.fsencode(file.readlink()) if file.is_symlink() else file.read_bytes()
@@ -332,20 +341,24 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--event")
     mode.add_argument("--level", help="Уровень готовности из readiness.yaml")
+    mode.add_argument("--entry", choices=("manual", "turn", "ready"), help="Штатная точка входа")
     parser.add_argument("--base")
+    parser.add_argument("--pr-head", help="Полный SHA головы PR; проверить, что HEAD соответствует кандидату")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--changed", type=Path, help="Список затронутых путей, по одному на строку")
     plan = parser.add_mutually_exclusive_group()
     plan.add_argument("--list", action="store_true")
     plan.add_argument("--plan-json", action="store_true")
+    plan.add_argument("--explain-json", action="store_true", help="Структурированный план с причинами и источниками")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--reuse", type=Path, help="Переиспользовать успешные результаты подходящего отчёта")
     args = parser.parse_args(argv)
-    plan_only = args.list or args.plan_json
+    plan_only = args.list or args.plan_json or args.explain_json
     report_path = None if plan_only else args.report
     reuse_path = None if plan_only else args.reuse
     report = {
         "event": args.event, "level": args.level, "base": args.base, "head": None, "changed": None,
+        "prHead": args.pr_head,
         "key": None, "checks": [], "status": "running", "reason": None,
     }
     protected_values = set(shared_environment().values()) if report_path else set()
@@ -360,17 +373,30 @@ def main(argv=None):
             write_report(report_path, report)
         artifacts = (report_path, reuse_path)
         root = args.project.resolve()
-        configuration = load_configuration(root)
-        changed = (
-            args.changed.read_bytes().decode("utf-8", errors="surrogateescape").splitlines()
-            if args.changed else changed_files(root, args.base, artifacts)
-        )
-        report["changed"] = changed
-        selected = (
-            configuration["groups"][configuration["readiness"][args.level]["group"]]
-            if args.level
-            else select_checks(configuration, args.event, changed)
-        )
+        configuration, sources = configuration_layers(root)
+        if args.entry:
+            args.event = {"manual": "manual", "turn": "agent_turn_completed", "ready": "task_completed"}[args.entry]
+            if args.entry != "manual" and not args.base and not args.changed:
+                args.base = configuration["config"].get("comparisonBase")
+        candidate = None
+        if args.pr_head is not None:
+            if args.changed:
+                raise ValueError("Список путей PR определяется кандидатом, --changed недопустим")
+            candidate = pr_candidate(root, args.event, args.base, args.pr_head)
+        if args.base and not candidate:
+            args.base = comparison_revision(root, args.base, allow_unavailable=bool(args.entry))
+        if args.changed:
+            try:
+                changed = args.changed.read_bytes().decode("utf-8", errors="surrogateescape").splitlines()
+            except OSError:
+                changed = None
+        else:
+            changed = changed_files(root, args.base, artifacts, candidate=candidate)
+        group, scope, entries = decisions(configuration, args.event, args.level, changed)
+        selected = [entry["check"] for entry in entries if entry["selected"]]
+        required = sorted({item for entry in entries if entry["selected"] for item in entry["requires"]})
+        configured = bool(configuration["checks"])
+        report.update(event=args.event, base=args.base, changed=changed, group=group, scope=scope)
         if args.list:
             print("\n".join(selected))
             return 0
@@ -380,15 +406,30 @@ def main(argv=None):
                 for name in selected
             ], indent=2))
             return 0
+        if args.explain_json:
+            head = candidate or comparison_revision(root, "HEAD", allow_unavailable=True)
+            print(json.dumps({
+                "project": str(root), "head": head,
+                "prHead": args.pr_head, "event": args.event, "level": args.level,
+                "group": group, "scope": scope, "base": args.base,
+                "changeList": str(args.changed) if args.changed else None,
+                "changed": changed, "checks": entries, "requires": required, "sources": sources,
+                "status": "planned" if configured else "not_configured",
+            }, indent=2))
+            return 0
+        if not configured:
+            print("Нет настроенных проверок.")
+            if report_path:
+                write_report(report_path, {**report, "status": "not_configured"})
+            return int(args.entry not in ("turn", "manual"))
         if changed and any(NON_UTF8.search(path) for path in changed):
             print("В списке есть путь не в UTF-8; используется вся группа проверок.", flush=True)
         key = None
         if report_path or reuse_path:
-            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root)
+            head = candidate.encode("ascii") if candidate else git(root, "rev-parse", "HEAD")
             report["head"] = head.decode("ascii").strip()
             key = evidence_key(root, configuration, args, changed, head=head, artifacts=artifacts)
-        required = {item for name in selected for item in configuration["checks"][name].get("requires", [])}
-        dependencies = {item: dependency_key(root / DEPENDENCY_PATHS[item]) for item in required} if key else {}
+        dependencies = {item: dependency_fingerprint(root, item) for item in required} if key else {}
         declarations = {
             name: configuration["checks"][name]["inputs"] for name in selected
             if configuration["checks"][name].get("inputs")
@@ -399,10 +440,16 @@ def main(argv=None):
         )
         records = run_checks(root, configuration, selected, matching_successes(previous, key), dependencies, inputs, redact)
         blocking = {record["outcome"] for record in records if record["blocking"]}
-        status = "failed" if "failed" in blocking else "unavailable" if "unavailable" in blocking else "passed"
+        status = "failed" if "failed" in blocking else "unavailable" if "unavailable" in blocking else (
+            "passed" if selected else "not_applicable"
+        )
+        if not selected:
+            print("Нет применимых проверок.")
+        if candidate and pr_candidate(root, args.event, args.base, args.pr_head) != candidate:
+            raise ValueError("Кандидат PR изменился во время проверки")
         if report_path:
             write_report(report_path, {**report, "status": status, "key": key, "checks": records})
-        return int(status != "passed")
+        return int(status not in ("passed", "not_applicable"))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         if report_path:
             try:

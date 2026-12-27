@@ -13,14 +13,14 @@
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
 | (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
-| docs | 11 | 2 | 0 | 0 | 0 | 0 | 13 |
-| **Итого** | **15** | **2** | **0** | **0** | **0** | **0** | **17** |
+| docs | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
+| **Итого** | **16** | **1** | **0** | **0** | **0** | **0** | **17** |
 
 ## Документы
 
 | Документ | Тип | Tier | Статус | Summary | Теги |
 |---|---|---|---|---|---|
-| [Единый механизм проверок MUAGBA](checks.md) | spec | feature | draft | Выбор и запуск проверок, доказательства готовности, совместимость и обновление настроек. | #checks #configuration #ci |
+| [Единый механизм проверок MUAGBA](checks.md) | spec | feature | active | Выбор и запуск проверок, доказательства готовности, совместимость и обновление настроек. | #checks #configuration #ci |
 | [Конституция MUAGBA](constitution.md) | spec | foundation | active | Обязательные принципы продукта и разработки MUAGBA. | #foundation #architecture |
 | [ADR-0023. Границы настройки и управления мультиагентной разработкой](decisions/adr-0023-muagba-product-boundary.md) | adr | foundation | active | Разделение ответственности MUAGBA и подключённых систем. | #foundation #architecture |
 | [Критерии готовности MUAGBA](definition-of-done.md) | spec | foundation | active | Техническая готовность, подтверждающие результаты и сдача работы. | #foundation #checks |
