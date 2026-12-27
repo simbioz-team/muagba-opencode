@@ -333,6 +333,8 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           if (!step || !a || a.number !== input.attempt || !input.evidence?.trim() ||
               !(action === "accept" ? ["checking"] : ["checking","failed","blocked"]).includes(a.status))
             throw new Error("Expected current finished attempt and evidence")
+          if (action === "accept" && a.gate === "no-check")
+            throw new Error("No successful check; request rework")
           if (run.managed && action === "accept" && (step.kind === "review" || step.kind === "acceptance")) {
             const reviews = run.steps.filter(s=>s.kind === "review")
             const checked = step.kind === "acceptance" ? reviews : reviews.filter(s=>current(s)?.status === "accepted")

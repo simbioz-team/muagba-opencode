@@ -119,6 +119,25 @@ test("managed writer without a check cannot advance to checking",async t=>{
   assert.equal(attempt.gate,"no-check")
 })
 
+test("a successful command cannot advance a worker if an ignored input changes during it",async t=>{
+  let release
+  const started = new Promise(resolve=>{ release=resolve })
+  const f = await fixture(t,(_req,res)=>release(res))
+  const exclude = git(f.worker,"rev-parse","--path-format=absolute","--git-path","info/exclude")
+  fs.appendFileSync(exclude,"\n.local\n")
+  put(join(f.worker,".local"),"first")
+  const sessionID="changed-input"
+  const completion=f.plugin.complete(sessionID,f.start(sessionID))
+  const response=await Promise.race([started,completion.then(()=>assert.fail("gate never started"))])
+  put(join(f.worker,".local"),"second")
+  response.end("checked")
+  await completion
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(git(f.worker,"status","--porcelain"),"")
+  assert.equal(attempt.status,"blocked")
+  assert.equal(attempt.gate,"inputs-changed")
+})
+
 test("completed gate is recoverable after a live common lock outlasts publication retries", {timeout: 16_000}, async t => {
   let signalGate
   const gateStarted = new Promise(resolve => { signalGate = resolve })

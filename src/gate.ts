@@ -1,12 +1,11 @@
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { agentDir } from "./config.ts"
 import { checkReportDirectory } from "./shared/runtime-paths.ts"
 import { runScript } from "./adapter.ts"
 import { requiresWriterIsolation } from "./permissions.ts"
-import { isDeliveryTask } from "./branches.ts"
 
 export function shouldGateSession(meta: {parentID?: string; agent?: string}) {
   return !meta.parentID || requiresWriterIsolation(meta.agent ?? "")
@@ -66,33 +65,18 @@ export async function runGate(
   if (!existsSync(check)) {
     return { ok: false, skipped: true, output: "Нет скрипта проверки", durationMs: 0, timedOut: false, code: 0 }
   }
-  const before = event === "SubagentStop" && existsSync(join(agentDir(root), "branch-rules.json")) &&
-    isDeliveryTask(root, git(root, "branch", "--show-current").trim()) ? treeState(root) : undefined
   const result = await run(check, {
     cwd: root,
     timeoutMs,
     env: {
       MUAGBA_GATE_EVENT: event,
       MUAGBA_GATE_TIMEOUT: String(Math.floor(timeoutMs / 1000)),
+      MUAGBA_CHECK_RESUME: "",
     },
   })
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim()
   const skipped = result.code === 0 && !result.timedOut &&
-    /^check\.sh: проверка кода ещё не настроена .*гейта нет\.\s*$/m.test(output)
-  if (before?.head && !before.dirty) {
-    const after = treeState(root)
-    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").trim()
-    if (common) {
-      const dir = join(common, "muagba-delivery", "quick")
-      const path = join(dir, before.head)
-      if (!after.dirty && after.head === before.head && result.code === 0 && !result.timedOut && !skipped) {
-        mkdirSync(dir, {recursive: true})
-        writeFileSync(path, "SubagentStop\n")
-      } else {
-        rmSync(path, {force:true})
-      }
-    }
-  }
+    /^(?:check\.sh: проверка кода ещё не настроена .*гейта нет\.|==> .* \(пропущено: зелёное в прошлом прогоне\))\s*$/m.test(output)
   return {
     ok: result.code === 0 && !result.timedOut && !skipped,
     skipped,

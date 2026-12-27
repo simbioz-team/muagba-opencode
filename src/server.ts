@@ -34,7 +34,6 @@ import {
   shouldGateSession,
   treeState,
 } from "./gate"
-import { gateCache } from "./gate-cache"
 
 type SessionMeta = {
   parentID?: string
@@ -550,7 +549,6 @@ export default Plugin.define({
 
     const gateBlocks = new Map<string, number>()
     const gateHead = new Map<string, string>()
-    const checkGate = gateCache()
     const shells = new Map<string, Map<string, number>>()
     const gateAlways = process.env.MUAGBA_GATE_ALWAYS === "1"
     const gateStop = process.env.MUAGBA_GATE_STOP || ""
@@ -637,13 +635,7 @@ export default Plugin.define({
         }
       }
 
-      const outcome = await checkGate(location,event,gateTimeoutMs,gateAlways,
-        () => runGate(location, event, gateTimeoutMs, projectRunner))
-      if (outcome.cached) {
-        logEvent("gate", {session_id:sessionID,decision:"cached",key:outcome.key.slice(0,12)})
-        return
-      }
-      const {result} = outcome
+      const result = await runGate(location, event, gateTimeoutMs, projectRunner)
       if (result.skipped) {
         logEvent("gate", {session_id:sessionID,decision:"skipped",reason:result.output.slice(-400)})
         return

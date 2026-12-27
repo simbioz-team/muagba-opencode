@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync } from "node:fs"
-import {agentDir} from "./config.ts"
 import { join } from "node:path"
 import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -17,6 +16,7 @@ import { correlate, transcript } from "./orchestration/history.ts"
 import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
+import {gateInputs} from "./gate-inputs.ts"
 import type { Scope } from "./usage.ts"
 import { runtimePaths } from "./shared/runtime-paths.ts"
 import { processOwner } from "./shared/runtime-lock.ts"
@@ -311,12 +311,15 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     let result: Awaited<ReturnType<typeof runGate>>
     let before: ReturnType<typeof treeState>
     let after: ReturnType<typeof treeState>
+    let unchanged: boolean
     let branch: string
     const location = claim.attempt.directory!
     try {
       before = treeState(location)
+      const inputs = gateInputs(location)
       result = await runGate(location, "SubagentStop",
         Math.max(1, Number(process.env.MUAGBA_GATE_TIMEOUT || 1500)) * 1000)
+      unchanged = !!inputs && result.ok && gateInputs(location) === inputs
       after = treeState(location)
       branch = git(location, "branch", "--show-current")
     } catch (error) {
@@ -324,11 +327,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       throw error
     }
     const failure = result.ok ? undefined : recordGateFailure(location, result, before.head)
-    const passed = result.ok && existsSync(join(agentDir(location), "check.sh")) &&
-      !before.dirty && !after.dirty && after.head === before.head &&
+    const sameTree = !before.dirty && !after.dirty && after.head === before.head &&
       branch === claim.attempt.branch && after.head !== claim.attempt.base
+    const passed = result.ok && sameTree && unchanged
     const gate = result.timedOut ? "timeout" : result.skipped ? "no-check" :
-      !result.ok ? "block" : !passed ? "tree-or-commit" : "pass"
+      !result.ok ? "block" : !sameTree ? "tree-or-commit" : !unchanged ? "inputs-changed" : "pass"
     await publish({status: passed ? "checking" : "blocked", gate, head: after.head, gateFailure: failure})
     return true
   }
