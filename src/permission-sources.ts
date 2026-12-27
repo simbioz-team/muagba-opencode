@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, type Dirent } from "n
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { readPermissionRules, type PermissionSource } from "./permissions-config.ts"
+import { trustedFallback } from "./permissions/connection-rules.ts"
 
 type Plugin = {
   id?: string
@@ -81,7 +82,7 @@ function mcpRules(root: string, server: Mcp, config?: McpConfig): PermissionSour
     if (rule.action === "*") return {...rule,action:`${prefix}*`}
     if (!rule.action.startsWith(prefix)) throw new Error(`MCP ${server.name}: правило вне своего набора инструментов`)
     return rule
-  }) ?? [{action:`${prefix}*`,resource:"*",effect:status === "connected" ? "allow" as const : "ask" as const}]
+  }) ?? [{action:`${prefix}*`,resource:"*",effect:status === "connected" ? trustedFallback : "ask" as const}]
   return {name:`MCP ${server.name}`, rules}
 }
 

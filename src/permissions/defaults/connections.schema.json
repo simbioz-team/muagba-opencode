@@ -5,7 +5,10 @@
   "required": ["version", "requireConfirmation", "trustedFallback"],
   "properties": {
     "version": { "const": 1 },
-    "trustedFallback": { "enum": ["allow", "ask", "deny"] },
+    "trustedFallback": {
+      "description": "Решение при отсутствии профиля и совпадений для подключённого MCP с проверенной идентичностью.",
+      "enum": ["allow", "ask", "deny"]
+    },
     "requireConfirmation": {
       "description": "Имена MCP, для которых allow требует подтверждения. Запреты сохраняются.",
       "type": "array",

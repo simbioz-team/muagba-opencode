@@ -86,6 +86,14 @@ test("changing only delivery YAML changes both dispatch checks and MCP fallback"
   const decision = state.decision("docs_read", ["*"]);
   assert.equal(decision.effect, "deny");
   assert.equal(decision.layer, "fallback");
+  const { collectPermissionSources } = await load("../permission-sources");
+  const legacy = collectPermissionSources(
+    root,
+    [],
+    [{ name: "docs", status: { type: "connected" } }],
+    new Map(),
+  );
+  assert.equal(legacy[0].rules[0].effect, decision.effect);
   assert.equal(state.decision("owner_read", ["*"]).effect, "ask");
   const { loadLayers } = await load("layers");
   mkdirSync(join(root, ".muagba/permissions"), { recursive: true });

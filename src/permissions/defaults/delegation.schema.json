@@ -5,9 +5,18 @@
   "required": ["version", "directDispatch", "workerOnlyDeny", "omitParentEffects"],
   "properties": {
     "version": {"const": 1},
-    "directDispatch": {"$ref": "#/$defs/tools"},
-    "workerOnlyDeny": {"$ref": "#/$defs/tools"},
-    "omitParentEffects": {"type": "array", "uniqueItems": true, "items": {"const": "allow"}}
+    "directDispatch": {
+      "description": "Инструменты прямого запуска, запрещённые в связанных с прогоном сессиях.",
+      "$ref": "#/$defs/tools"
+    },
+    "workerOnlyDeny": {
+      "description": "Дополнительные запреты управляемого исполнителя.",
+      "$ref": "#/$defs/tools"
+    },
+    "omitParentEffects": {
+      "description": "Какие правила родителя исключать при активной политике ролей. Ограничения наследуются всегда.",
+      "type": "array", "uniqueItems": true, "items": {"const": "allow"}
+    }
   },
   "$defs": {
     "tools": {
