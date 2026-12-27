@@ -90,7 +90,8 @@ test("plugin rules apply only while the matching installation is active", t => {
   assert.equal(load().decision("shell", ["docsys check ."]), undefined)
   plugin.state.status = "active"
   plugin.source.path = join(root, "replacement")
-  assert.equal(load().decision("shell", ["docsys check ."]), undefined)
+  assert.equal(load().decision("shell", ["docsys check ."]).effect, "ask")
+  assert.equal(load().decision("shell", ["docsys check ."]).authoritative, true)
   assert.equal(readFileSync(file, "utf8"), yaml)
 })
 

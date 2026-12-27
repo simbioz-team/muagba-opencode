@@ -3,6 +3,8 @@ version: 1
 trustedFallback: allow
 # Группы профиля есть, но ни в одном файле нет совпадения.
 groupedFallback: ask
+# Совпадение со старой привязкой плагина: прежний deny сохраняется.
+changedPlugin: ask
 # Даже при явном allow эти MCP требуют подтверждения владельца.
 requireConfirmation:
   - narta

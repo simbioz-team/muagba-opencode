@@ -156,6 +156,42 @@ test("six ordered files preserve the last matching decision in all 4096 combinat
   }
 })
 
+test("replaced plugin cannot drop restrictions or inherit trust through a different layer", async t => {
+  const {root,write,plugin,decide} = fixture(t)
+  write("search","deny: [{tool: search_delete}]\nallow: [{tool: search_read}]\nask: [{tool: search_sync}]")
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\nallow: [{tool: 'search_*'}]")
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,".muagba/local/permissions.yaml"),"version: 1\nallow: [{tool: 'search_*'}]")
+  const resolve = async (action,mode)=>resolveOperation(loadLayers(root,mode),action,["*"],"build",async name=>decide(name))
+  assert.equal((await resolve("search_delete","day")).effect,"allow")
+  for (const replacement of [
+    {type:"local",path:join(root,"replacement")},
+    {type:"package",target:"search",version:"2"},
+    {type:"package",target:"search"},
+  ]) {
+    plugin.source = replacement
+    for (const mode of ["day","night"]) {
+      assert.equal((await resolve("search_delete",mode)).effect,"deny")
+      assert.equal((await resolve("search_read",mode)).effect,"ask")
+      assert.equal((await resolve("search_sync",mode)).effect,"ask")
+      assert.equal((await resolve("search_other",mode)).effect,"allow")
+    }
+  }
+})
+
+test("unrelated project plugin group preserves installed restrictions", t => {
+  const {root,write,decide} = fixture(t)
+  write("search","deny: [{tool: search_delete}]")
+  const defaults = join(root,".muagba/defaults/permissions/plugins")
+  mkdirSync(defaults,{recursive:true})
+  copyFileSync(join(root,".muagba/permissions/plugins/search.yaml"),join(defaults,"search.yaml"))
+  write("search","ask: [{tool: search_sync}]")
+  assert.equal(decide("search_delete")?.effect,"deny")
+  assert.equal(decide("search_delete")?.layer,"defaults")
+  write("search","allow: [{tool: search_delete}]")
+  assert.equal(decide("search_delete")?.effect,"allow")
+})
+
 test("group grants require a live matching MCP identity", t => {
   const {write, decide, definitions, servers} = fixture(t)
   write("docs", "allow: [{tool: docs_read}]")
