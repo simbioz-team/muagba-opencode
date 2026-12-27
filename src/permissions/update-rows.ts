@@ -1,0 +1,95 @@
+import { createHash } from "node:crypto"
+import type { Rule } from "../permissions.ts"
+
+export type History = Record<string,"Принято" | "Отклонено" | "Автоматически">
+export type Row = {
+  key:string; path:string; label:string; before:string; after:string
+  conflict?:string; blocked?:string; previous?:string
+}
+export type PickRows = (row:Row)=>boolean
+export type Part = {rows:Row[]; render:(pick:PickRows)=>string|null;
+  verify?:(actual:Record<string,unknown>|null,pick:PickRows)=>void}
+export class SelectionError extends Error {}
+export const changed = (row:Row) => row.before !== row.after
+export const available = (row:Row) => !row.blocked && changed(row)
+
+export function row(path:string,label:string,before:string,after:string,identity=label):Row {
+  const key = createHash("sha256").update(JSON.stringify([path,identity])).digest("hex")
+  return {key,path,label,before,after}
+}
+
+export function formatRows(rows:Row[],plan=rows) {
+  const numbers=new Map(plan.map((r,i)=>[r.key,i+1]))
+  return ["№ · Разрешение | Было → Станет | Предыдущее решение",...rows.map((r,i)=>{
+    const tag = r.blocked ? "БЛОК" : !changed(r) ? "=" : r.before === "—" ? "+" : r.after === "—" ? "−" : "~"
+    const detail = r.blocked ? ` · недоступно: ${r.blocked}` : r.conflict ? ` · конфликт: ${r.conflict}` : ""
+    const line = `[${tag}] ${numbers.get(r.key) ?? i+1}. ${r.path} · ${r.label} | ${r.before} → ${r.after} | ${r.previous ?? "—"}${detail}`
+    return line.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,"�")
+  })]
+}
+
+export function selectNumbers(input:string,rows:Row[]) {
+  const chosen = new Set<Row>()
+  for (const token of input.split(",")) {
+    const match = /^\s*([1-9]\d*)(?:\s*[-–]\s*([1-9]\d*))?\s*$/.exec(token)
+    if (!match) throw new Error("Укажите номера через запятую, например 2, 4–6.")
+    const a=Number(match[1]), b=Number(match[2] ?? match[1])
+    if (a>b || b>rows.length) throw new Error("Проверьте диапазон номеров.")
+    for (let n=a;n<=b;n++) {
+      const item = rows[n-1]
+      if (!available(item)) throw new Error(`Строка ${n} недоступна или не меняется.`)
+      chosen.add(item)
+    }
+  }
+  return chosen
+}
+
+// Ordinals distinguish repeated subjects. Never combine equal subjects from
+// opposite sides of the user's JSONC overrides.
+export function ruleRows(path:string,section:string,old:Rule[],next:Rule[]) {
+  function index(rules:Rule[]) {
+    const counts = new Map<string,number>()
+    return rules.map(rule=>{
+      const key = JSON.stringify([rule.action,rule.resource])
+      const count = (counts.get(key) ?? 0)+1
+      counts.set(key,count)
+      return {id:JSON.stringify([section,key,count]),rule}
+    })
+  }
+  const a=index(old), b=index(next)
+  const prior=new Map(a.map(({id},i)=>[id,i]))
+  const target=new Map(b.map(({id},i)=>[id,i]))
+  const order = b.flatMap(({id})=>prior.has(id) ? [prior.get(id)!] : [])
+  const moved = order.some((v,i)=>i>0 && v<order[i-1])
+  const entries = [...b,...a.filter(({id})=>!target.has(id))].map(({id,rule})=>{
+    const from = prior.get(id), to = target.get(id)
+    const label = `${section} ${rule.action} ${rule.resource}`.trimStart()
+    const position = moved && from!==undefined && to!==undefined && from!==to
+    const item = row(path,label,from===undefined?"—":old[from].effect+(position?` (#${from+1})`:""),
+      to===undefined?"—":next[to].effect+(position?` (#${to+1})`:""),id)
+    return {from,to,item}
+  })
+  const rows = entries.map(e=>e.item)
+  function merge(pick:PickRows) {
+    const selected=entries.filter(e=>changed(e.item) && pick(e.item))
+    if (moved && selected.length) {
+      if (!rows.filter(changed).every(pick))
+        throw new SelectionError("При перестановке выберите все изменения этого раздела.")
+      return next.map((rule,i)=>({rule,original:changed(entries[i].item)?undefined:entries[i].from}))
+    }
+    // Replace in place: a rejected deletion may be a more specific veto
+    // following the changed rule. Never move a replacement past that veto.
+    const out=old.map((rule,i)=>({rule,original:i as number|undefined}))
+    const replacements=new Map(selected.filter(e=>e.from!==undefined).map(e=>[e.from!,e]))
+    let cursor=0
+    for (const {item,from,to} of entries) {
+      if (to===undefined) continue
+      if (from!==undefined) {
+        cursor=out.findIndex(x=>x.original===from)+1
+        if (replacements.has(from)) out[cursor-1]={rule:next[to],original:undefined}
+      } else if (pick(item)) out.splice(cursor++,0,{rule:next[to],original:undefined})
+    }
+    return out.filter(x=>x.original===undefined || !replacements.has(x.original))
+  }
+  return {rows,merge,byOriginal:(index:number)=>entries.find(e=>e.from===index)!.item}
+}
