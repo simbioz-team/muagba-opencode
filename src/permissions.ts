@@ -552,7 +552,8 @@ export function inspectionCommand(raw: string, root: string): boolean {
   if (/^git (branch|tag) /.test(cmd))
     return rx.refs.test(cmd)
   if (/^git /.test(cmd))
-    return rx.gitGeneric.test(cmd) && cmd.split(" ").slice(2).every(word => rx.gitArgument.test(word))
+    return (legacy.checks.includes(cmd) || rx.gitGeneric.test(cmd)) &&
+      cmd.split(" ").slice(2).every(word => rx.gitArgument.test(word))
   if (/^(gh|docker) /.test(cmd))
     return cmd.split(" ").slice(2).every(word => rx.serviceArgument.test(word))
   return cmd.split(" ").slice(1).every(word => {

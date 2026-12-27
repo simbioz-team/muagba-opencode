@@ -187,7 +187,7 @@ test("V1: broad baseShell is not an alternative to a removed inspection grant", 
     ["docker image ls *","docker image ls --format '{{.Repository}}:{{.Tag}}' --filter 'reference=repo/*'"],
     ["docker ps *","docker ps --format '{{.Names}}'"],
     ["sed -n *","sed -n '1p'"], ["head *","head -1"], ["tail *","tail -n 2"],
-    ["uv *","uv --version"], ["$checks","python3 --version"],
+    ["uv *","uv --version"], ["$checks","python3 --version"], ["$checks","git --version"],
   ]
   for (const removed of [false,true]) {
     const load = fixture(t,{policy(p) {
