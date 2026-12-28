@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { runScript, type RunOptions } from "./adapter.ts"
-import { evaluateBranchPolicy, isPublicationCommand, shellParts } from "./policy.ts"
+import { evaluateBranchPolicy, mentionsPublication, shellParts } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
@@ -164,7 +164,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight)
     let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
-    if (command !== undefined && cwd !== undefined && isPublicationCommand(command)) {
+    if (command !== undefined && cwd !== undefined && mentionsPublication(command)) {
       // Check the whole shell input before the call can be prompted or admitted.
       // Combine restrictions before prompting; checker allow cannot grant access.
       const branch = await evaluateBranchPolicy(branchChecker, [command], { cwd, command })

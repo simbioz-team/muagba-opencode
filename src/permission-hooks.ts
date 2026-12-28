@@ -14,7 +14,7 @@ import {
   verifyInvocation, protectedInvocation, hasAccess, owner, launcher, readerDenied, type Policy, type Rule,
 } from "./permissions.ts"
 import {
-  branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, isPublicationCommand,
+  branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, mentionsPublication, requiresBranchPolicy,
   registeredPushWorktree, shellParts, shellRule, timeoutCommand,
 } from "./policy.ts"
 import { routineShell } from "./routine-shell.ts"
@@ -196,7 +196,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
           approved?.()
         }
       }
-      if (event.id && event.messageID && (permissions || isPublicationCommand(command) || rx.trackWrapper.test(command))) {
+      if (event.id && event.messageID && (permissions || mentionsPublication(command) || rx.trackWrapper.test(command))) {
         if (permissions && rx.createTree.test(command)) treeLists.set(callKey(event.sessionID,event),trees())
         if (calls.size >= 512) calls.delete(calls.keys().next().value!)
         calls.set(callKey(event.sessionID,event),{command,cwd,checkout:workdir})
@@ -292,7 +292,9 @@ export function createPermissionHooks(ctx: any, options: Options) {
         })
       })
     }
-    const publication = isPublicationCommand(call?.command ?? raw.join(" "))
+    const path = join(pluginRoot,"scripts/branch_policy.py")
+    const publication = event.action === "shell" &&
+      await requiresBranchPolicy(path,call?.command ?? raw.join(" && "),call?.cwd ?? root)
     const wrapped = !!permissions && event.action === "shell" && raw.some(r => rx.wrapped.test(r))
     const parts = call ? shellParts(call.command) : null
     const aligned = parts && (raw.length === 1 && raw[0] === call?.command ||
@@ -311,7 +313,6 @@ export function createPermissionHooks(ctx: any, options: Options) {
       return gitDirectory(permissions!,role,root,r)
     })
     const resources = wrapped ? inner.map((r,i) => directories[i]?.command ?? gitConfigured(r) ?? r) : inner
-    const path = join(pluginRoot,"scripts/branch_policy.py")
     const scoped = !!permissions && event.action === "shell" && publication &&
       (existsSync(join(agentDir(root),"branch-rules.json")) ||
         existsSync(join(agentDir(main),"branch-rules.json")))

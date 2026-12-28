@@ -11,6 +11,26 @@ import branch_policy as bp
 import branch_rules
 
 
+class PublicationReadClassification(unittest.TestCase):
+    def test_literal_reads_are_not_publication(self):
+        for cmd in ("gh run list --event push --json status", "rg -n push docs", "cat docs/push.md"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(bp.is_plain_read(cmd))
+
+    def test_publication_and_opaque_arguments_require_the_existing_policy(self):
+        for cmd in (
+            "git push origin main", "gh pr create", "gh pr merge 1",
+            "bash -c 'git push origin main'", "timeout 1 git push origin main",
+            "gh run list --event push && git push origin main",
+            "gh run list --event push # comment\n git push origin main",
+            'gh run list --event "$(git push origin main)"',
+            "rg --pre push docs", "rg push {--pre,docs}", "cat docs/push.md > output",
+            "cat 'docs/push.md",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(bp.is_plain_read(cmd))
+
+
 class LegacyPublication(unittest.TestCase):
     def setUp(self) -> None:
         fixture = tempfile.TemporaryDirectory()

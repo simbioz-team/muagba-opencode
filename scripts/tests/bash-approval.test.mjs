@@ -59,6 +59,35 @@ test("V1 checks actual targets of linked permission files", async t => {
   await before({...event,tool:"edit",input:{path:"ordinary.txt"}})
 })
 
+test("publication policy leaves ordinary reads alone even when their arguments contain push", async t => {
+  const {root,ctx,options} = fixture(t)
+  writeFileSync(join(root,".opencode/branch-rules.json"),
+    readFileSync(join(PLUGIN_ROOT,"template/.opencode/branch-rules.json")))
+  ctx.agent = {get:async () => ({data:{permissions:["gh run list *","rg *","cat *"]
+    .map(resource => ({action:"shell",resource,effect:"allow"}))}})}
+  const {before,evaluate} = createPermissionHooks(ctx,{
+    ...options, permissions:{version:1,profiles:[],auditShellRechecks:true}, compiledPermissions:()=>true,
+  })
+
+  for (const [command,original,expected] of [
+    ["gh run list --event push --limit 3 --json status","allow","allow"],
+    ["rg -n push docs","allow","allow"],
+    ["cat docs/push.md","allow","allow"],
+    ["gh run list --event push","ask","ask"],
+  ]) {
+    await before({...event,input:{command}})
+    const request = {sessionID:event.sessionID,source,action:"shell",resources:[command],effect:original}
+    await evaluate(request)
+    assert.equal(request.effect,expected,command)
+  }
+  for (const command of ["git push origin main","bash -c 'git push origin main'"]) {
+    const request = {sessionID:event.sessionID,source:{...source,id:command},
+      action:"shell",resources:[command],effect:"allow"}
+    await evaluate(request)
+    assert.equal(request.effect,"deny",command)
+  }
+})
+
 test("real guard asks once for this call even with native allow; no command is executed", async t => {
   const {root, before, requests, ctx, evaluate} = fixture(t)
   await before(event)
