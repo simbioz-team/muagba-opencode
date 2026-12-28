@@ -82,9 +82,7 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
         ? JSON.stringify(await decide(action, parts.length ? [parts.join(" ")] : ["*"]) ?? null, null, 2)
         : JSON.stringify((await snapshot()).connections.map(connection => ({
           ...connection,
-          proposal: connection.identity
-            ? `version: 1\nidentity: ${connection.identity}\n# rules: [{action: "...", resource: "*", effect: ask}]\n`
-            : undefined,
+          proposal: "version: 1\n# rules: [{action: \"...\", resource: \"*\", effect: ask}]\n",
         })), null, 2)
       await ctx.session.synthetic({sessionID, text, description:"Правила подключений MUAGBA", resume:false})
     },

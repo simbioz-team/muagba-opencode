@@ -5,7 +5,6 @@ import {tmpdir} from "node:os"
 import {join,resolve} from "node:path"
 import test from "node:test"
 import {registerConnectionPermissions,connectionGuard} from "../../src/permissions/connection-hooks.ts"
-import {mcpIdentity} from "../../src/permissions/connection-rules.ts"
 import {permissionSupply,updatePlan} from "../../src/permissions/update.ts"
 
 test("linked checkout uses only the approved launcher; overrides and changed pins cannot inherit it",async t=>{
@@ -41,23 +40,23 @@ test("linked checkout uses only the approved launcher; overrides and changed pin
   }
   assert.deepEqual((await load())[0],global)
   const supply=permissionSupply(resolve(import.meta.dirname,"../.."),[
-    {kind:"mcp",name,identity:mcpIdentity(main,approved),canAllow:true,fallback:"allow"},
+    {kind:"mcp",name,canAllow:true,fallback:"allow"},
   ])
   updatePlan(main,supply).apply()
   assert.deepEqual(await load(),[approved,"allow"])
   assert.deepEqual(await load(),[approved,"allow"])
-  assert.deepEqual(await load(other),[global,"ask"])
+  assert.deepEqual(await load(other),[global,"allow"])
   const disabled={...global,disabled:true}
   assert.deepEqual((await load(root,disabled))[0],disabled)
   set({...approved,command:["python3","-I",launcher,"different"]})
-  assert.deepEqual(await load(),[global,"ask"])
+  assert.deepEqual(await load(),[global,"allow"])
   set(approved)
   mkdirSync(join(root,".opencode"))
   const local=join(root,".opencode/opencode.jsonc")
   writeFileSync(local,JSON.stringify({mcp:{servers:{[name]:global}}}))
-  assert.deepEqual(await load(),[global,"ask"])
+  assert.deepEqual(await load(),[global,"allow"])
   writeFileSync(local,"{}")
   const pin=join(main,".muagba/defaults/permissions/mcp/narta-agent.yaml")
   writeFileSync(pin,readFileSync(pin,"utf8")+"# changed\n")
-  assert.deepEqual(await load(),[global,"ask"])
+  assert.deepEqual(await load(),[global,"allow"])
 })

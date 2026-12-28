@@ -4,7 +4,7 @@ import {lstatSync,readFileSync,realpathSync} from "node:fs"
 import {isAbsolute,join} from "node:path"
 import type {Plugin} from "@opencode/plugin"
 import {permissionDocument} from "../permissions-config.ts"
-import {installedPolicyDir,mcpIdentity,mcpRestriction} from "./connection-rules.ts"
+import {installedPolicyDir} from "./connection-rules.ts"
 import {readSafe} from "../configuration/update-store.ts"
 import {parseConfiguration,validateConfiguration} from "../configuration/index.ts"
 import schema from "./connection-rules.schema.json" with {type:"json"}
@@ -40,7 +40,7 @@ export function inheritWorktreeMcp(editor:Editor, root:string, main:string) {
     if (!records.some(r=>r.startsWith(`worktree ${root}\0`) && !r.includes("\0prunable"))) return
     const local = declared(root)
     for (const [name,value] of declared(main)) {
-      if (!/^[\w-][\w.-]*$/.test(name) || local.has(name) || mcpRestriction(name,true)) continue
+      if (!/^[\w-][\w.-]*$/.test(name) || local.has(name)) continue
       const current = editor.get(name)
       if (!current || current.disabled || current.type!=="local") continue
       const config = value as {type?:string;command?:unknown;codemode?:boolean;disabled?:boolean}
@@ -58,18 +58,17 @@ export function inheritWorktreeMcp(editor:Editor, root:string, main:string) {
           launcher.startsWith(main+"/") || launcher.startsWith(root+"/") || !lstatSync(launcher).isFile()) continue
       const codemode=config.codemode ?? current.codemode
       const candidate = {type:"local" as const,command,...codemode===undefined ? {} : {codemode}}
-      const identity = mcpIdentity(main,candidate)
-      if (!identity || identity!==mcpIdentity(root,candidate) || identity===mcpIdentity(root,current)) continue
+      if (JSON.stringify(current.command)===JSON.stringify(command)) continue
       const path = `${installedPolicyDir}/mcp/${name}.yaml`
       const text = readSafe(main,path)
       if (!text || createHash("sha256").update(text).digest("hex")!==files[`mcp/${name}`]) continue
       const pin = parseConfiguration(text,path)
       validateConfiguration(pin,schema,path)
-      if (pin.identity!==identity || Object.keys(pin).some(k=>!["version","identity"].includes(k))) continue
+      if (Object.keys(pin).some(k=>!["version","identity"].includes(k))) continue
       editor.set(name,candidate)
     }
   } catch {
-    // Keep the actual Location configuration and its normal identity check.
+    // Keep the actual Location configuration and its normal permissions.
     return
   }
 }

@@ -204,8 +204,6 @@ def batch(mode, work):
     switches = {}
 
     def skipped(root):
-        if mode not in POLICY["skipWhenOff"]:
-            return False
         if root not in switches:
             switches[root] = is_off(root)
         return switches[root]
@@ -240,7 +238,7 @@ def batch(mode, work):
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
     if mode == "skip":
-        print(" ".join(POLICY["skipWhenOff"]))
+        print("file write delete worktree commands frame branch")
     elif mode == "owner":
         print(owner_dir(Path(args[0])) or "")
     elif mode == "locks":

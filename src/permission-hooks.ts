@@ -90,8 +90,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
         throw new Error(`MUAGBA: действие ${action} отложено до утра`)
       }
     }
-    // The target project's guards apply skipWhenOff per check. Never skip
-    // the entire hook: mandatory checks also run with the marker present.
+    // The registration wraps both this hook and the monitor in whenGuarded.
     if (permissions && event.tool === "execute" && typeof input.code === "string") {
       const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
       if (move) await provisionSibling(main,resolve(root,move[2]))

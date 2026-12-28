@@ -248,7 +248,7 @@ test("accepting one new MCP restriction retains comments between unchanged tools
   const identity="sha256:"+"a".repeat(64)
   const supply=permissionSupply(pluginRoot,[{kind:"mcp",name:"abc",identity,canAllow:true,fallback:"ask"}])
   const path=".muagba/defaults/permissions/mcp/abc.yaml"
-  const base=`version: 1\nidentity: ${identity}\nask:\n  - tool: abc_a\n  - tool: abc_b\n`
+  const base=`version: 1\nask:\n  - tool: abc_a\n  - tool: abc_b\n`
   supply.layers.set("mcp/abc",base)
   updatePlan(root,supply).apply()
   write(path,base.replace("  - tool: abc_b","  # keep\n  - tool: abc_b"))
@@ -474,7 +474,7 @@ test("installed boundaries, both modes, role, personal override, rollback and pa
   assert.throws(()=>updatePlan(root,next,true).apply(),/Конфликт/)
 })
 
-test("MCP changed identity cannot regain allow through rollback; plugin profile grants nothing",t=>{
+test("MCP endpoint changes do not prevent rollback; plugin profile grants nothing",t=>{
   const {root} = fixture(t)
   const inventory = url=>connectionPermissions(root,
     [{id:"fixture",source:{type:"package",target:"package",version:"1"},state:{status:"active"}}],
@@ -484,24 +484,21 @@ test("MCP changed identity cannot regain allow through rollback; plugin profile 
   const effect = url=>inventory(url).decision("db_list",["*"]).effect
   assert.equal(effect("old"),"allow")
   const p = updatePlan(root,supply("old"))
-  assert.ok(p.diff.some(line=>line.includes("allow → ask")))
-  assert.equal(p.compatible,false)
   p.apply(true)
-  assert.equal(effect("new"),"ask")
+  assert.equal(effect("new"),"allow")
   assert.equal(inventory("new").decision("fixture_run",["*"]),undefined)
-  assert.equal(updatePlan(root,supply("new")).compatible,false)
-  assert.ok(updatePlan(root,supply("new")).diff.some(line=>line.includes("ask → ask")))
-  assert.throws(()=>updatePlan(root,supply("new"),true).apply(),/Конфликт/)
-  assert.equal(effect("new"),"ask")
   assert.ok(readSafe(root,".muagba/defaults/permissions/plugins/fixture.yaml"))
+  assert.equal(updatePlan(root,supply("new")).pending,false)
+  updatePlan(root,supply("new"),true).apply()
+  assert.equal(effect("new"),"allow")
 })
 
-test("installing an identity pin preserves the project MCP fallback in the report and runtime",t=>{
+test("installing a default profile preserves the project MCP fallback in the report and runtime",t=>{
   const {root,write} = fixture(t)
   const state = ()=>connectionPermissions(root,[],[{name:"docs",status:{status:"connected"}}],
     new Map([["docs",{type:"remote",url:"https://docs.example/mcp"}]]))
   fs.mkdirSync(join(root,".muagba/permissions/mcp"))
-  write(".muagba/permissions/mcp/docs.yaml",`version: 1\nidentity: ${state().connections[0].identity}\nask: [{tool: docs_write}]\n`)
+  write(".muagba/permissions/mcp/docs.yaml",`version: 1\nask: [{tool: docs_write}]\n`)
   const read = ()=>state().decision("docs_read",["*"]).effect
   assert.equal(read(),"ask")
   const plan = updatePlan(root,permissionSupply(pluginRoot,state().connections))
@@ -510,7 +507,7 @@ test("installing an identity pin preserves the project MCP fallback in the repor
   assert.equal(read(),"ask")
 })
 
-test("owner-approved MCP upgrade restores defaults only for live, matching agent connections",t=>{
+test("old empty installed profiles do not force confirmation",t=>{
   const {root} = fixture(t)
   const names = ["narta-agent","narta"]
   const inventory = (url="original",status="connected")=>connectionPermissions(root,[],
@@ -521,18 +518,17 @@ test("owner-approved MCP upgrade restores defaults only for live, matching agent
   updatePlan(root,old).apply(true)
   const supply = ()=>permissionSupply(pluginRoot,inventory().connections)
   const plan = updatePlan(root,supply())
-  assert.equal(plan.compatible,false)
-  assert.ok(plan.diff.some(line=>line.includes("narta-agent.yaml") && line.includes("ask → allow")))
-  assert.equal(decide("narta-agent"),"ask")
+  assert.ok(plan.diff.some(line=>line.includes("narta-agent.yaml") && line.includes("allow → allow")))
+  assert.equal(decide("narta-agent"),"allow")
   plan.apply(true)
   assert.equal(decide("narta-agent"),"allow")
-  assert.equal(decide("narta"),"ask")
-  assert.equal(decide("narta-agent","replacement"),"ask")
+  assert.equal(decide("narta"),"allow")
+  assert.equal(decide("narta-agent","replacement"),"allow")
   assert.equal(decide("narta-agent","original","failed"),"ask")
   assert.equal(decide("narta-agent","original","disabled"),"deny")
   assert.equal(updatePlan(root,supply()).pending,false)
   updatePlan(root,supply(),true).apply()
-  assert.equal(decide("narta-agent"),"ask")
+  assert.equal(decide("narta-agent"),"allow")
 })
 
 test("manual conflict preserves previously accepted mandatory guard",t=>{

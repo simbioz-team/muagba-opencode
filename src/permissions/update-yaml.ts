@@ -33,14 +33,14 @@ export function yamlRows(path:string,before:string|null,after:string|null,old:Va
     if (all && (!edited || structural || !after || !before)) return after
     if (!all && fallback && changed(binding))
       throw new SelectionError("Изменение решения MCP по умолчанию требует совместного выбора строк этого подключения.")
-    if (all && old?.identity && (Array.isArray(old.rules)!==Array.isArray(next?.rules) ||
+    if (all && old && (Array.isArray(old.rules)!==Array.isArray(next?.rules) ||
         groups.some(g=>old[g]!==undefined) && !groups.some(g=>next?.[g]!==undefined))) return after
-    const base = next?.identity && (!old || pick(binding)) ? next : old
+    const base = next && (!old || pick(binding)) ? next : old
     const legacy = Array.isArray(base?.rules)
     const doc = parseDocument(before ?? "version: 1\n")
     const eol = before?.includes("\r\n") ? "\r\n" : "\n"
     const output = merge(pick)
-    let result = before ?? `version: 1${eol}`+(base?.identity ? `identity: ${base.identity}${eol}` : "")
+    let result = before ?? `version: 1${eol}`
     const patches:{start:number;end:number;text:string}[] = []
     for (const group of [...groups,"rules"]) {
       const seq = doc.get(group)

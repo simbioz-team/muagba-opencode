@@ -36,10 +36,10 @@ guard_get() {
 }
 
 # guards_off <каталог> — сняты ли ограничения агентов в его репозитории
-# (guards_switch.py off). Пометка одна на репозиторий, в общем каталоге git.
+# (guards_switch.py off). Пометка в каталоге git текущего дерева.
 guards_off() {
   local c
-  c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  c=$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)
   if [ -n "$c" ]; then [ -f "$c/muagba-guards-off" ]; else [ -f "$1/.opencode/muagba-guards-off" ]; fi
 }
 

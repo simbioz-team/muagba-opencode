@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { join } from "node:path"
 import { readConfiguration } from "../configuration/index.ts"
 import { ruleMatches } from "../night.ts"
 import { readPermissionRules } from "../permissions-config.ts"
@@ -33,7 +32,7 @@ export type ConnectionDecision = {
   effect: Effect
   source: string
   authoritative?: boolean
-  // Only ordinary matches participate in file ordering. Identity checks,
+  // Only ordinary matches participate in file ordering. Server availability,
   // missing trust, mandatory confirmations and legacy restrictions do not.
   layer?: "defaults" | "connection" | "fallback"
   boundary?: {effect: Effect; source: string}
@@ -41,18 +40,14 @@ export type ConnectionDecision = {
 const rank = { allow: 0, ask: 1, deny: 2 }
 const groupOrder = (Object.keys(rank) as Effect[]).sort((a, b) => rank[a] - rank[b])
 const defaults = readConfiguration(join(import.meta.dirname, "defaults/connections.yaml"), defaultsSchema)
-const requireConfirmation = new Set(defaults.requireConfirmation as string[])
 export const trustedFallback = defaults.trustedFallback as Effect
 const groupedFallback = defaults.groupedFallback as "ask" | "deny"
-const changedPlugin = defaults.changedPlugin as "ask" | "deny"
 export const unverifiedMcp = defaults.unverifiedMcp as "ask" | "deny"
-export function mcpRestriction(name:string, connected:boolean) {
+export function mcpRestriction(_name:string, connected:boolean) {
   if (!connected) return unverifiedMcp
-  if (requireConfirmation.has(name)) return "ask" as const
 }
-export type ProfileMode = "fixed" | "grouped" | "none" | "unverified"
+export type ProfileMode = "fixed" | "grouped" | "none"
 export function profileFallback(project:ProfileMode, installed:ProfileMode, fixed:Effect) {
-  if (installed === "unverified") return fixed === "deny" ? fixed : unverifiedMcp
   if (project === "fixed") return fixed
   if (installed === "fixed") return "ask"
   return project === "grouped" || installed === "grouped" ? groupedFallback : trustedFallback
@@ -61,40 +56,6 @@ export const connectionPolicyDir = ".muagba/permissions"
 export const installedPolicyDir = ".muagba/defaults/permissions"
 export const legacyMcpPolicyDir = ".opencode/mcp-permissions"
 const namespace = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_") + "_"
-const stable = (_: string, value: unknown) =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1))
-    : value
-
-// Only the fingerprint is displayed. The source definition (including any
-// credential bindings) is never written to a policy file or a log by MUAGBA.
-const fingerprint = (target: unknown) => `sha256:${createHash("sha256").update(JSON.stringify(target, stable)).digest("hex")}`
-
-function portablePath(root: string, path: string) {
-  const rel = relative(root, path)
-  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`))
-    ? `./${rel.split(sep).join("/")}` : path
-}
-
-export function mcpIdentity(root: string, definition: McpDefinition | undefined) {
-  if (definition?.type === "local" && definition.command?.length) {
-    const cwd = resolve(root, definition.cwd ?? ".")
-    const command = definition.command.map(arg => isAbsolute(arg) ? portablePath(root, arg) : arg)
-    return fingerprint(["mcp", "local", portablePath(root, cwd), command, definition.environment, definition.protocol])
-  }
-  if (definition?.type === "remote" && definition.url)
-    return fingerprint(["mcp", "remote", definition.url, definition.identity, definition.headers,
-      definition.oauth, definition.protocol])
-}
-
-function pluginIdentity(root: string, plugin: PluginInventory) {
-  const { type, path, target, version } = plugin.source
-  if (type === "local" && path && isAbsolute(path))
-    return fingerprint(["plugin", "local", portablePath(root, path)])
-  if (type === "package" && target && version)
-    return fingerprint(["plugin", "package", target, version, path && (isAbsolute(path) ? portablePath(root, path) : path)])
-}
-
 function entries(directory: string) {
   if (!lstatSync(directory, {throwIfNoEntry:false})) return []
   if (realpathSync(directory) !== directory) throw new Error(`${directory}: ожидается каталог правил проекта`)
@@ -110,41 +71,32 @@ function ruleFile(root: string, kind: "mcp" | "plugins", name: string) {
 
 // Installed profiles can require confirmation, but cannot confer trust.
 // Only an explicitly bound project profile may grant access.
-function installedMcpRules(root: string, name: string, identity?: string) {
+function installedMcpRules(root: string, name: string) {
   const file = join(root, installedPolicyDir, "mcp", `${encodeURIComponent(name)}.yaml`)
-  const saved = loadRules(file, identity)
+  const saved = loadRules(file)
   if (!saved) return
-  // An identity-only supply pins the server but leaves policy untouched.
-  // Explicit rules: [] (including 0.7.2) and mismatches still require ask.
-  if (saved.pinOnly) return
-  const mode:ProfileMode = saved.changed ? "unverified" : saved.pinOnly === false ? "grouped" : "fixed"
+  // Legacy generated empty profiles (including rules: []) imposed ask on narta.
+  if (!saved.rules.length) return
+  const mode:ProfileMode = saved.pinOnly === false ? "grouped" : "fixed"
   return {file, mode, rules: saved.rules?.filter(rule => rule.effect !== "allow") ?? []}
 }
 
-function loadRules(file: string, identity?: string) {
+function loadRules(file: string) {
   const stat = lstatSync(file, {throwIfNoEntry:false})
   if (!stat) return
   if (!stat.isFile() || realpathSync(file) !== file) throw new Error(`${file}: ожидается обычный файл правил`)
   const values = readConfiguration(file, schema)
-  if (values.identity === undefined) return
   const rules = values.rules !== undefined ? values.rules as Rule[] : groupOrder.flatMap(effect => {
     const group = (values[effect] ?? []) as {tool: string}[]
     return group.map(({tool}) => ({action: tool, resource: "*", effect}))
   })
-  if (values.identity !== identity) return {changed:true as const, stale:rules}
   return {rules, pinOnly: values.rules === undefined ? groupOrder.every(group => values[group] === undefined) : undefined}
 }
 
-function pluginProfile(file:string, identity:string | undefined, installed:boolean) {
-  const saved = loadRules(file,identity)
+function pluginProfile(file:string, installed:boolean) {
+  const saved = loadRules(file)
   if (!saved) return
-  if (saved.changed) {
-    // Keep only the scope of old grants, never their authority.
-    const rules = saved.stale.filter(rule => !installed || rule.effect !== "allow")
-      .map(rule => ({...rule, effect:rule.effect === "deny" ? rule.effect : changedPlugin}))
-    return {file,rules,changed:true}
-  }
-  return {file, rules:installed ? saved.rules.filter(rule=>rule.effect !== "allow") : saved.rules, changed:false}
+  return {file, rules:installed ? saved.rules.filter(rule=>rule.effect !== "allow") : saved.rules}
 }
 
 function scopedRules(rules: Rule[], prefix: string, name: string) {
@@ -202,8 +154,8 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
   }
   const mcp = [...mcpNames].sort().map(name => {
     const definition = definitions.get(name)
-    const identity = mcpIdentity(root, definition)
-    const restriction = mcpRestriction(name, !!identity && status.get(name) === "connected")
+    const identity = `mcp:${name}`
+    const restriction = mcpRestriction(name, status.get(name) === "connected")
     const canAllow = !restriction
     const file = ruleFile(policyRoot, "mcp", name)
     const prefix = namespace(name)
@@ -223,17 +175,13 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
     } else {
       try {
         legacy = roots.flatMap(directory => readLegacyRules(directory, prefix, name) ?? [])
-        const saved = loadRules(file, identity)
-        if (saved?.changed) {
-          fallback = unverifiedMcp
-          authoritative = true
-          source += ": идентичность подключения изменилась"
-        } else if (saved?.rules) {
+        const saved = loadRules(file)
+        if (saved?.rules && !saved.pinOnly) {
           rules = scopedRules(saved.rules, prefix, name)
           grouped = saved.pinOnly === false
           if (grouped) {
             if (canAllow && !legacy.length) projectMode = "grouped"
-            const installed = installedMcpRules(policyRoot, name, identity)
+            const installed = installedMcpRules(policyRoot, name)
             if (installed) {
               installedMode = installed.mode
               lower = {file:installed.file, rules:scopedRules(installed.rules, prefix, name)}
@@ -247,7 +195,7 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
           source = `${legacy.map(entry => entry.file).join(", ")}: старые разрешения allow требуют привязки`
         } else {
           if (canAllow) projectMode = "none"
-          const installed = installedMcpRules(policyRoot, name, identity)
+          const installed = installedMcpRules(policyRoot, name)
           if (installed) {
             installedMode = installed.mode
             rules = scopedRules(installed.rules, prefix, name)
@@ -275,18 +223,18 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
   const pluginRules = plugins.flatMap(plugin => {
     const name = plugin.id
     if (!name || name === "muagba.base") return []
-    const identity = pluginIdentity(root, plugin)
+    const identity = `plugin:${name}`
     const file = ruleFile(policyRoot, "plugins", name)
     const active = plugin.state?.status === "active"
     const lower = join(policyRoot, installedPolicyDir, "plugins", `${encodeURIComponent(name)}.yaml`)
-    const profiles = active ? [pluginProfile(file,identity,false),pluginProfile(lower,identity,true)] : []
+    const profiles = active ? [pluginProfile(file,false),pluginProfile(lower,true)] : []
     return [{name, identity, file, profiles}]
   })
   return {
     connections: [
-      ...mcp.map(({name, identity, file, status, fallback, canAllow, projectMode}) =>
-        ({kind:"mcp", name, identity, file, status, fallback, canAllow, projectMode})),
-      ...pluginRules.map(({name, identity, file}) => ({kind:"plugin", name, identity, file})),
+      ...mcp.map(({name, file, status, fallback, canAllow, projectMode}) =>
+        ({kind:"mcp", name, file, status, fallback, canAllow, projectMode})),
+      ...pluginRules.map(({name, file}) => ({kind:"plugin", name, file})),
     ],
     decision(action: string, resources: readonly string[]): ConnectionDecision | undefined {
       const candidates = mcp.filter(connection => action.startsWith(connection.prefix))
@@ -323,7 +271,6 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
       let uncovered = false
       for (const resource of resources.length ? resources : ["*"]) {
         let selected: ConnectionDecision | undefined
-        let boundary: ConnectionDecision | undefined
         for (const plugin of pluginRules) {
           for (const profile of plugin.profiles) {
             if (!profile) continue
@@ -333,28 +280,18 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
             const {effect} = rule
             const source = profile.file
             const layer = source === plugin.file ? "connection" : "defaults"
-            if (profile.changed) {
-              if (!boundary || rank[effect] > rank[boundary.effect])
-                boundary = {effect,source:`${source}: идентичность плагина изменилась`,authoritative:true}
-              // Stale grants cannot supersede restrictions in the installed copy.
-              continue
-            }
             if (!selected || (selected.layer === layer ? rank[effect] > rank[selected.effect] : layer === "connection")) {
               selected = {effect,source,layer}
             }
             break
           }
         }
-        if (boundary) {
-          if (!selected || rank[boundary.effect] >= rank[selected.effect]) selected = boundary
-          else selected.boundary = boundary
-        }
         if (!selected) uncovered = true
         else if (!strongest || rank[selected.effect] > rank[strongest.effect] ||
             (selected.effect === strongest.effect && selected.authoritative)) strongest = selected
       }
       if (!strongest || (uncovered && strongest.effect === "allow")) return
-      return {...strongest,identity:fingerprint([...bindings].sort())}
+      return {...strongest,identity:JSON.stringify([...bindings].sort())}
     },
   }
 }

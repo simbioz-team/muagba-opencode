@@ -2434,9 +2434,7 @@ if [ "${1:-}" != --hooks-only ]; then
 fi
 
 # --- guards_switch: человек снимает и возвращает ограничения агентов -------
-# Пометка одна на репозиторий, во всех рабочих деревьях; агенту снять нельзя;
-# пока снято — хуки молчат и каждая сессия об этом говорит. Статический
-# opencode.jsonc не переписывается — это названный предел.
+# Пометка действует только в выбранном дереве.
 GW=$(mktemp -d); mkdir -p "$GW/p/.opencode"
 printf 'secret.txt\n' > "$GW/p/.opencode/protected-paths.txt"
 printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/ran"; exit 1\n' > "$GW/p/.opencode/check.sh"; chmod +x "$GW/p/.opencode/check.sh"
@@ -2470,11 +2468,15 @@ gw_off "$GW/p"
 [ "$(gw_bash "git push --force origin x")" = 0 ] || fail "guards: guard-bash не замолчал" ""
 [ "$(gw_gate)" = skipped ] || fail "guards: гейт гонял проверку при снятых ограничениях" ""
 printf '{"cwd":"%s/p"}' "$GW" | python3 "$SCRIPTS/frame_lock.py" guard >/dev/null || fail "guards: сторож файлов базы упал" ""
+[ -z "$(gw_notice)" ] || fail "guards: соседнее дерево унаследовало off" ""
+gw_off "$GW/w"
 gw_notice | grep -q 'сняты' || fail "guards: сессия в рабочем дереве не предупреждена" "$(gw_notice)"
 python3 "$SCRIPTS/guards_switch.py" off --cwd "$GW/w" | grep -q 'уже сняты' \
   || fail "guards: повторный off не узнал пометку из рабочего дерева" ""
 
 gw_on "$GW/w"
+[ "$(gw_mark)" = yes ] || fail "guards: соседнее дерево изменило основное" ""
+gw_on "$GW/p"
 [ "$(gw_mark)" = no ] || fail "guards: on не снял пометку" ""
 [ "$(gw_write)" = 2 ] && [ "$(gw_gate)" = ran ] && [ -z "$(gw_notice)" ] \
   || fail "guards: после on ограничения не вернулись" ""

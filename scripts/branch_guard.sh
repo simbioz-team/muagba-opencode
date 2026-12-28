@@ -22,7 +22,8 @@ CMD=$(jq_get tool_input.command)
 
 WORK=$(work_dir)
 WORK=$(git -C "$WORK" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$WORK")
-SKIP=$(guard_skips "$WORK") || exit 2
+if guards_off "$WORK"; then exit 0; fi
+SKIP=""
 guard_enabled branch || exit 0
 
 if ! printf '%s' "$CMD" | python3 "$HERE/branch_rules.py" --cwd "$WORK" project-guard; then

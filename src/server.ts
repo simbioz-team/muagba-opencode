@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
+import { agentDir, guardsOff, whenGuarded, watchGuards, PLUGIN_ROOT } from "./config"
 import { runtimePaths } from "./shared/runtime-paths.ts"
 import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
@@ -24,7 +24,7 @@ import { recoverPermissions, registerPermissionUpdate } from "./permissions/upda
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { environmentNames } from "./policy"
-import { BranchRulesError, planDispatch } from "./branches"
+import { BranchRulesError, dispatchForLocation } from "./branches"
 import { directDispatch, managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
 import { prepareLocation } from "./location-policy"
@@ -193,9 +193,9 @@ export default Plugin.define({
         }
       },
     })
-    await ctx.tool.hook("execute.before", projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before))
-    await ctx.tool.hook("execute.after", policyHooks.after)
-    await ctx.permission.hook("evaluate", projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate))
+    await ctx.tool.hook("execute.before", whenGuarded(root, projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before)))
+    await ctx.tool.hook("execute.after", whenGuarded(root, policyHooks.after))
+    await ctx.permission.hook("evaluate", whenGuarded(root, projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate)))
 
     // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
     const agentsDir = join(pluginRoot, "agents")
@@ -212,7 +212,8 @@ export default Plugin.define({
     }
     if (roleBodies.size) {
       await ctx.agent.transform((editor: any) => {
-        policyHooks.applyBuiltinRoles(editor, roleBodies)
+        const disabled = guardsOff(root)
+        if (!disabled) policyHooks.applyBuiltinRoles(editor, roleBodies)
         for (const [id, role] of roleBodies) {
           editor.update(id, (agent: any) => {
             agent.description = role.description
@@ -221,7 +222,7 @@ export default Plugin.define({
               "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
               "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
-            policyHooks.applyRole(id, agent)
+            if (!disabled) policyHooks.applyRole(id, agent)
           })
         }
       })
@@ -415,7 +416,7 @@ export default Plugin.define({
     }
     const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
-      await ctx.tool.hook("execute.before", managedRun.before)
+      await ctx.tool.hook("execute.before", whenGuarded(root, managedRun.before))
       await ctx.session.hook?.("context", managedRun.instruct)
       await ctx.command.transform((editor: any) => {
         editor.add({
@@ -461,7 +462,7 @@ export default Plugin.define({
           // дерево, которое никто не найдёт. Источник правил — branch-rules.json.
           let plan
           try {
-            plan = planDispatch({
+            plan = dispatchForLocation({
               feature: input.feature ? String(input.feature) : undefined,
               branch: input.branch ? String(input.branch) : undefined,
               agent: String(input.agent),
@@ -572,12 +573,14 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
+    watchGuards(root, () => ctx.agent.reload(), controller.signal)
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
       configuration: async () => projectConfigurationProposal(main,await listModels()),
       frame: () => planFrame(main,pluginRoot),
     })
     const showPermissionUpdate = (sessionID:string) => {
+      if (guardsOff(root)) return
       void notifyUpdate(sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
     }
     await ctx.session.hook("prompt", ({sessionID}) => showPermissionUpdate(sessionID))
@@ -605,6 +608,7 @@ export default Plugin.define({
     }
 
     const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
+      if (guardsOff(location)) return
       if (invalidPolicy || (projectPermissions && (!projectRunner || location !== root))) return
       const event = meta.parentID ? "SubagentStop" : "Stop"
       const state = treeState(location)
@@ -751,8 +755,7 @@ export default Plugin.define({
                   sessionID: data.sessionID,
                   key: "muagba-guards-off",
                   value:
-                    "⚠ Ограничения агентов muagba сняты человеком: пропускаются проверки из skipWhenOff " +
-                    "и гейт. Обязательные проверки действуют. Вернуть — человек: " +
+                    "⚠ Все ограничения MUAGBA сняты в этом дереве. Вернуть: " +
                     "! ./.opencode/guards on",
                 })
               } else {

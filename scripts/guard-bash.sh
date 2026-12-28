@@ -59,6 +59,7 @@ danger_check() {
     return "$rc"
   fi
 }
+if [ -z "$SKIP" ]; then
 RM_TARGET=$(danger_check rm_danger.py) || exit 2
 if [ -n "$RM_TARGET" ]; then
   CLASS=rm-recursive; TARGET="$RM_TARGET"
@@ -104,6 +105,7 @@ if [ -n "$HEAVY" ]; then
   block "$(printf '%s' "$HEAVY" | sed -n 1p)" "$(printf '%s' "$HEAVY" | sed -n 2p)"
 fi
 
+fi
 # Один процесс на пакет. Правила принадлежат проекту цели, не сессии.
 send_targets() {
   local mode="$1" target abs
