@@ -31,13 +31,15 @@ import os
 import shlex
 import subprocess
 import sys
+from uuid import uuid4
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frame_lock import (block_bounds, begin_line, is_base_repo, project_root,  # noqa: E402
-                        local_document, update_window, window)
-
 PLUGIN = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(PLUGIN))
+from frame_lock import block_bounds, is_base_repo, project_lock, project_root, put_block, update_window, window  # noqa: E402
+from src.configuration.file_transaction import DIR_FLAGS, FileImage, replace, snapshot  # noqa: E402
+
 SYNC = PLUGIN / "sync"
 STATE = ".opencode/muagba-sync.json"
 
@@ -57,6 +59,10 @@ def load(p: Path) -> dict:
         return {}
 
 
+def delivery_fingerprint():
+    return sha((SYNC / "manifest.json").read_bytes() + b"\0" + (SYNC / "history.json").read_bytes())
+
+
 # --------------------------------------------------------------------------
 # Сборка (репозиторий базы)
 # --------------------------------------------------------------------------
@@ -67,10 +73,11 @@ def build(repo: Path, write: bool) -> list[str]:
     tpl = repo / "template"
     want: dict[Path, bytes] = {}
     history: dict[str, list[str]] = {}
-    for f in man.get("files", []):
+    retired = {f["path"] for f in man.get("retiredFiles", [])}
+    for f in [*man["files"], *man.get("retiredFiles", [])]:
         src = tpl / f["path"]
-        content = src.read_bytes()
-        if f["path"] == ".opencode/push-branch":
+        content = src.read_bytes() if f["path"] not in retired else None
+        if content is not None and f["path"] == ".opencode/push-branch":
             # Без branch-rules и плагина обёртка должна работать самостоятельно.
             from branch_rules import publication_policy
             policy = publication_policy()
@@ -80,14 +87,16 @@ def build(repo: Path, write: bool) -> list[str]:
             lines[index] = (f'REMOTE={shlex.quote(policy["defaultRemote"])}; PROTECTED=({shlex.join(names)}); '
                             f'REQUIRE_HEAD={int(policy["requireKnownRemoteHead"])}\n')
             content = want[src] = "".join(lines).encode()
-        want[SYNC / "files" / f["path"]] = content
+        if content is not None:
+            want[SYNC / "files" / f["path"]] = content
         hs = set()
         log = git(repo, "log", "--format=%H", "--", f"template/{f['path']}").stdout.decode().split()
         for c in log:
             r = git(repo, "show", f"{c}:template/{f['path']}")
             if r.returncode == 0:
                 hs.add(sha(r.stdout))
-        hs.add(sha(content))
+        if content is not None:
+            hs.add(sha(content))
         history[f["path"]] = sorted(hs)
     for b in man.get("blocks", []):
         text = (tpl / b["path"]).read_text(encoding="utf-8")
@@ -122,86 +131,119 @@ def build(repo: Path, write: bool) -> list[str]:
 # --------------------------------------------------------------------------
 def sync(root: Path, version: str, force: bool = False) -> tuple[list[str], list[str]]:
     """(обновлено, конфликты)."""
+    with project_lock(root) as fd:
+        changes, conflicts = plan(root, fd, version, force)
+        if changes:
+            with update_window(root):
+                for path, (before, after) in changes.items():
+                    replace(fd, path, before, after, uuid4().hex)
+        return [path for path in changes if path != STATE], conflicts
+
+
+def plan(root: Path, fd: int, version: str, force: bool = False):
+    """Compare the distributed files, the previous receipt and the current tree."""
     man = load(SYNC / "manifest.json")
     hist = load(SYNC / "history.json")
-    statep = root / STATE
-    st = load(statep)
-    if st.get("version") == version and not force:
-        return [], []
+    receipt = snapshot(fd, STATE)
+    st = json.loads(receipt.data) if receipt else {}
+    delivery = delivery_fingerprint()
+    if window(root, cleanup=False):
+        return {}, [f"{STATE} — открыто окно правки каркаса"]
+    if st.get("version") == version and st.get("delivery") == delivery and not force:
+        return {}, []
     written = dict(st.get("written") or {})
     held = dict(st.get("held") or {})
-    updated, conflicts = [], []
-    # Снять блокировку → применить → вернуть: сторож frame_lock.py не трогает
-    # открытое окно, а закрывается оно при любом выходе.
-    with update_window(root):
-        _apply(root, man, hist, written, held, updated, conflicts)
-    st = {"version": version, "written": written}
-    if held:
-        st["held"] = held
-    statep.parent.mkdir(parents=True, exist_ok=True)
-    statep.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return updated, conflicts
+    changes, conflicts = {}, []
 
+    def stage(path, before, after):
+        if before != after:
+            original = changes[path][0] if path in changes else before
+            changes[path] = (original, after)
 
-def _apply(root, man, hist, written, held, updated, conflicts) -> None:
-    for f in man.get("files", []):
-        dst = root / f["path"]
-        new = (SYNC / "files" / f["path"]).read_bytes()
-        if f.get("requires") and not (root / f["requires"]).exists():
+    def known(key, data):
+        return sha(data) in set(hist.get(key, [])) | {written.get(key)}
+
+    retired = {f["path"] for f in man.get("retiredFiles", [])}
+    for spec in [*man["files"], *man.get("retiredFiles", [])]:
+        path = spec["path"]
+        copy = SYNC / "files" / path
+        try:
+            before = snapshot(fd, path)
+            if spec.get("requires") and snapshot(fd, spec["requires"]) is None:
+                continue
+        except (OSError, ValueError):
+            conflicts.append(f"{path} — небезопасный путь или файл")
             continue
-        if not dst.exists():
-            if not f.get("create"):
-                continue
-        else:
-            cur = dst.read_bytes()
-            if cur == new:
-                written[f["path"]] = sha(new)
-                held.pop(f["path"], None)
-                continue
-            if f["path"] in held:
-                conflicts.append(f"{f['path']} — закреплён за проектом; новая версия: {SYNC / 'files' / f['path']} "
+        if path in retired:
+            if before is None:
+                written.pop(path, None)
+            elif (path in held or sha(before.data) != written.get(path)
+                  or sha(before.data) not in hist.get(path, [])
+                  or before.mode != (0o755 if spec.get("exec") else 0o644)):
+                conflicts.append(f"{path} — снят с поставки, но подтверждённая копия базы не найдена")
+            else:
+                stage(path, before, None)
+                written.pop(path, None)
+            continue
+        new = copy.read_bytes()
+        if before is None and not spec.get("create"):
+            continue
+        if before is not None and before.data != new:
+            if path in held:
+                conflicts.append(f"{path} — закреплён за проектом; новая версия: {copy} "
                                  "(скопируйте её на место — файл вернётся базе)")
                 continue
-            if sha(cur) not in set(hist.get(f["path"], [])) | {written.get(f["path"])}:
-                conflicts.append(f"{f['path']} — изменён в проекте; новая версия: {SYNC / 'files' / f['path']}")
+            if not known(path, before.data):
+                conflicts.append(f"{path} — изменён в проекте; новая версия: {copy}")
                 continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(new)
-        if f.get("exec"):
-            dst.chmod(dst.stat().st_mode | 0o111)
-        written[f["path"]] = sha(new)
-        updated.append(f["path"])
+        mode = before.mode if before else 0o644
+        if spec.get("exec") and (before is None or before.data != new):
+            mode |= 0o111
+        stage(path, before, FileImage(new, mode))
+        written[path] = sha(new)
+
     for b in man.get("blocks", []):
-        dst = root / b["path"]
-        if not local_document(root, dst):
+        path, bid = b["path"], b["id"]
+        try:
+            before = changes[path][1] if path in changes else snapshot(fd, path)
+            if before is None:
+                continue
+            text = before.data.decode("utf-8")
+        except (OSError, ValueError):
+            conflicts.append(f"{path} — небезопасный путь или файл")
             continue
-        new = (SYNC / "blocks" / f"{b['id']}.md").read_text(encoding="utf-8")
-        text = dst.read_text(encoding="utf-8")
-        key = f"block:{b['id']}"
-        bb = block_bounds(text, b["id"])
+        copy = SYNC / "blocks" / f"{bid}.md"
+        new = copy.read_bytes().decode("utf-8")
+        key = f"block:{bid}"
+        bb = block_bounds(text, bid)
+        begins = text.count(f"<!-- muagba:begin {bid}")
+        ends = text.count(f"<!-- muagba:end {bid} -->")
+        if (begins, ends) != ((1, 1) if bb else (0, 0)):
+            conflicts.append(f"{path}, блок {bid} — неполные или повторные метки")
+            continue
         if bb is None:
-            text = text.rstrip("\n") + "\n\n" + begin_line(b["id"]) + new + f"<!-- muagba:end {b['id']} -->\n"
-            dst.write_text(text, encoding="utf-8")
-            written[key] = sha(new.encode())
-            updated.append(f"{b['path']} (блок {b['id']} добавлен в конец: если эти правила уже "
-                           f"были в файле вне блока — удалите повтор)")
-            continue
-        inner = text[bb[0]:bb[1]]
-        if inner == new:
-            written[key] = sha(new.encode())
-            held.pop(key, None)
-            continue
-        if key in held:
-            conflicts.append(f"{b['path']}, блок {b['id']} — закреплён за проектом; новая версия: "
-                             f"{SYNC / 'blocks' / (b['id'] + '.md')}")
-            continue
-        if sha(inner.encode()) not in set(hist.get(key, [])) | {written.get(key)}:
-            conflicts.append(f"{b['path']}, блок {b['id']} — правлен в проекте; новая версия: "
-                             f"{SYNC / 'blocks' / (b['id'] + '.md')}")
-            continue
-        dst.write_text(text[:bb[0]] + new + text[bb[1]:], encoding="utf-8")
+            text = put_block(text, bid, new)
+        else:
+            inner = text[bb[0]:bb[1]].replace("\r\n", "\n")
+            if inner != new and (key in held or not known(key, inner.encode())):
+                reason = "закреплён за проектом" if key in held else "правлен в проекте"
+                conflicts.append(f"{path}, блок {bid} — {reason}; новая версия: {copy}")
+                continue
+            if inner != new:
+                text = put_block(text, bid, new)
+        stage(path, before, FileImage(text.encode(), before.mode))
         written[key] = sha(new.encode())
-        updated.append(f"{b['path']} (блок {b['id']})")
+        held.pop(key, None)
+
+    if changes or written or held or receipt:
+        next_state = {**st, "version": version, "delivery": delivery, "written": written}
+        if held:
+            next_state["held"] = held
+        else:
+            next_state.pop("held", None)
+        stage(STATE, receipt, FileImage((json.dumps(next_state, ensure_ascii=False, indent=2) + "\n").encode(),
+                                        receipt.mode if receipt else 0o644))
+    return changes, conflicts
 
 
 def main() -> int:
@@ -215,6 +257,8 @@ def main() -> int:
             return 1
         print("sync/: " + (", ".join(diffs) if diffs else "без изменений"))
         return 0
+    if args and args[0] == "--window-closed":
+        return int(window(Path(args[1]), cleanup=False) is not None)
     try:
         inp = json.load(sys.stdin)
     except ValueError:
@@ -223,8 +267,24 @@ def main() -> int:
     root = project_root(cwd)
     # Репозиторий самой базы: template/ — исходник, синхронизировать некуда.
     if is_base_repo(root) or not (root / ".opencode").is_dir():
+        if args == ["--plan-json"]:
+            print('{"changes":[],"conflicts":[]}')
         return 0
     version = load(PLUGIN / "package.json").get("version", "?")
+    if args == ["--plan-json"]:
+        fd = os.open(root, DIR_FLAGS)
+        try:
+            changes, conflicts = plan(root, fd, version)
+        finally:
+            os.close(fd)
+        print(json.dumps({"changes": [
+            {"path": path, "before": before.data.decode("utf-8") if before else None,
+             "after": after.data.decode("utf-8") if after else None,
+             **({"expectedMode": before.mode} if before else {}),
+             **({"targetMode": after.mode} if after else {})}
+            for path, (before, after) in changes.items()
+        ], "conflicts": conflicts, "delivery": delivery_fingerprint()}))
+        return 0
     w = window(root)
     if w and w.get("by") == "human":
         # Окно человека не закрыто: обновлять поверх его правки нельзя, а
@@ -235,16 +295,7 @@ def main() -> int:
         print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
             "hookEventName": "SessionStart", "additionalContext": msg}}, ensure_ascii=False))
         return 0
-    # Зовут двое: хук SessionStart и модуль tasks.tsx (он же — после
-    # /reload-plugins, где хук молчит). Второй ждёт первого и видит, что версия
-    # уже записана.
-    # Блокировка — во временном каталоге: в .opencode/ она всплыла бы в git status.
-    import fcntl
-    import tempfile
-    lock_path = Path(tempfile.gettempdir()) / f"muagba-sync-{sha(str(root).encode())[:16]}.lock"
-    with open(lock_path, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        updated, conflicts = sync(root, version, force="--force" in args)
+    updated, conflicts = sync(root, version, force="--force" in args)
     if not updated and not conflicts:
         return 0
     lines = [f"muagba-base {version} обновила файлы базы в проекте:"] + [f"- {u}" for u in updated]
@@ -264,5 +315,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except SystemExit:
         raise
-    except Exception:
+    except Exception as error:
+        if "--plan-json" in sys.argv or "--window-closed" in sys.argv:
+            print(str(error), file=sys.stderr)
+            sys.exit(1)
         sys.exit(0)

@@ -14,6 +14,7 @@ import {
 } from "../configuration/index.ts";
 import { ruleMatches } from "../night.ts";
 import { fallback } from "./project-defaults.ts";
+import { mechanisms } from "../configuration/general.ts";
 import type { Rule } from "../permissions.ts";
 import {
   connectionPolicyDir,
@@ -141,7 +142,11 @@ function matches(entry: Entry, action: string, resource: string) {
 
 export function loadLayers(main: string, mode: "day" | "night") {
   main = resolve(main);
+  const policy = mechanisms(main)?.permissions;
+  if (policy === "legacy") return;
   const base = readLayer(main, `${connectionPolicyDir}/base.yaml`);
+  if (!base && policy)
+    throw new Error(`${connectionPolicyDir}/base.yaml: база многослойной политики не установлена`);
   if (!base) return;
   if (mode !== "day" && mode !== "night")
     throw new Error("Неизвестный режим разрешений");

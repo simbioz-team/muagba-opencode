@@ -124,6 +124,23 @@ def test_changed_draft_and_existing_override_conflicts(legacy, draft):
     assert "объедините их вручную" in conflict and "# User notes." in conflict and "# Since preview." in conflict
 
 
+def test_common_switch_disables_planner_until_owner_confirms_update(legacy, draft):
+    transition(legacy, draft)
+    config = legacy / ".muagba/config.yaml"
+    prior = "# User setting\nmechanisms:\n  checks: legacy\n"
+    config.write_text(prior)
+    assert "YAML-планировщик отключён" in launcher(legacy, "--ready", status=2)
+    plan = run(legacy, "preview")
+    assert config.read_text() == prior
+    change = next(file for file in plan["files"] if file["path"] == ".muagba/config.yaml")
+    assert "checks: planner" in change["newText"] and "# User setting" in change["newText"]
+    run(legacy, "apply", "--confirm", plan["approval"])
+    assert json.loads(launcher(legacy, "--ready", "--explain-json"))["event"] == "task_completed"
+    rollback = run(legacy, "preview-rollback")
+    run(legacy, "rollback", "--confirm", rollback["approval"])
+    assert config.read_text() == prior
+
+
 def test_update_preserves_overrides_and_rollback_conflict_writes_nothing(legacy, draft):
     transition(legacy, draft)
     project = legacy / ".muagba"

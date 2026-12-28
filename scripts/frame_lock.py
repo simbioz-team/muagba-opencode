@@ -105,8 +105,11 @@ def begin_line(bid: str) -> str:
 def put_block(text: str, bid: str, inner: str) -> str:
     bb = block_bounds(text, bid)
     if bb is None:
-        return text.rstrip("\n") + "\n\n" + begin_line(bid) + inner + f"<!-- muagba:end {bid} -->\n"
-    return text[:bb[0]] + inner + text[bb[1]:]
+        ending = "\r\n" if "\r\n" in text else "\n"
+        block = begin_line(bid) + inner + f"<!-- muagba:end {bid} -->\n"
+        return text + ending + ending + block.replace("\n", ending)
+    ending = "\r\n" if text[:bb[0]].endswith("\r\n") else "\n"
+    return text[:bb[0]] + inner.replace("\n", ending) + text[bb[1]:]
 
 
 def items(root: Path):
@@ -140,7 +143,7 @@ def current(dst: Path, bid: str | None) -> bytes | None:
         return data
     text = data.decode("utf-8", "replace")
     bb = block_bounds(text, bid)
-    return text[bb[0]:bb[1]].encode("utf-8") if bb else None
+    return text[bb[0]:bb[1]].replace("\r\n", "\n").encode("utf-8") if bb else None
 
 
 # --------------------------------------------------------------------------
@@ -166,15 +169,16 @@ def alive(pid: int) -> bool:
     return True
 
 
-def window(root: Path) -> dict | None:
+def window(root: Path, *, cleanup: bool = True) -> dict | None:
     """Открытое окно или None. Окно обновления, чей процесс умер, — закрыто:
     ловушка на выход не срабатывает только при kill -9."""
     w = load(window_path(root))
     if not w:
         return None
     if w.get("by") == "sync" and not alive(int(w.get("pid") or 0)):
-        with contextlib.suppress(OSError):
-            window_path(root).unlink()
+        if cleanup:
+            with contextlib.suppress(OSError):
+                window_path(root).unlink()
         return None
     return w
 
@@ -263,6 +267,22 @@ def guard(root: Path) -> list[str]:
     текущую версию записала база: законный отпечаток (written) совпадает с
     копией в плагине. Конфликтное, закреплённое за проектом (held) и
     незаписанное — не его."""
+    with project_lock(root):
+        return _guard(root)
+
+
+@contextlib.contextmanager
+def project_lock(root: Path):
+    import fcntl
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _guard(root: Path) -> list[str]:
     if is_base_repo(root) or window(root) or ("frame" in POLICY["skipWhenOff"] and guards_is_off(root)):
         return []
     st = load(root / STATE)
@@ -287,8 +307,8 @@ def guard(root: Path) -> list[str]:
         cur = current(dst, bid)
         if cur is not None and sha(cur) == legit:
             continue
-        text = dst.read_text(encoding="utf-8")
-        dst.write_text(put_block(text, bid, new.decode("utf-8")), encoding="utf-8")
+        text = dst.read_bytes().decode("utf-8")
+        dst.write_bytes(put_block(text, bid, new.decode("utf-8")).encode("utf-8"))
         restored.append(f"{spec['path']} (блок {bid})")
     return restored
 
@@ -381,7 +401,8 @@ def main() -> int:
     if is_base_repo(root):
         print("Репозиторий базы: template/ — исходник, блокировки нет.")
         return 0
-    return {"unlock": cmd_unlock, "lock": cmd_lock, "status": cmd_status}[a.cmd](root)
+    with project_lock(root):
+        return {"unlock": cmd_unlock, "lock": cmd_lock, "status": cmd_status}[a.cmd](root)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
+  "properties": {
+    "mechanisms": {
+      "type": "object",
+      "properties": {
+        "orchestration": { "enum": ["managed", "native"] },
+        "permissions": { "enum": ["layered", "legacy"] },
+        "checks": { "enum": ["planner", "legacy"] }
+      },
+      "additionalProperties": false
+    },
+    "updates": {
+      "type": "object",
+      "properties": {
+        "autoApplyCompatible": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

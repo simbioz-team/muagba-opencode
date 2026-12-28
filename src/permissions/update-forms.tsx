@@ -12,6 +12,7 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
   }
   offerInOpenChat()
   const stopPluginUpdates = context.data.on("plugin.updated", offerInOpenChat)
+  const stopConnectionUpdates = context.data.on("mcp.status.changed", offerInOpenChat)
   function plan() {
     const route = context.ui.router.current()
     if (route.type !== "session") return
@@ -21,14 +22,14 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
   context.keymap.layer(()=>({
     mode:"global",
     commands:[{
-      id:"muagba.permissions.plan",title:"MUAGBA: показать план разрешений",
+      id:"muagba.permissions.plan",title:"MUAGBA: показать план обновления",
       bind:"f4",enabled:()=>!!plan(),
       run:()=>{
         const text = plan()
         if (!text) return
         context.ui.dialog.show(()=>(
           <box padding={1} gap={1}>
-            <text>План разрешений · ↑↓ прокрутка · Esc к решению</text>
+            <text>План обновления · ↑↓ прокрутка · Esc к решению</text>
             <scrollbox focused height={12}>
               {text.split("\n").map(line=>
                 <text wrapMode="word" fg={line.startsWith("[+]")?"#57ca83":line.startsWith("[−]")?"#ff6868":
@@ -45,8 +46,8 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
     const forms = context.data.session.form
     forms.invalidate(sessionID)
     void forms.sync(sessionID).catch(()=>context.ui.toast.show({
-      message:"Не удалось загрузить форму разрешений. Откройте сессию заново.",variant:"error",
+      message:"Не удалось загрузить форму обновления. Откройте сессию заново.",variant:"error",
     }))
   })
-  return () => { stopInbox(); stopPluginUpdates() }
+  return () => { stopInbox(); stopPluginUpdates(); stopConnectionUpdates() }
 }

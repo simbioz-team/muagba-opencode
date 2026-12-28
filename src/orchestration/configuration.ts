@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { mechanisms } from "../configuration/general.ts"
 import {
   parseConfiguration, readConfiguration, readProjectConfiguration, readProjectManifest, resolveConfiguration,
   type ConfigurationDefinition,
@@ -139,8 +140,10 @@ export function readOrchestrationSettings(root: string): Settings | undefined {
   const { normalRole, maxReworkCycles } = read<{
     normalRole: "reviewer" | "reviewer-deep"; maxReworkCycles: number
   }>("review")
+  const mode = mechanisms(root)?.orchestration
   return {
     ...read<{ maxPlanSteps: number }>("config"),
+    ...(mode === undefined ? {} : {managed:mode === "managed"}),
     policy, roles: { ...roles, review: normalRole }, maxReworkCycles,
     ...read<{ maxAttempts?: number }>("execution"),
     ...read<{ reuseVerifiedEvidence: boolean }>("acceptance"),

@@ -4,7 +4,7 @@ import type { Rule } from "../permissions.ts"
 export type History = Record<string,"Принято" | "Отклонено" | "Автоматически">
 export type Row = {
   key:string; path:string; label:string; before:string; after:string
-  conflict?:string; blocked?:string; previous?:string
+  conflict?:string; blocked?:string; previous?:string; reason?:string
 }
 export type PickRows = (row:Row)=>boolean
 export type Part = {rows:Row[]; render:(pick:PickRows)=>string|null;
@@ -20,11 +20,11 @@ export function row(path:string,label:string,before:string,after:string,identity
 
 export function formatRows(rows:Row[],plan=rows) {
   const numbers=new Map(plan.map((r,i)=>[r.key,i+1]))
-  return ["№ · Разрешение | Было → Станет | Предыдущее решение",...rows.map((r,i)=>{
+  return ["№ · Изменение | Было → Станет | Предыдущее решение",...rows.map((r,i)=>{
     const tag = r.blocked ? "БЛОК" : !changed(r) ? "=" : r.before === "—" ? "+" : r.after === "—" ? "−" : "~"
     const reason = r.blocked ? `недоступно: ${r.blocked}` : r.conflict ? `конфликт: ${r.conflict}` :
-      r.path === "MUAGBA" ? "выбран режим автоприменения" : !changed(r) ? "" :
-      r.before === "—" ? "добавлено поставкой" : r.after === "—" ? "удалено из поставки" : "новое значение поставки"
+      r.reason ?? (r.path === "MUAGBA" ? "выбран режим автоприменения" : !changed(r) ? "" :
+      r.before === "—" ? "добавлено поставкой" : r.after === "—" ? "удалено из поставки" : "новое значение поставки")
     const detail = reason ? ` · ${reason}` : ""
     const line = `[${tag}] ${numbers.get(r.key) ?? i+1}. ${r.path} · ${r.label} | ${r.before} → ${r.after} | ${r.previous ?? "—"}${detail}`
     return line.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,"�")

@@ -2,6 +2,7 @@
 """Базовый список разрешений из реально копируемого каркаса."""
 
 import os
+import json
 import shutil
 import sys
 import tempfile
@@ -14,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 from preflight import bash_rules, by_rules  # noqa: E402
 from frame_lock import guard  # noqa: E402
 from setup_state import Ctx, pr_cycle_night  # noqa: E402
-from template_sync import sync  # noqa: E402
+from template_sync import DIR_FLAGS, plan, sha, sync  # noqa: E402
 
 
 class TemplatePermissionsTests(unittest.TestCase):
@@ -145,6 +146,42 @@ class TemplatePermissionsTests(unittest.TestCase):
             _updated, conflicts = sync(root, "fixture-v2")
             self.assertTrue(any(".opencode/protected-paths.txt" in msg for msg in conflicts))
             self.assertEqual(protected.read_text(), custom)
+
+    def test_retired_file_requires_both_receipt_and_shipped_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            project = root / "project"
+            frame = root / "sync"
+            frame.mkdir()
+            (project / ".opencode").mkdir(parents=True)
+            confirmed = ".opencode/retired"
+            edited = ".opencode/retired-edited"
+            unknown = ".opencode/retired-unknown"
+            old = b"old"
+            for path, data in ((confirmed, old), (edited, b"custom"), (unknown, old)):
+                (project / path).write_bytes(data)
+            receipt = project / ".opencode/muagba-sync.json"
+            receipt.write_text(json.dumps({"version": "old", "written": {confirmed: sha(old), edited: sha(old)}}))
+            (frame / "manifest.json").write_text(json.dumps({
+                "files": [], "retiredFiles": [{"path": p} for p in (confirmed, edited, unknown)],
+            }))
+            (frame / "history.json").write_text(json.dumps({p: [sha(old)] for p in (confirmed, edited, unknown)}))
+
+            with patch("template_sync.SYNC", frame):
+                fd = os.open(project, DIR_FLAGS)
+                try:
+                    changes, conflicts = plan(project, fd, "new")
+                finally:
+                    os.close(fd)
+                self.assertEqual(changes[confirmed][0].data, old)
+                self.assertIsNone(changes[confirmed][1])
+                self.assertEqual((project / confirmed).read_bytes(), old)
+                self.assertEqual(len(conflicts), 2)
+                self.assertEqual(sync(project, "new")[0], [confirmed])
+                self.assertEqual(sync(project, "new"), ([], []))
+            self.assertFalse((project / confirmed).exists())
+            self.assertEqual((project / edited).read_bytes(), b"custom")
+            self.assertEqual((project / unknown).read_bytes(), old)
 
 
 if __name__ == "__main__":

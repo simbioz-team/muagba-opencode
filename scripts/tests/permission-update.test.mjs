@@ -7,7 +7,12 @@ import {activeTemplate,permissionSupply,updatePlan} from "../../src/permissions/
 import {registerPermissionUpdate} from "../../src/permissions/update-command.ts"
 import {readPermissionRules,renderPermissions} from "../../src/permissions-config.ts"
 import {connectionPermissions} from "../../src/permissions/connection-rules.ts"
-import {readSafe} from "../../src/permissions/update-store.ts"
+import {readSafe} from "../../src/configuration/update-store.ts"
+import {initializeProjectConfiguration,readProjectManifest} from "../../src/configuration/index.ts"
+import {planFrame} from "../../src/updates/frame.ts"
+import {projectConfigurationProposal} from "../../src/updates/project-configuration.ts"
+import {mechanisms} from "../../src/configuration/general.ts"
+import {readOrchestrationSettings} from "../../src/orchestration/configuration.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
 import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
 
@@ -26,6 +31,97 @@ test("the four choices operate on the exact numbered set of selectable rows",()=
   assert.throws(()=>indices("reject_except",""),/номера/)
   assert.throws(()=>indices("apply","2"),/только в вариантах/)
   assert.match(formatRows(rows)[1],/добавлено поставкой/)
+})
+
+test("the project configuration and its manifest update and roll back as a unit",t=>{
+  const {root,write,supply} = fixture(t)
+  const definition = (path,limit) => ({
+    path,description:"Test profile",example:`limit: ${limit}`,
+    defaults:`limit: ${limit}\n`,schemaVersion:1,
+    schema:{type:"object",properties:{limit:{type:"integer"}},required:["limit"],additionalProperties:false},
+  })
+  const main = "orchestration/config.yaml"
+  const retired = "orchestration/retired.yaml"
+  const added = "orchestration/parallelism.yaml"
+  initializeProjectConfiguration(root,supply.version,[definition(main,10),definition(retired,3)])
+  write(`.muagba/${main}`,"# keep this comment\nlimit: 20\n")
+  write(`.muagba/${retired}`,"limit: 8\n")
+  const manifest = readSafe(root,".muagba/manifest.json")
+  const old = () => readSafe(root,`.muagba/defaults/${retired}`)
+
+  const next = {...supply,configuration:{definitions:[definition(main,15),definition(added,4)]}}
+  const planned = updatePlan(root,next)
+  const rows = planned.display().filter(r=>r.label==="Конфигурация MUAGBA")
+  assert.ok(rows.some(r=>r.path===`.muagba/defaults/${retired}` && r.after==="—"))
+  assert.ok(rows.some(r=>r.path===`.muagba/${added}` && r.before==="—"))
+  assert.throws(()=>planned.commit(false,new Set(rows.slice(0,1))),/манифест.*вместе/)
+  assert.equal(old(),"limit: 3\n")
+
+  planned.commit(false,new Set(rows))
+  const saved = readProjectManifest(root)
+  assert.equal(saved.schemaVersions[added],1)
+  assert.equal(Object.hasOwn(saved.schemaVersions,retired),false)
+  assert.equal(old(),null)
+  assert.equal(readSafe(root,`.muagba/defaults/${main}`),"limit: 15\n")
+  assert.equal(readSafe(root,`.muagba/${main}`),"# keep this comment\nlimit: 20\n")
+  assert.equal(readSafe(root,`.muagba/${retired}`),"limit: 8\n")
+  assert.equal(updatePlan(root,next).display().some(r=>r.label==="Конфигурация MUAGBA"),false)
+
+  updatePlan(root,next,true).apply()
+  assert.equal(old(),"limit: 3\n")
+  assert.equal(readSafe(root,`.muagba/${added}`),null)
+  assert.equal(readSafe(root,".muagba/manifest.json"),manifest)
+})
+
+test("the frame and permission plan share one rollback and preserve project text",async t=>{
+  const {root,write,supply} = fixture(t)
+  fs.mkdirSync(join(root,".opencode"))
+  write("AGENTS.md","# Project\r\n\r\nPrivate project rule.\r\n")
+  write(".opencode/check-frames.py","# project-specific version\n")
+
+  const frame = await planFrame(root,pluginRoot)
+  const file = ".opencode/guards"
+  assert.ok(frame.conflicts.some(item=>item.path===".opencode/check-frames.py"))
+  assert.ok(frame.changes.some(change=>change.path===file && change.targetMode===0o755))
+  assert.equal(readSafe(root,file),null)
+  const offer = updatePlan(root,{...supply,frame})
+  const approved = new Set(offer.display().filter(r=>r.label==="Каркас MUAGBA"))
+  offer.commit(false,approved)
+  assert.equal(fs.statSync(join(root,file)).mode & 0o777,0o755)
+  assert.match(readSafe(root,"AGENTS.md"),/^# Project\r\n\r\nPrivate project rule.\r\n/)
+  assert.equal(readSafe(root,".opencode/check-frames.py"),"# project-specific version\n")
+  assert.equal(readSafe(root,".muagba/defaults/permissions/base.yaml"),null)
+  assert.deepEqual((await planFrame(root,pluginRoot)).changes,[])
+
+  const rollback = updatePlan(root,{...supply,frame:await planFrame(root,pluginRoot)},true)
+  fs.chmodSync(join(root,file),0o700)
+  assert.throws(()=>rollback.apply(),/изменён/)
+  fs.chmodSync(join(root,file),0o755)
+  rollback.apply()
+  assert.equal(readSafe(root,"AGENTS.md"),"# Project\r\n\r\nPrivate project rule.\r\n")
+  assert.equal(readSafe(root,file),null)
+  assert.equal(readSafe(root,".opencode/muagba-sync.json"),null)
+})
+
+test("compatible choices move into the common config without approving unrelated changes",t=>{
+  const {root,write,supply} = fixture(t)
+  fs.mkdirSync(join(root,".muagba/orchestration"))
+  fs.mkdirSync(join(root,".opencode"))
+  write(".muagba/orchestration/config.yaml","# Owner choice\nmanaged: false\n")
+  write(".opencode/check.sh","#!/bin/bash\n# Project check\n")
+  const configuration = projectConfigurationProposal(root,[])
+  assert.deepEqual(configuration.mechanisms,{orchestration:"native",permissions:"layered"})
+  assert.ok(configuration.missing.some(item=>item.path===".opencode/check.sh"))
+  assert.equal(configuration.entryPoints,undefined)
+  const plan = updatePlan(root,{...supply,configuration})
+  assert.ok(plan.automaticRows.length)
+  plan.commit(false,new Set(plan.automaticRows),true)
+  assert.deepEqual(mechanisms(root),configuration.mechanisms)
+  assert.equal(readOrchestrationSettings(root).managed,false)
+  assert.equal(readSafe(root,".muagba/orchestration/config.yaml"),"# Owner choice\nmanaged: false\n")
+  assert.equal(readSafe(root,".opencode/check.sh"),"#!/bin/bash\n# Project check\n")
+  assert.equal(readSafe(root,".muagba/defaults/permissions/base.yaml"),null)
+  assert.equal(updatePlan(root,{...supply,configuration:projectConfigurationProposal(root,[])}).paused,false)
 })
 
 test("accepting one new MCP restriction retains comments between unchanged tools",t=>{

@@ -110,3 +110,16 @@ def read_project_configuration(
         return {"file": str(path), "values": values}
 
     return resolve_configuration(schema, layer(f"defaults/{file}"), layer(file, optional=True))
+
+
+GENERAL_CONFIGURATION = "config.yaml"
+
+
+def read_general_configuration(project, installed_version, *, manifest, read_file=None):
+    if not manifest or GENERAL_CONFIGURATION not in manifest["schemaVersions"]:
+        return {}
+    schema = json.loads(Path(__file__).with_name("schemas").joinpath("config.schema.json").read_bytes())
+    return read_project_configuration(
+        project, GENERAL_CONFIGURATION, installed_version, [1], schema,
+        manifest=manifest, read_file=read_file,
+    )["value"]

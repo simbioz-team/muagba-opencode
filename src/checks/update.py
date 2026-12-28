@@ -16,7 +16,10 @@ from src.checks.plan import decisions
 from src.checks.update_lock import PENDING, checks_reader, git_directories, lock_directory
 from src.checks.workflow import PROFILE_FILES, ROOT, configuration_layers
 from src.configuration.file_transaction import DIR_FLAGS, FileImage, parent_directory, remove_draft, replace, snapshot
-from src.configuration.manifest import read_project_configuration, read_project_manifest, require_compatible_version
+from src.configuration.manifest import (
+    GENERAL_CONFIGURATION as GENERAL, read_general_configuration, read_project_manifest, require_compatible_version,
+)
+from src.configuration.reader import write_override_value
 
 
 MANIFEST = ".muagba/manifest.json"
@@ -31,7 +34,6 @@ RUNTIME_INPUTS = (
 )
 LAST = "muagba-checks-last.json"
 FILES = [f"checks/{name}.yaml" for name in PROFILE_FILES]
-GENERAL = "config.yaml"
 TARGETS = {
     LAUNCHER, RESOLVER, BACKUP, MANIFEST, IGNORE,
     *(f".muagba/{prefix}{name}" for prefix in ("", "defaults/") for name in [GENERAL, *FILES]),
@@ -73,7 +75,7 @@ def check_entry_point(path, image):
 
 
 def profile_summary(root, read, sample_paths):
-    configuration, sources = configuration_layers(root, read_file=read)
+    configuration, sources = configuration_layers(root, read_file=read, preview=True)
     scenarios = [("вся группа", None), ("без изменений", [])]
     if sample_paths:
         scenarios.append(("выбранные пути", sample_paths))
@@ -197,6 +199,13 @@ def prepare_profile(root, before, stage, overrides):
 
     if manifest != target_manifest:
         stage(MANIFEST, json_bytes(target_manifest))
+    general = read_general_configuration(root, VERSION, manifest=manifest, read_file=read)
+    if general.get("mechanisms", {}).get("checks") == "legacy":
+        path = f".muagba/{GENERAL}"
+        old = read(path)
+        stage(path, write_override_value(
+            old.decode("utf-8") if old else "", ["mechanisms", "checks"], "planner", path,
+        ).encode())
     return installed
 
 
@@ -273,9 +282,6 @@ def collect_plan(root, root_fd, overrides, sample_paths, replace_launcher):
     old_plan = (profile_summary(root, lambda path: content(before(path)), sample_paths) if installed
                 else legacy_summary(legacy_path, legacy_image))
     new_plan = profile_summary(root, after, sample_paths)
-    if GENERAL in read_project_manifest(root, read_file=after)["schemaVersions"]:
-        general_schema = json.loads((ROOT / "src/configuration/schemas/config.schema.json").read_bytes())
-        read_project_configuration(root, GENERAL, VERSION, [1], general_schema, read_file=after)
     changes = {name: (inputs[name], outputs[name]) for name in [LAUNCHER, RESOLVER, *outputs] if name in outputs}
     report = {
         "project": str(root), "operation": "update" if installed else "transition",
@@ -322,7 +328,7 @@ def validate_view(root, view):
     if manifest:
         require_compatible_version(manifest, MANIFEST, VERSION)
     if profile_enabled(manifest):
-        configuration_layers(root, read_file=read)
+        configuration_layers(root, read_file=read, preview=True)
         launcher = view(LAUNCHER)
         check_entry_point(LAUNCHER, launcher)
         if launcher.data == (ROOT / "src/checks/check.sh").read_bytes():

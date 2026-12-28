@@ -18,6 +18,9 @@ def install(tmp_path):
             shutil.copy(src, scripts)
     defaults = tmp_path / "plugin/src/permissions/defaults"
     shutil.copytree(root / "src/permissions/defaults", defaults)
+    configuration = tmp_path / "plugin/src/configuration"
+    configuration.mkdir()
+    shutil.copy(root / "src/configuration/file_transaction.py", configuration)
     project = tmp_path / "project"
     project.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=project, check=True)

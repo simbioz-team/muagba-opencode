@@ -3,6 +3,7 @@ import {
   initializeProjectConfiguration, readProjectConfiguration,
   type ConfigurationDefinition, type ConfigurationEntryPoint,
 } from "./index.ts"
+import { generalConfiguration } from "./general.ts"
 
 export type ConfigurationSetup = {
   definitions: readonly ConfigurationDefinition[]
@@ -16,16 +17,10 @@ export function setupProjectConfiguration(
   root: string, additional: readonly ConfigurationDefinition[] = [], setup?: ConfigurationSetup,
 ) {
   const { version } = JSON.parse(read("../../package.json"))
-  const schema = JSON.parse(read("./schemas/config.schema.json"))
-  const manifest = initializeProjectConfiguration(root, version, [{
-    path: "config.yaml",
-    description: "Общие настройки MUAGBA. Параметры подсистем находятся в одноимённых каталогах.",
-    example: "{}",
-    schemaVersion: 1,
-    defaults: read("./defaults/config.yaml"),
-    schema,
-  }, ...additional, ...(setup?.definitions ?? [])], setup?.entryPoints)
-  readProjectConfiguration(root, "config.yaml", version, [1], schema)
+  const general = generalConfiguration
+  const manifest = initializeProjectConfiguration(root, version,
+    [general, ...additional, ...(setup?.definitions ?? [])], setup?.entryPoints)
+  readProjectConfiguration(root, general.path, version, [general.schemaVersion], general.schema)
   return manifest
 }
 

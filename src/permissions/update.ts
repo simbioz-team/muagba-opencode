@@ -1,20 +1,26 @@
 import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { parseConfiguration, validateConfiguration } from "../configuration/index.ts"
+import { parseConfiguration, validateConfiguration, planConfigurationUpdate, writeOverrideValue, type ConfigurationProposal } from "../configuration/index.ts"
+import { readGeneralConfiguration } from "../configuration/general.ts"
 import { installedPolicyDir, connectionPolicyDir, profileFallback, type ProfileMode } from "./connection-rules.ts"
 import { loadLayers } from "./layers.ts"
 import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
 import { installedRules, jsonRows } from "./update-jsonc.ts"
 import { yamlRows } from "./update-yaml.ts"
-import { available, changed, formatRows, row, type Row, type History, type Part } from "./update-rows.ts"
+import { available, changed, formatRows, row, SelectionError, type Row, type History, type Part } from "./update-rows.ts"
 import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
-import { commitChanges, readSafe, type Change } from "./update-store.ts"
+import { changeWrites, commitChanges, readSafe, readSafeImage, type Change } from "../configuration/update-store.ts"
+import type { FramePlan } from "../updates/frame.ts"
 
 export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean; projectMode?:ProfileMode}[]
-export type Supply = {version:string; template:string; layers:Map<string,string>; fallbacks:Map<string,string>; modes:Map<string,ProfileMode>}
+export type Supply = {
+  version:string; template:string; layers:Map<string,string>; fallbacks:Map<string,string>; modes:Map<string,ProfileMode>;
+  configuration?: ConfigurationProposal | null
+  frame?: FramePlan
+}
 type Revision = {version:string; fingerprint:string; files:Record<string,string>; rules:Rule[]; preserved?:Record<string,string>}
 type State = {
   revision?:Revision
@@ -28,6 +34,7 @@ type State = {
 const hash = (value:string) => createHash("sha256").update(value).digest("hex")
 const config = "opencode.jsonc"
 const stateKey = "@state"
+const generalConfig = ".muagba/config.yaml"
 
 export function activeTemplate(root:string,template:string) {
   const fallback = readPermissionRules(template) ?? []
@@ -108,12 +115,15 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
   const previous = saved.revision
   const changes:Change[] = []
   const diff:string[] = []
-  const delivery = hash(JSON.stringify([supply.version,supply.template,[...supply.layers].sort()]))
+  const proposal = supply.configuration
+  const delivery = hash(JSON.stringify([supply.version,supply.template,[...supply.layers].sort(),supply.frame?.delivery]))
   let compatible = true
   let next:State
   const conflicts:string[] = []
   const rows:Row[] = []
   const parts = new Map<string,Part>()
+  const groupFor = new Map<string,{rows:Row[]; compatible:boolean}>()
+  const managedGroups: {rows:Row[]; compatible:boolean}[] = []
   let json:ReturnType<typeof jsonRows>|undefined
   function block(path:string,reason:string,proposed:Row[]=[]) {
     conflicts.push(`${path}: ${reason}`)
@@ -134,7 +144,15 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
           if (!current || layer(current,item.path).identity !== layer(item.after,item.path).identity)
             conflicts.push(`${item.path}: изменилось подключение`)
         }
-        changes.push({path:item.path,before:item.after,after:item.before})
+        changes.push({
+          path:item.path,before:item.after,after:item.before,
+          expectedMode:item.targetMode ?? (item.after === null ? undefined : item.expectedMode),
+          targetMode:item.before === null ? undefined : item.expectedMode,
+        })
+      }
+      if (saved.undo.changes.some(item=>item.path === ".opencode/muagba-sync.json")) {
+        for (const item of supply.frame?.conflicts ?? [])
+          if (item.path === ".opencode/muagba-sync.json") conflicts.push(item.reason)
       }
       diff.push(...saved.undo.diff.map(line=>`Отменить: ${line}`))
     }
@@ -225,6 +243,59 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       rows.push(...part.rows)
       changes.push({path,before:current,after:desired})
     }
+    const managed = new Map<string,Change>()
+    if (active && supply.frame) {
+      for (const item of supply.frame.conflicts) block(item.path,item.reason)
+      for (const change of supply.frame.changes) managed.set(change.path,change)
+    }
+    let configuration: ReturnType<typeof planConfigurationUpdate> | undefined
+    if (active && proposal !== undefined) {
+      try {
+        if (!proposal) throw new Error("Список файлов конфигурации недоступен")
+        const project = planConfigurationUpdate(root,supply.version,proposal)
+        if (previous?.version !== supply.version || project.changes.some(changeWrites))
+          for (const item of proposal.missing ?? []) block(item.path,item.reason)
+        if (project.changes.some(changeWrites)) {
+          for (const change of project.changes) {
+            const existing = managed.get(change.path)
+            if (existing && (existing.before !== change.before || existing.after !== change.after ||
+                existing.targetMode !== change.targetMode)) throw new Error(`${change.path}: планы подсистем расходятся`)
+          }
+          configuration = project
+        }
+      } catch (error) {
+        block(".muagba/manifest.json",error instanceof Error ? error.message : "не удалось сверить конфигурацию проекта")
+      }
+    }
+    function addGroup(files:Change[],label:string,safe:boolean) {
+      if (!files.length) return
+      compatible &&= safe
+      const group = {rows:[] as Row[],compatible:safe}
+      managedGroups.push(group)
+      for (const change of files) {
+        changes.push(change)
+        groupFor.set(change.path,group)
+        if (!changeWrites(change)) continue
+        let before = change.before === null ? "—" : "текущая версия"
+        let after = change.after === null ? "—" : "новая версия"
+        if (change.path === generalConfig && proposal?.mechanisms && Object.keys(proposal.mechanisms).length) {
+          before = change.before === null ? "—" : "прежняя активация"
+          after = Object.entries(proposal.mechanisms).map(entry=>entry.join(": ")).join(", ")
+        }
+        const entry = row(change.path,label,before,after)
+        entry.reason = `связано с обновлением файлов группы «${label}»`
+        group.rows.push(entry)
+        rows.push(entry)
+      }
+    }
+    if (configuration?.changes.some(c=>managed.has(c.path))) {
+      for (const change of configuration.changes)
+        if (!managed.has(change.path)) managed.set(change.path,change)
+      addGroup([...managed.values()],"Конфигурация и каркас MUAGBA",false)
+    } else {
+      addGroup(configuration?.changes ?? [],"Конфигурация MUAGBA",configuration?.compatible ?? false)
+      addGroup([...managed.values()],"Каркас MUAGBA",false)
+    }
     next = {revision,auto:saved.auto,undo:saved.undo}
   }
   if (active) for (const mode of ["day","night"] as const) {
@@ -233,11 +304,21 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     }
   }
   for (const r of rows) r.previous=saved.history?.[r.key]
-  const id = hash(JSON.stringify([root,raw,delivery,changes,[...supply.fallbacks].sort(),[...supply.modes].sort(),context(root),rollback]))
-  const count = changes.filter(c=>c.before !== c.after).length
+  let configured: ReturnType<typeof readGeneralConfiguration>["value"] | undefined
+  let generalSource: ReturnType<typeof readSafeImage> | undefined
+  if (active && !rollback && proposal !== undefined) {
+    try {
+      configured = readGeneralConfiguration(root)?.value
+      generalSource = readSafeImage(root,generalConfig)
+    } catch { /* The configuration proposal reports the conflicting input. */ }
+  }
+  const updateSettings = configured?.updates as {autoApplyCompatible?:boolean}|undefined
+  const auto = updateSettings?.autoApplyCompatible ?? saved.auto
+  const id = hash(JSON.stringify([root,raw,delivery,changes,conflicts,auto,generalSource,proposal?.routingEvidence,
+    [...supply.fallbacks].sort(),[...supply.modes].sort(),context(root),rollback]))
+  const count = changes.filter(changeWrites).length
   const paused = !rollback && (saved.paused === delivery || saved.reviewed === delivery)
   const pending = !!count || !!conflicts.length || rows.some(available)
-  const auto = saved.auto
   function display(enable=auto) {
     if (enable===auto) return rows
     const toggle = row("MUAGBA","Автоприменение",auto?"вкл":"выкл",enable?"вкл":"выкл")
@@ -248,7 +329,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     if (!active || rollback) throw new Error("План недоступен")
     const history={...saved.history}
     const accepted=rows.filter(r=>available(r)&&selection.has(r))
-    for (const r of rows) if (available(r))
+    for (const r of rows) if (available(r) && (!automatic || selection.has(r)))
       history[r.key]=selection.has(r) ? automatic?"Автоматически":"Принято" : "Отклонено"
     const toggle=display(!auto).at(-1)!
     if (enable!==auto) {
@@ -256,9 +337,17 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       else { history[toggle.key]="Отклонено"; enable=auto }
     }
     const chosen = (r:Row)=>selection.has(r)
+    const selectedGroups = new Set(managedGroups.filter(group=>group.rows.some(chosen)))
+    if ([...selectedGroups].some(group=>!group.rows.every(chosen)))
+      throw new SelectionError("Файлы проектной конфигурации, каркаса и их манифесты в одной группе нужно обновлять вместе.")
     const revision=structuredClone(next.revision!)
     const actual:Change[]=[]
     for (const item of changes) {
+      const group = groupFor.get(item.path)
+      if (group) {
+        if (selectedGroups.has(group)) actual.push({...item})
+        continue
+      }
       const part=parts.get(item.path)!
       const after=part.render(chosen)
       if (after!==item.before) actual.push({...item,after})
@@ -277,19 +366,31 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         } else if (after!==item.before) delete revision.files[key]
       }
     }
+    if (enable!==auto) {
+      const change = actual.find(item=>item.path===generalConfig)
+      if (change?.after !== undefined && change.after !== null) {
+        change.after = writeOverrideValue(change.after,["updates","autoApplyCompatible"],enable,generalConfig)
+      } else if (configured && generalSource) {
+        const {text,mode} = generalSource
+        actual.push({path:generalConfig,before:text,expectedMode:text === null ? undefined : mode,
+          after:writeOverrideValue(text ?? "",["updates","autoApplyCompatible"],enable,generalConfig)})
+      }
+    }
     const report = formatRows(enable!==auto?[...accepted,toggle]:accepted,display(enable)).slice(1)
-    const modified=actual.length>0 || enable!==auto || accepted.some(r=>r.path===config)
-    const declined=rows.some(r=>available(r)&&!chosen(r))
+    const writes = actual.filter(changeWrites)
+    const modified=writes.length>0 || enable!==auto || accepted.some(r=>r.path===config)
+    const declined=!automatic && rows.some(r=>available(r)&&!chosen(r))
     const result:State = modified || (!declined && !conflicts.length && selection.size>0) ? {...next,revision,auto:enable} : {...saved}
     result.history=history
     if (declined) result.reviewed=delivery
     if (modified) result.undo={revision:previous,changes:actual,diff:report,rules:activeTemplate(root,supply.template),
       auto,history:saved.history}
     const after=JSON.stringify(result)
-    if (after!==raw || actual.length) commitChanges(root,[...actual,{path:stateKey,before:raw,after}])
-    return {count:actual.length,report}
+    if (after!==raw || writes.length) commitChanges(root,[...actual,{path:stateKey,before:raw,after}])
+    return {count:writes.length,report}
   }
   return {id,count,diff,conflicts,auto,paused,compatible,pending,active,display,commit,
+    automaticRows:managedGroups.filter(group=>group.compatible).flatMap(group=>group.rows),
     from:previous?.version,to:next.revision?.version,
     apply(enable=auto,automatic=false) {
       if (conflicts.length) throw new Error("Конфликт настроек")

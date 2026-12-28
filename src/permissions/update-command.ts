@@ -1,16 +1,18 @@
 import type { Plugin } from "@opencode/plugin"
 import { askForm } from "../routing-admin.ts"
-import { permissionSupply, updatePlan, type Inventory } from "./update.ts"
-import { recoverChanges } from "./update-store.ts"
+import { permissionSupply, updatePlan, type Inventory, type Supply } from "./update.ts"
+import { recoverChanges } from "../configuration/update-store.ts"
 import { available, formatRows, selectPermissionChanges, SelectionError } from "./update-rows.ts"
 
 const command = "muagba-base/permissions-update"
-const description = "Обновление разрешений MUAGBA"
+const description = "Обновление MUAGBA"
 const formNotice = {muagbaPermissionUpdate:true}
 type Plan = ReturnType<typeof updatePlan>
 type Options = {
   root:string; main:string; pluginRoot:string
   inventory?:()=>Promise<Inventory>
+  configuration?:()=>NonNullable<Supply["configuration"]> | Promise<NonNullable<Supply["configuration"]>>
+  frame?:()=>Promise<NonNullable<Supply["frame"]>>
   night:(id:string)=>boolean|Promise<boolean>
   log:(event:string,meta:Record<string,unknown>)=>void
   signal:AbortSignal
@@ -21,7 +23,7 @@ function summary(p:Plan) {
     `${p.from ?? "Без истории"} → ${p.to ?? "исходное состояние"}. Изменений файлов: ${p.count}.`,
     p.conflicts.length ? `Конфликты: ${p.conflicts.join(", ")}` :
     p.paused ? "Автоматическое применение приостановлено." :
-      !p.pending ? "Разрешения актуальны." : p.compatible ? "Совместимые изменения." : "Требуется согласование владельца.",
+      !p.pending ? "Управляемые файлы актуальны." : p.compatible ? "Совместимые изменения." : "Требуется согласование владельца.",
     `Автоприменение совместимых изменений: ${p.auto ? "включено" : "выключено"}.`,
   ].join("\n")
 }
@@ -32,8 +34,11 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
   let offered: string | undefined
   const plan = async (rollback=false) => {
     if (!inventory) throw new Error("Нет сведений о подключениях")
-    const connections = await inventory()
-    return updatePlan(main,permissionSupply(pluginRoot,connections),rollback)
+    const [connections,frame] = await Promise.all([inventory(),options.frame?.()])
+    let configuration: Supply["configuration"]
+    try { configuration = await options.configuration?.() }
+    catch { configuration = null }
+    return updatePlan(main,{...permissionSupply(pluginRoot,connections),configuration,frame},rollback)
   }
   const record = (source:string,result:string,p?:Plan) => log("permissions_update",{
     source,result,from:p?.from,to:p?.to,files:p?.count,conflicts:p?.conflicts.length,
@@ -45,7 +50,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
   async function run(sessionID:string,action:string,automatic=false) {
     if (!automatic && root !== main && !["check","diff"].includes(action)) return send(sessionID,`Запустите /${command} в основном дереве проекта.`)
     if (busy || signal.aborted) {
-      if (!automatic && !signal.aborted) return send(sessionID,"Обновление разрешений уже выполняется.")
+      if (!automatic && !signal.aborted) return send(sessionID,"Обновление уже выполняется.")
       return
     }
     if (!["","check","diff","rollback","enable","disable"].includes(action))
@@ -55,13 +60,9 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
     busy = true
     try {
       const rollback = action === "rollback"
-      const p = await plan(rollback)
-      const text = summary(p)
-      if (inspect) return await send(sessionID,[main,text,...formatRows(p.display())].join("\n"))
+      let p = await plan(rollback)
+      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display())].join("\n"))
       if (automatic && (!p.active || !p.pending || p.paused || p.id === offered)) return
-      const enable = action === "enable" || (action !== "disable" && p.auto)
-      const rows = p.display(enable)
-      const fullPlan = [root,text,...(rollback?p.diff:formatRows(rows))].join("\n")
       const session = await ctx.session.get({sessionID})
       if (session.parentID || session.location?.directory !== root || await night(sessionID) || signal.aborted) {
         record(source,"deferred",p)
@@ -70,24 +71,36 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         return
       }
       if (automatic) {
-        offered = p.id
-        if (root !== main) return await send(sessionID,`${fullPlan}\nПодтвердить можно в основном дереве.`)
-        if (p.auto && !p.conflicts.length && p.compatible) {
-          if ((await plan()).id !== p.id || signal.aborted)
-            return await send(sessionID,"Условия обновления изменились. Проверьте новый план.")
-          const result = p.apply(true,true)
-          record(source,"applied",p)
-          return await send(sessionID,[fullPlan,`Обновлено автоматически. Файлов: ${result.count}.`,
-            ...result.report,result.count?"Выполните /reload.":""].join("\n"))
+        if (root !== main) {
+          offered = p.id
+          return await send(sessionID,[root,summary(p),...formatRows(p.display()),
+            "Подтвердить можно в основном дереве."].join("\n"))
         }
+        const allCompatible = p.auto && !p.conflicts.length && p.compatible
+        if (allCompatible || p.automaticRows.length) {
+          if ((await plan()).id !== p.id || await night(sessionID) || signal.aborted)
+            return await send(sessionID,"Условия обновления изменились. Проверьте новый план.")
+          const result = allCompatible ? p.apply(p.auto,true) : p.commit(p.auto,new Set(p.automaticRows),true)
+          record(source,"applied",p)
+          await send(sessionID,[`Обновлено автоматически. Файлов: ${result.count}.`,
+             ...result.report,result.count?"Выполните /reload.":""].join("\n"))
+          if (allCompatible) return
+          p = await plan()
+          if (!p.pending || p.paused || signal.aborted) return
+        }
+        offered = p.id
       }
+      const text = summary(p)
+      const enable = action === "enable" || (action !== "disable" && p.auto)
+      const rows = p.display(enable)
+      const fullPlan = [root,text,...(rollback?p.diff:formatRows(rows))].join("\n")
       if (!p.active || (rollback ? p.conflicts.length : !rows.some(available))) {
         record(source,p.conflicts.length ? "conflict" : "current",p)
         return await send(sessionID,fullPlan)
       }
-      const title = rollback ? "Откатить обновление разрешений?" :
-        enable !== p.auto ? `${enable ? "Включить" : "Отключить"} автоприменение и обновить разрешения?` :
-          "Обновить разрешения проекта?"
+      const title = rollback ? "Откатить обновление MUAGBA?" :
+        enable !== p.auto ? `${enable ? "Включить" : "Отключить"} автоприменение и обновить MUAGBA?` :
+          "Обновить управляемые файлы проекта?"
       const approval = AbortSignal.any([signal,AbortSignal.timeout(600_000)])
       const answer = await askForm(ctx,sessionID,title,[{
         type:"string",key:"decision",title:"Решение владельца",required:true,custom:false,
@@ -105,7 +118,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         required:false,
       }]],approval,async ()=>{
         await ctx.session.synthetic({sessionID,text:fullPlan,
-          description:"MUAGBA: план обновления разрешений",metadata:formNotice,resume:false})
+           description:"MUAGBA: план обновления",metadata:formNotice,resume:false})
       },{muagbaPermissionPlan:fullPlan}).catch(()=>null)
       const decision = answer?.decision
       if (typeof decision!=="string" || decision==="cancel" || (rollback && decision!=="apply") || approval.aborted) {
@@ -130,7 +143,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       record(source,!rollback && !selected.size?"rejected":"applied",{...p,count:result.count})
       const skipped = rows.filter(r=>r.blocked || (available(r) && !selected.has(r)))
       const status = rollback ? "Откат выполнен" : !selected.size ? "Все изменения отклонены" :
-        skipped.length ? "Обновление применено частично" : "Разрешения обновлены"
+         skipped.length ? "Обновление применено частично" : "MUAGBA обновлена"
       await send(sessionID,[`${status}. Файлов: ${result.count}.`, ...result.report,
         ...skipped.length ? ["Не применено:",...formatRows(skipped,rows).slice(1)] : [],
         result.count?"Выполните /reload.":""].join("\n"))

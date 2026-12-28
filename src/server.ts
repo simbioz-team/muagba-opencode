@@ -8,6 +8,8 @@ import { runtimePaths } from "./shared/runtime-paths.ts"
 import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
+import { projectConfigurationProposal } from "./updates/project-configuration.ts"
+import { planFrame } from "./updates/frame.ts"
 import { withChecksSetup } from "./checks/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
@@ -154,26 +156,6 @@ export default Plugin.define({
       if (versionWarning) logEvent("version_warning", { text: versionWarning })
     } catch {
       // Проверка версии — отчёт, а не гейт.
-    }
-
-    // Файлы каркаса в проекте обновляются сами (ADR-0017): лаунчер, land,
-    // правила базы в AGENTS.md. Без этого обновление плагина не доезжало до
-    // проекта — так у narta остался ручной night-switch и не появился
-    // plugin-root. Скрипт сам берёт окно блокировки и молчит, если версия та же.
-    let syncReport = ""
-    try {
-      if (root === main || (!permissions && !projectPermissions)) {
-        const sync = await runScript(join(pluginRoot, "scripts", "template_sync.py"), {
-          cwd: root,
-          input: JSON.stringify({ cwd: root }),
-          env: { MUAGBA_PLUGIN_ROOT: pluginRoot, MUAGBA_PROJECT_DIR: root },
-          timeoutMs: 30_000,
-        })
-        syncReport = sync.stdout.trim()
-        if (syncReport) logEvent("template_sync", { text: syncReport })
-      }
-    } catch {
-      // Синхронизация каркаса — отчёт; сессия не должна из-за неё падать.
     }
 
     // Project data lives in .opencode; scripts can still be called with this env.
@@ -592,6 +574,8 @@ export default Plugin.define({
     const controller = new AbortController()
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
+      configuration: async () => projectConfigurationProposal(main,await listModels()),
+      frame: () => planFrame(main,pluginRoot),
     })
     const showPermissionUpdate = (sessionID:string) => {
       void notifyUpdate(sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
@@ -834,17 +818,6 @@ export default Plugin.define({
               }
             } catch {
               // Version warning is best-effort.
-            }
-            try {
-              if (syncReport) {
-                await ctx.session.instructions.entry.put({
-                  sessionID: data.sessionID,
-                  key: "muagba-sync",
-                  value: `Каркас muagba обновлён в проекте:\n${syncReport}`,
-                })
-              }
-            } catch {
-              // Sync report is best-effort.
             }
             continue
           }

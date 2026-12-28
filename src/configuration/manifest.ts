@@ -3,9 +3,12 @@ import {
   closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync,
 } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import type { AnySchema } from "ajv/dist/2020.js"
 import compatibility from "./compatibility.json" with { type: "json" }
-import { parseConfiguration, resolveConfiguration, validateConfiguration } from "./reader.ts"
+import { parseConfiguration, resolveConfiguration, validateConfiguration, writeOverrideValue } from "./reader.ts"
+import { readSafe, readSafeImage, type Change } from "./update-store.ts"
+import type { Mechanisms } from "./general.ts"
 
 export type ConfigurationDefinition = {
   path: string
@@ -17,6 +20,15 @@ export type ConfigurationDefinition = {
 }
 
 export type ConfigurationEntryPoint = { path: string; text: string; mode: number }
+export type ConfigurationProposal = {
+  definitions: readonly ConfigurationDefinition[]
+  entryPoints?: readonly ConfigurationEntryPoint[]
+  mechanisms?: Mechanisms
+  equivalentMechanisms?: (keyof Mechanisms)[]
+  routingEvidence?: unknown
+  permissionBase?: string
+  missing?: { path:string; reason:string }[]
+}
 
 type Manifest = {
   muagbaVersion: string
@@ -199,13 +211,131 @@ export function initializeProjectConfiguration(
   return manifest
 }
 
+export function planConfigurationUpdate(
+  root: string, version: string, proposal: ConfigurationProposal,
+) {
+  const { definitions, mechanisms, equivalentMechanisms = [], permissionBase, entryPoints = [] } = proposal
+  const manifestPath = `.muagba/${manifestName}`
+  const initialManifest = readSafe(root, manifestPath)
+  const current = readProjectManifest(root)
+  if (initialManifest !== readSafe(root, manifestPath)) throw new Error("Манифест изменился при чтении")
+  if (current && current.muagbaVersion !== version) {
+    const installed = parseVersion(version)
+    const configured = parseVersion(current.muagbaVersion)
+    if (!installed || !configured || installed[0] !== configured[0] ||
+        installed[1] < configured[1] || (installed[1] === configured[1] && installed[2] < configured[2]))
+      throw new Error("Поставленная версия несовместима с манифестом; используйте штатный откат или миграцию")
+  }
+  const next: Manifest = {
+    muagbaVersion: version,
+    schemaVersions: { ...current?.schemaVersions },
+    managedFiles: { ...current?.managedFiles },
+  }
+  const changes = new Map<string, Change>()
+  let compatible = true
+  function stage(path: string, after: string | null, before = readSafe(root, path)) {
+    const image = readSafeImage(root,path)
+    if (image.text !== before) throw new Error(`${path}: файл изменился при сверке`)
+    changes.set(path, {
+      path, before, after, expectedMode:before === null ? undefined : image.mode,
+      targetMode:before === null && after !== null ? 0o644 : undefined,
+    })
+  }
+  const layer = (file: string, text: string) => ({ file, values: parseConfiguration(text, file) })
+  const supplied = new Set(definitions.map(d => d.path))
+  for (const { path, text, mode } of entryPoints) {
+    const {text:before,mode:actualMode} = readSafeImage(root,path)
+    if (before !== null && before !== text) throw new Error(`${path}: существующая точка входа`)
+    if (before === null) {
+      changes.set(path,{path,before,after:text,targetMode:mode})
+      compatible = false
+    } else {
+      if (!(actualMode & 0o100)) throw new Error(`${path}: нужна исполняемая точка входа`)
+      stage(path,before,before)
+    }
+  }
+  for (const definition of definitions) {
+    const {path, defaults, schema, schemaVersion} = definition
+    const baseName = `defaults/${path}`
+    const basePath = `.muagba/${baseName}`
+    const userPath = `.muagba/${path}`
+    const previous = readSafe(root, basePath)
+    if (Object.hasOwn(next.managedFiles, baseName)) {
+      if (previous === null || checksum(previous) !== next.managedFiles[baseName])
+        throw new Error(`${basePath}: управляемая база изменилась после проверки`)
+      if (next.schemaVersions[path] !== schemaVersion)
+        throw new Error(`${basePath}: для смены версии схемы нужна отдельная миграция`)
+    } else if (previous !== null && previous !== defaults) {
+      throw new Error(`${basePath}: происхождение существующей базы не подтверждено`)
+    }
+    const user = readSafe(root, userPath)
+    const override = layer(userPath, user ?? "")
+    let updatedUser = user ?? userFile(definition)
+    if (path === "config.yaml" && mechanisms) {
+      const currentModes = override.values.mechanisms as Mechanisms | undefined
+      for (const [key,value] of Object.entries(mechanisms)) {
+        if (currentModes?.[key as keyof Mechanisms] === undefined)
+          updatedUser = writeOverrideValue(updatedUser,["mechanisms",key],value,userPath)
+      }
+    }
+    const future = resolveConfiguration(schema, layer(basePath, defaults), layer(userPath,updatedUser)).value
+    const before = resolveConfiguration(schema, layer(basePath, previous ?? defaults), override).value
+    if (path === "config.yaml" && mechanisms) {
+      const currentModes = {
+        ...Object.fromEntries(equivalentMechanisms.map(key=>[key,mechanisms[key]])),
+        ...before.mechanisms as Mechanisms | undefined,
+      }
+      if (Object.keys(currentModes).length) before.mechanisms = currentModes
+    }
+    if (!isDeepStrictEqual(before, future)) compatible = false
+    next.schemaVersions[path] = schemaVersion
+    next.managedFiles[baseName] = checksum(defaults)
+    stage(basePath, defaults, previous)
+    stage(userPath, updatedUser, user)
+  }
+  for (const [path, schemaVersion] of Object.entries(current?.schemaVersions ?? {})) {
+    if (supplied.has(path)) continue
+    const baseName = `defaults/${path}`
+    const basePath = `.muagba/${baseName}`
+    const previous = readSafe(root, basePath)
+    if (previous === null || checksum(previous) !== next.managedFiles[baseName])
+      throw new Error(`${basePath}: управляемая база изменилась после проверки`)
+    if (!path.startsWith("orchestration/")) {
+      // Another subsystem still owns this registered file.
+      requireConfigurationSchema(current!, path, version, [schemaVersion])
+      stage(basePath, previous, previous)
+      continue
+    }
+    compatible = false
+    stage(basePath, null, previous)
+    delete next.managedFiles[baseName]
+    delete next.schemaVersions[path]
+  }
+  const ignorePath = ".muagba/.gitignore"
+  const ignore = readSafe(root, ignorePath)
+  if (ignore !== null && !hasRequiredIgnoreRules(ignore))
+    throw new Error(`${ignorePath}: добавьте /local/ и /runtime/ после исключений`)
+  stage(ignorePath, ignore ?? projectIgnore, ignore)
+  if (permissionBase !== undefined) {
+    const path = ".muagba/permissions/base.yaml"
+    const before = readSafe(root,path)
+    if (before === null) {
+      stage(path,permissionBase,null)
+      compatible = false
+    }
+  }
+  stage(manifestPath, isDeepStrictEqual(current, next) ? initialManifest : JSON.stringify(next, null, 2)+"\n", initialManifest)
+  return { changes: [...changes.values()], compatible }
+}
+
+const parseVersion = (text: string) => /^\d+\.\d+\.\d+$/.test(text) ? text.split(".").map(Number) : undefined
+
 export function requireConfigurationSchema(
   manifest: Manifest,
   file: string,
   installedVersion: string,
   supportedVersions: readonly number[],
 ) {
-  const parseVersion = (text: string) => /^\d+\.\d+\.\d+$/.test(text) ? text.split(".").map(Number) : undefined
   const current = parseVersion(installedVersion)
   const configured = parseVersion(manifest.muagbaVersion)
   const matrix: Record<string,Record<string,Record<string,number>>> = compatibility
