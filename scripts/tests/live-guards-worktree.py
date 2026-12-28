@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
 repo = Path(__file__).resolve().parents[2]
 live = runpy.run_path(str(Path(__file__).with_name("live-connection-permissions.py")))
@@ -49,3 +50,32 @@ with tempfile.TemporaryDirectory() as temp:
             live["assert_results"](location, expected)
     subprocess.run(["python3", repo / "scripts/guards_switch.py", "on", "--cwd", tree], check=True)
     assert (tree / "opencode.jsonc").read_text() == local
+
+    with live["serve"](main, root / "shared", "day") as api:
+        sessions = {d: api("POST", "session", {"location": {"directory": str(d)}})["id"]
+                    for d in (main, tree)}
+        disabled = set()
+        for i, (target, state) in enumerate([
+            (main, "off"), (tree, "off"), (main, "on"), (tree, "on"),
+            (tree, "off"), (main, "off"), (tree, "on"), (main, "on"),
+        ]):
+            subprocess.run(["python3", repo / "scripts/guards_switch.py", state, "--cwd", target], check=True)
+            (disabled.add if state == "off" else disabled.remove)(target)
+            time.sleep(1.5)  # Allow OpenCode's config watcher to reload both locations.
+            for d, sid in sessions.items():
+                effect = "allow" if d in disabled else "deny"
+                checks = {"fixture_generated": effect, "fixture_required": effect,
+                          "shell": effect, "fixture_owner": "deny"}
+                if d == tree:
+                    checks["fixture_local"] = "deny"
+                expected = {}
+                for action, decision in checks.items():
+                    label = f"{i} {d.name} {action}"
+                    expected[label] = decision
+                    api("POST", f"session/{sid}/command", {"name": "probe-permission",
+                        "text": json.dumps({"action": action, "label": label,
+                                            "resource": "git tag probe" if action == "shell" else "*"})})
+                live["assert_results"](d, expected)
+            if not disabled:
+                assert (main / "opencode.jsonc").read_text() == config
+                assert (tree / "opencode.jsonc").read_text() == local

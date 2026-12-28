@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from runtime_paths import append_journal
+from runtime_paths import RuntimePaths, append_journal
 
 MARK = "muagba-guards-off"
 
@@ -42,17 +43,32 @@ def is_off(cwd: Path) -> bool:
 STARTS = {"// muagba:начало базовых разрешений", "// muagba:начало обязательных запретов"}
 END = "// muagba:конец"
 INHERITED = b"// MUAGBA-INHERITED"
+PREFIX = b"// MUAGBA-OFF "
 
 
-def inherited_rules(root: Path, block: bytes) -> list[bytes]:
-    """Neutralize generated restrictions loaded from enclosing worktrees."""
+def without_overrides(data: bytes) -> bytes:
+    return re.sub(rb'\r?\n\{"action": [^\r\n]+, ' + INHERITED + rb'\r?\n', b"", data)
+
+
+def permission_entries(data: bytes) -> list[dict]:
+    text = data.decode("utf-8-sig")
+    for pattern in (r'//[^\n]*|/\*.*?\*/', r',(?=\s*[\]}])'):
+        text = re.sub(r'"(?:\\.|[^"\\])*"|' + pattern,
+                      lambda match: match[0] if match[0].startswith('"') else "", text, flags=re.S)
+    return json.loads(text).get("permissions", [])
+
+
+def inherited_rules(root: Path, block: bytes, disabled: bool) -> list[bytes]:
+    """Derive both modes from the original rules, independent of switch order."""
     overrides = {}
     configs = []
     for parent in reversed(root.parents):
         config = parent / "opencode.jsonc"
         if not config.is_file():
             continue
-        data = config.read_bytes().replace(b"\r\n", b"\n")
+        data = without_overrides(config.read_bytes()).replace(b"\r\n", b"\n")
+        data = b"".join(line.removeprefix(PREFIX) for line in data.splitlines(keepends=True))
+        original = data
         managed = []
         for start in STARTS:
             if start.encode() in data:
@@ -69,10 +85,10 @@ def inherited_rules(root: Path, block: bytes) -> list[bytes]:
                 if not line.strip().startswith(b"{"):
                     continue
                 entry = json.loads(line.strip().rstrip(b","))
-                if entry.get("effect") in ("ask", "deny"):
+                if not disabled or entry.get("effect") in ("ask", "deny"):
                     entry["effect"] = "allow"
                     overrides[entry["action"], entry["resource"]] = entry
-        configs.append(data)
+        configs.append(data if disabled else original)
     if not overrides:
         return []
     # Replay native rules for affected actions, including narrower exceptions.
@@ -81,30 +97,26 @@ def inherited_rules(root: Path, block: bytes) -> list[bytes]:
     defaults.append({"action": "read", "resource": "*.env.example", "effect": "allow"})
     global_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
     local = [global_dir / file for file in ("opencode.json", "opencode.jsonc")]
-    for data in [file.read_bytes() for file in local if file.is_file()] + configs:
-        # Preserve quoted strings while dropping JSONC comments and trailing commas.
-        text = data.decode("utf-8-sig")
-        for pattern in (r'//[^\n]*|/\*.*?\*/', r',(?=\s*[\]}])'):
-            text = re.sub(r'"(?:\\.|[^"\\])*"|' + pattern,
-                          lambda match: match[0] if match[0].startswith('"') else "", text, flags=re.S)
-        defaults.extend(json.loads(text).get("permissions", []))
-    rules = list(overrides.values())
+    if disabled:
+        configs = [file.read_bytes() for file in local if file.is_file()] + configs
+    else:
+        defaults = []
+    for data in configs:
+        defaults.extend(permission_entries(data))
+    rules = list(overrides.values()) if disabled else []
+    # A replayed wildcard may otherwise supersede a later, more specific user deny.
+    replay_all = any("*" in rule["action"] for rule in defaults) or any("*" in action for action, _ in overrides)
     for rule in defaults:
-        if any(action == rule["action"] or "*" in (action, rule["action"]) for action, _ in overrides):
+        if replay_all or any(action == rule["action"] for action, _ in overrides):
             rules.append(rule)
     return [json.dumps({key: rule[key] for key in ("action", "resource", "effect")},
                        ensure_ascii=False).encode() for rule in rules]
 
 
-def static_rules(cwd: Path, disabled: bool) -> None:
+def render_rules(root: Path, original: bytes, disabled: bool, restore_parent: bool) -> bytes:
     """OpenCode loads generated rules before hooks. Only touch MUAGBA lines."""
-    root = Path(git(cwd, "rev-parse", "--show-toplevel") or cwd)
-    path = root / "opencode.jsonc"
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError(f"{path}: ожидался обычный файл")
-    original = path.read_bytes() if path.exists() else b""
-    prefix = b"// MUAGBA-OFF "
-    clean = re.sub(rb'\r?\n\{"action": [^\r\n]+, ' + INHERITED + rb'\r?\n', b"", original)
+    prefix = PREFIX
+    clean = without_overrides(original)
     lines = clean.splitlines(keepends=True)
     template = Path(__file__).resolve().parents[1] / "template/opencode.jsonc"
     # Before the first update the template array has no ownership markers.
@@ -137,8 +149,8 @@ def static_rules(cwd: Path, disabled: bool) -> None:
     if inside:
         raise ValueError("Незакрытый блок MUAGBA")
     output = b"".join(result)
-    if disabled:
-        overrides = inherited_rules(root, block)
+    if disabled or restore_parent:
+        overrides = inherited_rules(root, block, disabled)
         if overrides:
             # Place these before the worktree's own settings, never after user rules.
             if not output:
@@ -153,14 +165,19 @@ def static_rules(cwd: Path, disabled: bool) -> None:
             at = array.end()
             header = b"".join(eol + rule + b", " + INHERITED + eol for rule in overrides)
             output = output[:at] + header + output[at:]
-    elif output == b'// MUAGBA-TEMPORARY\n{"permissions": [\n]}\n':
+            return output
+    if output == b'// MUAGBA-TEMPORARY\n{"permissions": [\n]}\n':
+        return b""
+    return output.replace(b'{\n"permissions": [\n], // MUAGBA-TEMPORARY\n', b"{", 1)
+
+
+def replace_config(path: Path, original: bytes, output: bytes) -> None:
+    if not output:
+        if path.read_bytes() != original:
+            raise RuntimeError(f"{path} изменён во время переключения")
         path.unlink()
         return
-    else:
-        output = output.replace(b'{\n"permissions": [\n], // MUAGBA-TEMPORARY\n', b"{", 1)
-    if output == original:
-        return
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write(output)
     try:
         if path.exists():
@@ -170,6 +187,35 @@ def static_rules(cwd: Path, disabled: bool) -> None:
         os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
+
+
+def static_rules(cwd: Path, disabled: bool) -> None:
+    paths = RuntimePaths(cwd)
+    root = paths.tree if paths.common else cwd
+    trees = {d for d in paths.trees if d.is_dir() and (d / ".git").exists()} | {root}
+    changes = []
+    for tree in sorted(trees, key=lambda d: len(d.parts), reverse=disabled):
+        if tree != root and root not in tree.parents:
+            continue
+        path = tree / "opencode.jsonc"
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"{path}: ожидался обычный файл")
+        original = path.read_bytes() if path.exists() else b""
+        off = disabled if tree == root else is_off(tree)
+        restore = any(parent in trees and is_off(parent) for parent in tree.parents)
+        output = render_rules(tree, original, off, restore)
+        if output != original:
+            changes.append((path, original, output))
+    # Protect descendants before removing rules; restore ancestors first on enable.
+    written = []
+    try:
+        for path, original, output in changes:
+            replace_config(path, original, output)
+            written.append((path, original, output))
+    except Exception:
+        for path, original, output in reversed(written):
+            replace_config(path, output, original)
+        raise
 
 
 def load(p: Path) -> dict:
@@ -216,11 +262,12 @@ def cmd_on(cwd: Path) -> int:
         static_rules(cwd, False)
         print("Ограничения и так действуют.")
         return 0
+    saved = mark.read_bytes()
     mark.unlink()
     try:
         static_rules(cwd, False)
     except Exception:
-        mark.touch()
+        mark.write_bytes(saved)
         raise
     log_event(cwd, "on")
     print("Ограничения агентов действуют.")
@@ -260,7 +307,16 @@ def main() -> int:
     a = ap.parse_args()
     if a.cmd == "notice":
         return cmd_notice()
-    return {"off": cmd_off, "on": cmd_on, "status": cmd_status}[a.cmd](Path(a.cwd).resolve())
+    cwd = Path(a.cwd).resolve()
+    if a.cmd == "status":
+        return cmd_status(cwd)
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    lock = os.open(common or cwd, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return {"off": cmd_off, "on": cmd_on}[a.cmd](cwd)
+    finally:
+        os.close(lock)
 
 
 if __name__ == "__main__":

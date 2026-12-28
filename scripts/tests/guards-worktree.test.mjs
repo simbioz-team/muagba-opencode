@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import {execFileSync} from "node:child_process"
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,copyFileSync} from "node:fs"
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,copyFileSync,existsSync,symlinkSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join,resolve} from "node:path"
 import test from "node:test"
@@ -9,6 +9,42 @@ import {readPermissionRules} from "../../src/permissions-config.ts"
 import {dispatchForLocation} from "../../src/branches.ts"
 
 const repo=resolve(import.meta.dirname,"../..")
+test("nested checkout keeps its own guards mode across parent switches", t=>{
+  const root=mkdtempSync(join(tmpdir(),"guards-nested-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const child=join(root,"nested")
+  const git=(...args)=>execFileSync("git",args,{cwd:root,stdio:"pipe"})
+  git("init","-q")
+  git("-c","user.name=test","-c","user.email=t@t","commit","-qm","init","--allow-empty")
+  git("worktree","add","--detach",child)
+  const config=join(root,"opencode.jsonc"), local=join(child,"opencode.jsonc")
+  const fixture=`{"permissions":[
+    // muagba:начало обязательных запретов
+    {"action":"fixture","resource":"*","effect":"deny"},
+    // muagba:конец
+    {"action":"fixture","resource":"exception","effect":"allow"}
+  ]}`
+  writeFileSync(config,fixture)
+  const run=(cwd,state)=>execFileSync("python3",[join(repo,"scripts/guards_switch.py"),state],
+    {cwd,stdio:"pipe",env:{...process.env,XDG_CONFIG_HOME:join(root,"empty")}})
+  const rules=()=>readPermissionRules(readFileSync(local,"utf8"))
+  run(root,"off")
+  assert.deepEqual(rules(),readPermissionRules(fixture))
+  assert.equal(guardsOff(child),false)
+  run(child,"off")
+  const expected=readPermissionRules(fixture.replace("deny","allow"))
+  assert.deepEqual(rules(),expected)
+  run(root,"on")
+  assert.deepEqual(rules(),expected)
+  assert.equal(guardsOff(child),true)
+  run(child,"on")
+  assert.equal(existsSync(local),false)
+  symlinkSync(config,local)
+  assert.throws(()=>run(root,"off"))
+  assert.equal(guardsOff(root),false)
+  assert.equal(readFileSync(config,"utf8"),fixture)
+})
+
 test("guards off removes only generated permissions in one checkout; on restores exact bytes", async t=>{
   const tmp=mkdtempSync(join(tmpdir(),"guards-worktree-"))
   t.after(()=>rmSync(tmp,{recursive:true,force:true}))
