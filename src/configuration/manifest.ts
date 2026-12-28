@@ -4,6 +4,7 @@ import {
 } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import type { AnySchema } from "ajv/dist/2020.js"
+import compatibility from "./compatibility.json" with { type: "json" }
 import { parseConfiguration, resolveConfiguration, validateConfiguration } from "./reader.ts"
 
 export type ConfigurationDefinition = {
@@ -207,8 +208,11 @@ export function requireConfigurationSchema(
   const parseVersion = (text: string) => /^\d+\.\d+\.\d+$/.test(text) ? text.split(".").map(Number) : undefined
   const current = parseVersion(installedVersion)
   const configured = parseVersion(manifest.muagbaVersion)
+  const matrix: Record<string,Record<string,Record<string,number>>> = compatibility
+  const supported = current && configured && matrix[current.slice(0,2).join(".")]?.[configured.slice(0,2).join(".")]?.[file]
+  const compatible = typeof supported === "number" && supported === manifest.schemaVersions[file]
   if (installedVersion !== manifest.muagbaVersion && (!current || !configured ||
-      current[0] !== configured[0] || (current[0] === 0 && current[1] !== configured[1]) ||
+      current[0] !== configured[0] || (current[0] === 0 && current[1] !== configured[1] && !compatible) ||
       current[1] < configured[1] || (current[1] === configured[1] && current[2] < configured[2]))) {
     throw new Error(`${file}: MUAGBA ${installedVersion} несовместима с конфигурацией ${manifest.muagbaVersion}`)
   }
