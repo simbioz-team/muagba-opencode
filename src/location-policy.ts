@@ -172,7 +172,9 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     const role = agents.data.find((r: any) => r.id === agent)
     if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
       throw new Error(`Missing role ${agent} in ${location}`)
-    if (!guardsOff(location) && policy.version === 1 && readers.has(agent)) {
+    // Historical files always imply role restrictions, even when incomplete.
+    const rolePolicy = policy.version === 1 || Object.hasOwn(policy,"profiles")
+    if (!guardsOff(location) && rolePolicy && readers.has(agent)) {
       // Require the configured deny or a blanket one. Two different globs
       // may overlap, so a later non-deny must be provably disjoint.
       const overlaps = (a:string,b:string,resource = false) => /[*?]/.test(a) && /[*?]/.test(b) ||

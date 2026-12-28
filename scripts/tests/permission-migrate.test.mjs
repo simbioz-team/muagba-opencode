@@ -142,6 +142,7 @@ test("role grants, ambiguous patterns, MCP names, duplicate keys and unknown set
   const { root, put, get, run } = fixture(t);
   for (const value of [
     { version: 1, profiles: [{ roles: ["build"], tools: ["private_tool"] }] },
+    { ...policy, profiles: [{ roles: ["build"], tools: ["private_tool"] }] },
     { ...policy, allow: ["git *", "private?"] },
     { ...policy, allow: ["narta_private"] },
     { ...policy, extra: "private" },

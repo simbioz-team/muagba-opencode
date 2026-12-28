@@ -6,7 +6,7 @@ import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
 
 type Hook = (event: any, policy?: Decision, consumeConfirmation?: (identity?: string) => boolean,
-  approved?: (identity?: string) => void) => Promise<void>
+  approved?: (identity?: string) => void) => Promise<void | boolean>
 
 function invocation(session: string, source: any) {
   if (session && source?.messageID && source.id) return JSON.stringify([session,source.messageID,source.id])
@@ -43,7 +43,6 @@ type Options = ReturnType<typeof policyForLaunch> & {
   root: string
   mode: Mode
   night: (sessionID: string) => boolean | Promise<boolean>
-  projectMode: boolean
   saved?: (action: string, resources: string[]) => Promise<boolean>
   connection?: ResolveConnection
   write: (event: AuditEvent) => unknown
@@ -104,9 +103,9 @@ export function createMonitor(options: Options) {
   }
   function before(next: Hook): Hook {
     return async event => {
-      const project = options.projectMode && invocation(event.sessionID,event)
+      const project = invocation(event.sessionID,event)
       if (project && projectCalls.get(project)?.phase === "admitted") projectCalls.delete(project)
-      const call = !options.projectMode && event.tool === "shell" && invocation(event.sessionID,event)
+      const call = event.tool === "shell" && project
       if (call) receipts.delete(call)
       const row = base(event, event.tool, event.input?.command)
       let result: Decision | undefined
@@ -122,7 +121,7 @@ export function createMonitor(options: Options) {
             stage = "policy"
             throw new Error(`MUAGBA: ${action} запрещено (${result.source})`)
           }
-          if (options.projectMode && result.effect === "ask" && result.trace.length &&
+          if (result.effect === "ask" && result.trace.length &&
               acceptsSaved(result) && !await options.night(event.sessionID) &&
               await options.saved?.(action, resources)) {
             result = {...result, effect:"allow"}
@@ -132,14 +131,14 @@ export function createMonitor(options: Options) {
         let approved = false
         let binding: string | undefined
         await next(event, result?.trace.length ? result : undefined, identity => {
-          if (project) {
+          if (project && event.tool !== "shell") {
             // The async event stream may deliver the reply during policy checks.
             const state = projectCalls.get(project)
             projectCalls.delete(project)
             return state?.phase === "confirmed" && state.identity === identity &&
               state.digest === toolDigest(event.tool,event.input)
           }
-          const key = !options.projectMode && event.tool === "shell" &&
+          const key = event.tool === "shell" &&
             shellKey(event.sessionID,event,event.input)
           return !!key && confirmed.delete(key)
         }, identity => { approved = true; binding = identity })
@@ -169,7 +168,7 @@ export function createMonitor(options: Options) {
       const resources: string[] = (event.resources ?? []).map(String)
       const row = base(event, event.action, resources[0])
       const original = event.effect
-      const project = options.projectMode && invocation(event.sessionID,event.source)
+      const project = invocation(event.sessionID,event.source)
       const state = project ? projectCalls.get(project) : undefined
       if (project && state?.phase === "admitted") projectCalls.delete(project)
       const call = event.action === "shell" && event.source?.type === "tool" && invocation(event.sessionID,event.source)
@@ -197,7 +196,7 @@ export function createMonitor(options: Options) {
           result = await resolveOperation(layers, event.action, resources, role, connection)
           // A native ask may be an explicit restriction. Only OpenCode can
           // discharge that request from its own saved permissions.
-          if (options.projectMode && !result.trace.length) result = undefined
+          if (!result.trace.length) result = undefined
           if (approved && !unattended && result?.effect === "ask" && acceptsSaved(result))
             result = {...result, effect:"allow"}
           if (result?.effect === "ask" && original === "allow" && !unattended &&
@@ -205,7 +204,7 @@ export function createMonitor(options: Options) {
             saved = true
             result = {...result, effect:"allow"}
           }
-          if (result && result.effect !== "allow" && !(options.projectMode && result.effect === "ask")) {
+          if (result?.effect === "deny") {
             source = "policy"
             event.effect = result.effect
             event.message = `MUAGBA: ${result.source}`
@@ -213,12 +212,12 @@ export function createMonitor(options: Options) {
         }
         const proposed = event.effect
         let binding: string | undefined
-        if (proposed !== "deny") await next(event, result, identity => {
+        const admitted = proposed !== "deny" && await next(event, result, identity => {
           binding = identity
           return state?.phase === "admitted" && state.identity === identity && state.digest === nativeToolDigest(event)
         })
         if (original === "deny" || proposed === "deny") event.effect = "deny"
-        else if (!options.projectMode && result?.effect === "ask" && event.effect === "allow") event.effect = "ask"
+        else if (!admitted && result?.effect === "ask" && event.effect === "allow") event.effect = "ask"
         if (event.action === "shell" && event.effect === "allow" && resources.some(cmd=>serviceQuery(cmd) === false)) {
           event.effect = unattended ? "deny" : "ask"
           event.message = "MUAGBA: проверьте параметры systemctl и запрошенные свойства службы"
@@ -255,10 +254,10 @@ export function createMonitor(options: Options) {
         request:data.id, at:event.created, id:event.id}
       if (questions.size >= 4096) questions.delete(questions.keys().next().value!)
       const input = data.metadata?.input
-      const shell = !options.projectMode && data.action === "shell" && data.source?.type === "tool" &&
+      const shell = data.action === "shell" && data.source?.type === "tool" &&
           data.resources?.length === 1 && data.resources[0] === input?.command
         ? shellKey(data.sessionID,data.source,input) : undefined
-      const project = options.projectMode ? invocation(data.sessionID,data.source) : undefined
+      const project = data.action === "shell" ? undefined : invocation(data.sessionID,data.source)
       if (data.id) {
         if (seenRequests.has(data.id)) return
         if (seenRequests.size < 65536) seenRequests.add(data.id)

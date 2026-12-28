@@ -13,16 +13,16 @@ import { planFrame } from "./updates/frame.ts"
 import { withChecksSetup } from "./checks/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
-import { projectRoot, loadPolicy } from "./permissions"
-import { hasCompiledPermissions } from "./permissions-config.ts"
+import { projectRoot } from "./permissions"
+import { loadProjectPolicy, applyProfile } from "./permissions/project-policy.ts"
+import { operationChecks } from "./permissions/operation-checks.ts"
 import { activeTemplate } from "./permissions/update.ts"
-import { createPermissionHooks } from "./permission-hooks.ts"
 import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
 import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { permissionService } from "./permissions/service.ts"
 import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
-import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
+import { guardShell, policyHook, registerGuardControl } from "./permissions/guard-control.ts"
 import { environmentNames } from "./policy"
 import { BranchRulesError, dispatchForLocation } from "./branches"
 import { directDispatch, managed } from "./managed"
@@ -77,18 +77,14 @@ export default Plugin.define({
     const main = projectRoot(root)
     let recoveryFailed = false
     try { recoverPermissions(main) } catch { recoveryFailed = true }
-    const configFile = join(root,"opencode.jsonc")
     const configTemplate = readFileSync(join(PLUGIN_ROOT,"template/opencode.jsonc"),"utf8")
     const templatePermissions = activeTemplate(main,configTemplate)
-    let compiledPermissions = false
-    try { compiledPermissions = hasCompiledPermissions(configFile) } catch { /* native config reports invalid input */ }
-    let permissions: ReturnType<typeof loadPolicy>
-    let projectPermissions: ReturnType<typeof parseProjectPermissions>
+    let projectPermissions: ReturnType<typeof loadProjectPolicy> | undefined
     let invalidPolicy = recoveryFailed
+    let invalidReason = "recovery"
     try {
-      projectPermissions = parseProjectPermissions(readPolicyFile(join(main, permissionsFile)))
-      if (!projectPermissions) permissions = loadPolicy(main)
-    } catch { invalidPolicy = true }
+      projectPermissions = loadProjectPolicy(main)
+    } catch { invalidReason = "permissions.json"; invalidPolicy = true }
     const projectID = ctx.location.project?.id
     const pluginRoot = PLUGIN_ROOT
     await ctx.rpc.register(Progress, {
@@ -160,6 +156,7 @@ export default Plugin.define({
 
     // Project data lives in .opencode; scripts can still be called with this env.
     await ctx.shell.hook("create.before", (event: any) => {
+      guardShell(event, root, pluginRoot)
       event.env.MUAGBA_PLUGIN_ROOT = pluginRoot
       event.env.MUAGBA_PROJECT_DIR = root
       event.env.MUAGBA_DIR = agentDir(root)
@@ -172,30 +169,18 @@ export default Plugin.define({
       async sessionID => ctx.session.get({sessionID}))
     const nightMode = launch.isNight
     const policy = await permissionService(ctx, {
-      root, main, paths, connection, night:nightMode, projectMode:!!projectPermissions, session:id => sessions.get(id),
+      root, main, paths, connection, night:nightMode, session:id => sessions.get(id),
       binding:id => managedRun?.engine.binding(id), usage:() => usage, defer: noteMorning,
     })
     const profile = policy.layers ? undefined : launch.restriction
-    if (policy.invalid) invalidPolicy = true
-    const policyHooks = createPermissionHooks(ctx, {
-      root, main, pluginRoot, permissions, projectMode: !!projectPermissions, templatePermissions,
-      invalidPolicy: () => invalidPolicy,
-      compiledPermissions: () => compiledPermissions,
-      sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, profile, noteMorning, connection:policy.guard,
-      logEvent: (event, extra) => {
-        if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
-          logEvent(event, extra)
-        } else {
-          void auditDirectory(extra.session_id).then(cwd => {
-            if (cwd) logEvent(event, {...extra, cwd})
-          }).catch(() => undefined)
-        }
-      },
-    })
-    await ctx.tool.hook("execute.before", whenGuarded(root, projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before)))
-    await ctx.tool.hook("execute.after", whenGuarded(root, policyHooks.after))
-    await ctx.permission.hook("evaluate", whenGuarded(root, projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate)))
+    if (policy.invalid) {invalidReason = "layers"; invalidPolicy = true}
+    await registerGuardControl(ctx, root)
+    await ctx.tool.hook("execute.before", policyHook(root, () => {
+      if (invalidPolicy) throw Error(`MUAGBA: проверьте настройки разрешений и выполните /reload (${invalidReason})`)
+    }))
+    await ctx.permission.hook("evaluate", policyHook(root, event => {
+      if (invalidPolicy) event.effect = "deny"
+    }))
 
     // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
     const agentsDir = join(pluginRoot, "agents")
@@ -213,7 +198,7 @@ export default Plugin.define({
     if (roleBodies.size) {
       await ctx.agent.transform((editor: any) => {
         const disabled = guardsOff(root)
-        if (!disabled) policyHooks.applyBuiltinRoles(editor, roleBodies)
+        if (!disabled && projectPermissions) applyProfile(editor, projectPermissions, root, roleBodies.keys())
         for (const [id, role] of roleBodies) {
           editor.update(id, (agent: any) => {
             agent.description = role.description
@@ -222,7 +207,6 @@ export default Plugin.define({
               "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
               "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
-            if (!disabled) policyHooks.applyRole(id, agent)
           })
         }
       })
@@ -399,7 +383,7 @@ export default Plugin.define({
       })
     })
 
-    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions), main)
+    const managedRun = managed(ctx, root, listModels, !!projectPermissions, main)
     const usage = paths && (paths.journal || managedRun) ? usageService({
       root, paths, projectID, models:listModels, engine:managedRun?.engine,
       session: sessionID => ctx.session.get({sessionID}),
@@ -496,7 +480,7 @@ export default Plugin.define({
             }
           }
           const verify = await prepareLocation(ctx, root, directory ?? root, input.agent)
-          const model = permissions || projectPermissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
+          const model = projectPermissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
           const child = await ctx.session.create({
             parentID: context.sessionID,
             agent: input.agent,
@@ -563,12 +547,14 @@ export default Plugin.define({
         )
       }).catch(() => undefined) // An audit write cannot affect authorization.
     }
-    let projectRunner: Awaited<ReturnType<typeof registerProjectPermissions>> | undefined
     if (projectPermissions) {
       try {
-        projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
+        await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
+          checks: operationChecks(pluginRoot,root),
+          nativeShellAssertion:true,
           night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
       } catch {
+        invalidReason = "permission hooks"
         invalidPolicy = true
       }
     }
@@ -609,7 +595,7 @@ export default Plugin.define({
 
     const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
       if (guardsOff(location)) return
-      if (invalidPolicy || (projectPermissions && (!projectRunner || location !== root))) return
+      if (invalidPolicy || location !== root) return
       const event = meta.parentID ? "SubagentStop" : "Stop"
       const state = treeState(location)
 
@@ -628,7 +614,7 @@ export default Plugin.define({
         }
       }
 
-      const result = await runGate(location, event, gateTimeoutMs, projectRunner)
+      const result = await runGate(location, event, gateTimeoutMs)
       if (result.skipped) {
         logEvent("gate", {session_id:sessionID,decision:"skipped",reason:result.output.slice(-400)})
         return
@@ -902,7 +888,7 @@ export default Plugin.define({
             if (meta.parentID) {
               try {
                 const runner = managedRun ?? (!invalidPolicy
-                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions), main) : undefined)
+                  ? managed(ctx, root, listModels, !!projectPermissions, main) : undefined)
                 if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })

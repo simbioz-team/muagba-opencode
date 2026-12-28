@@ -13,7 +13,6 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
   main: string
   paths?: RuntimePaths
   night: (sessionID: string) => boolean | Promise<boolean>
-  projectMode: boolean
   connection?: ResolveConnection
   session: (id: string) => {agent?: string; parentID?: string} | undefined
   binding: (id: string) => Binding | undefined

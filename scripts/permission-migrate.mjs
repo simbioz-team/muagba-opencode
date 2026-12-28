@@ -94,13 +94,13 @@ function plan(text) {
   parse(text, { schema: "json" });
   const policy = { version: 1, allow: [], ask: [], deny: [] };
   const blocked = [];
-  if (source.version === 1) {
+  if (source.version === 1 || (source.version === 2 && Object.hasOwn(source,"profiles"))) {
     requireSafe(
       Array.isArray(source.profiles),
-      `${permissionsFile}: invalid V1 profiles`,
+      `${permissionsFile}: invalid V${source.version} profiles`,
     );
     blocked.push(
-      `V1: ${source.profiles.length} profiles; built-in role grants require role-specific review`,
+      `V${source.version}: ${source.profiles.length} profiles; built-in role grants require role-specific review`,
     );
   } else {
     requireSafe(

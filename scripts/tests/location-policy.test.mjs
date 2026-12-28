@@ -204,4 +204,6 @@ test("version 2 verifies the real Location without requiring a blanket edit deny
   }
   const verify = await prepareLocation(ctx, root, dir, "reviewer", noEditDeny)
   assert.equal(typeof verify, "function")
+  put(policy, {version:2,allow:[],ask:[],deny:[],profiles:[]})
+  await assert.rejects(prepareLocation(ctx, root, dir, "reviewer", noEditDeny), /Missing edit deny/)
 })

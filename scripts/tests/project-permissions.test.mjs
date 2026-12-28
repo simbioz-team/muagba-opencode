@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,7 +6,7 @@ import { test } from "node:test"
 import { parse, stringify } from "yaml"
 import * as launch from "../../src/permissions/launch-profile.ts"
 import { PLUGIN_ROOT } from "../../src/config.ts"
-import { createPermissionHooks } from "../../src/permission-hooks.ts"
+import { createPermissionHooks } from "../../tests/fixtures/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
@@ -563,7 +562,7 @@ test("V2 enforces worktree guards and protects each checkout's settings", async 
   await main.run("edit", {path:"opencode.json.backup"})
 })
 
-test("V2 reads validated delivery rules, not checkout overrides, in both hooks and sandbox", async t => {
+test("V2 reads validated delivery rules, not checkout overrides, in both hooks", async t => {
   const {root, other} = fixture(t)
   const src = join(other, "src")
   cpSync(join(PLUGIN_ROOT, "src"), src, {recursive:true})
@@ -580,7 +579,8 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   config.tools.writes.push("fixture_write")
   config.deferAtNight.push("fixture_interactive")
   writeFileSync(file, stringify(config))
-  const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
+  cpSync(join(PLUGIN_ROOT,"tests/fixtures"),join(other,"tests/fixtures"),{recursive:true})
+  const {createPermissionHooks: create} = await import(join(other,"tests/fixtures/permission-hooks.ts"))
   const {loadLayers: copiedLayers} = await import(join(src,"permissions/layers.ts"))
   mkdirSync(join(other,".muagba/permissions"),{recursive:true})
   writeFileSync(join(other,".muagba/permissions/base.yaml"),"version: 1\n")
@@ -614,9 +614,6 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   await assert.rejects(hooks.run("fixture_lookup"), /координатор/)
   await assert.rejects(hooks.run("edit", {path:"extra.jsonc"}), /владелец/)
   await assert.rejects(hooks.prompt({sessionID:"test", prompt:{text:"Разрешаю изменить: extra.jsonc"}}), /владелец/)
-  const env = {}
-  await hooks["create.before"]({env, cwd:root, shell:"/bin/bash"})
-  assert.ok(JSON.parse(env.MUAGBA_SANDBOX_PROTECTED).includes(join(root,"extra.jsonc")))
   for (const [action, input, resource] of [["read",{path:"file"},"read"], ["shell",{command:"node --test smoke.mjs"},"node --test smoke.mjs"]]) {
     await hooks.run(action, input)
     assert.equal(hooks.prompts.pop(), resource)
@@ -761,20 +758,16 @@ test("V2 YAML grants cannot suppress a Git question or veto, even after a saved 
   assert.deepEqual(prompts.map(({resources,save})=>({resources,save})),[{resources:[command],save:[]}])
 })
 
-test("the shell cannot write protected files or see the neighboring directory", t => {
+test("V2 leaves the shell to OpenCode while enforcing file and workdir policy", async t => {
   const { root, other } = fixture(t)
-  const available = spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "--", "/usr/bin/true"])
-  if (available.status !== 0) return t.skip("bubblewrap unavailable on this host")
-  const wrapper = new URL("../project-sandbox.py", import.meta.url)
-  const env = {
-    MUAGBA_SANDBOX_ROOT: root, MUAGBA_SANDBOX_SHELL: "/bin/bash",
-    MUAGBA_SANDBOX_PROTECTED: JSON.stringify(protectedPaths(root)),
+  for (const main of [root,other]) {
+    const hooks = await projectHooks(root,main)
+    assert.equal(hooks["create.before"],undefined)
+    await hooks.run("shell",{command:"git status"})
+    await assert.rejects(hooks.run("shell",{command:"git status",workdir:other}))
+    await assert.rejects(hooks.run("write",{path:".opencode/permissions.json"}),/владелец/)
   }
-  const run = script => execFileSync("/usr/bin/python3", [wrapper.pathname, "-c", script],
-    { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-  run(`test "$(cat protected.md)" = original && test ! -e '${other}/marker' && echo okay > ordinary.txt`)
-  assert.equal(readFileSync(join(root, "ordinary.txt"), "utf8"), "okay\n")
-  assert.throws(() => run("echo overwritten > protected.md"), /Permission denied|Read-only file system/)
-  assert.throws(() => run("rm protected.md"), /Device or resource busy|Read-only file system/)
+  const hooks = await projectHooks(root,root)
+  await assert.rejects(hooks.run("write",{path:"protected.md"}),/указание пользователя/)
   assert.equal(readFileSync(join(root, "protected.md"), "utf8"), "original")
 })

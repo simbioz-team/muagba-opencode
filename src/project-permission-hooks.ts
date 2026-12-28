@@ -1,22 +1,25 @@
-import { guardsOff, whenGuarded } from "./config.ts"
-import { execFileSync } from "node:child_process"
-import { existsSync, realpathSync, statSync } from "node:fs"
-import { isAbsolute, join } from "node:path"
-import { runScript, type RunOptions } from "./adapter.ts"
-import { evaluateBranchPolicy, mentionsPublication, shellParts } from "./policy.ts"
+import { guardsOff } from "./config.ts"
+import { policyHook } from "./permissions/guard-control.ts"
+import { join } from "node:path"
+import { evaluateBranchPolicy, mentionsPublication, shellParts, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
-import { nightDenied, nightPolicyFiles } from "./night.ts"
+import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
 import type { Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
-import { fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
+import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
+import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
+import { checkCommand, launcher as checkLauncher, verifyInvocation } from "./permissions.ts"
+import { secretRead } from "./permissions/legacy/settings.ts"
+import type { operationChecks } from "./permissions/operation-checks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 import {
   fileOperations, isInside, permissionsFile, projectRuleEffect, protectedPathFile, protectedPaths,
-  scopedPath, userFileInstruction, type ProjectPermissions,
+  scopedPath, userFileInstruction,
 } from "./project-permissions.ts"
 
 const approval = "muagba_project_operation"
+const bashApproval = "muagba_bash_operation"
 
 function defaultEffect(tool: string, resources: string[], isNight: boolean) {
   if (localTools.has(tool)) return fallback.local
@@ -41,7 +44,9 @@ export async function registerProjectPermissions(ctx: any, options: {
   root: string
   main: string
   pluginRoot: string
-  policy: ProjectPermissions
+  policy: ProjectPolicy
+  checks?: ReturnType<typeof operationChecks>
+  nativeShellAssertion?: boolean
   night: IsNight
   profile?: ProfileEffect
   connection?: ResolveConnection
@@ -53,15 +58,28 @@ export async function registerProjectPermissions(ctx: any, options: {
   const admitted = new Map<string, true | ReadonlySet<string>>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
-  const common = root === main ? undefined : join(main, ".git")
   // Policy inputs themselves are always owner-only, independent of additional managed paths.
   const settings = [permissionsFile, protectedPathFile, ...managed.files,
-    ...(common ? managed.linkedFiles : managed.mainFiles)].map(path => join(root, path))
+    ...(root !== main ? managed.linkedFiles : managed.mainFiles)].map(path => join(root, path))
   const settingsDirs = [connectionPolicyDir, legacyMcpPolicyDir, installedPolicyDir,
     ...managed.directories].map(path => join(root, path))
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
   const deny = (reason: string): never => { throw new Error(`MUAGBA: ${reason}`) }
   const nightFiles = nightPolicyFiles(pluginRoot, main, root)
+  function roleFallback(role: string, tool: string, resources: string[], isNight: boolean, cwd = root) {
+    const grant = profileEffect(policy,role,tool,resources,root,isNight,cwd)
+    if (grant || !isNight || !process.env.MUAGBA_NIGHT_APPROVED) return grant
+    // A prepared approval only supplies the fallback; explicit restrictions
+    // from OpenCode, the project, connections and publication still win.
+    if (nightAllowed(tool,resources,process.env.MUAGBA_NIGHT_APPROVED,role)) return "allow"
+  }
+  function baseEffect(tool:string, resources:string[], isNight:boolean, grant: "allow" | undefined, layer?:Decision) {
+    if (layer?.effect === "allow" || grant === "allow") return "allow"
+    // A generic routine default must not re-grant an operation that failed
+    // the profile's role, argument or working-directory check.
+    if (policy.grants && tool === "shell") return "ask"
+    return defaultEffect(tool,resources,isNight)
+  }
   function resolveSubject(tool: string, resources: string[], explicit: ReturnType<typeof projectRuleEffect>,
       integration: Awaited<ReturnType<ResolveConnection>>) {
     if (explicit === "deny") return "deny"
@@ -106,15 +124,9 @@ export async function registerProjectPermissions(ctx: any, options: {
     const identity = "identity" in current && typeof current.identity === "string" ? current.identity : undefined
     return {effect, binding:{identity, source:current.source, effect:current.effect}}
   }
-  // Extra runtimes are provisioned by the OpenCode service owner, never by
-  // a task checkout. This is for installed tools and dependencies, not credentials.
-  const runtimePaths: unknown = JSON.parse(process.env.MUAGBA_SANDBOX_READONLY ?? "[]")
-  if (!Array.isArray(runtimePaths) || runtimePaths.some(path => typeof path !== "string" ||
-      !isAbsolute(path) || realpathSync(path) !== path || !statSync(path).isDirectory() ||
-      isInside(path, root) || isInside(path, main) || isInside(root, path)))
-    deny("проверьте MUAGBA_SANDBOX_READONLY в окружении сервиса")
 
   await ctx.session.hook("prompt", async (event: any) => {
+    if (guardsOff(root)) return
     const instruction = userFileInstruction(root, event.prompt.text ?? "")
     if (!instruction) return
     // Dispatch, subagent and managed-run prompts enter child sessions through
@@ -131,6 +143,10 @@ export async function registerProjectPermissions(ctx: any, options: {
       approved?: (identity?: string) => void) => {
     const { tool, sessionID, input = {} } = event
     const isNight = await night(sessionID)
+    if (isNight && deferAtNight.has(tool)) {
+      defer(tool,[],sessionID,event.agent)
+      deny(`действие ${tool} отложено до утра`)
+    }
     if (tools.coordinatorOnly.includes(tool))
       deny("рабочий каталог назначения меняет координатор")
     if (tools.ownLinkedTreeWithoutForce.includes(tool) &&
@@ -138,6 +154,13 @@ export async function registerProjectPermissions(ctx: any, options: {
       deny("можно удалить только своё дерево без принудительного удаления")
     const command = tool === "shell" ? String(input.command ?? "").trim() : undefined
     const cwd = command === undefined ? undefined : scopedPath(root, input.workdir ?? root)
+    if (command && cwd && policy.grants) {
+      const checked = timeoutCommand(command) ?? command
+      verifyInvocation(policy.grants,checked,root,cwd)
+      if (policy.grants.profiles.some(p => p.checks?.includes(checked) ||
+          (p.checkArgs && checked.startsWith(checkLauncher+" "))) &&
+          !checkCommand(policy.grants,event.agent,checked,root,cwd)) deny("проверка недоступна для роли или дерева")
+    }
     if (tools.reads.includes(tool)) scopedPath(root, input.path ?? input.filePath ?? root)
 
     let consumed: ReturnType<typeof userFileInstruction>
@@ -146,6 +169,10 @@ export async function registerProjectPermissions(ctx: any, options: {
         ...operation, path: scopedPath(root, operation.path),
         ...(operation.to === undefined ? {} : { to: scopedPath(root, operation.to) }),
       }))
+      for (const operation of operations) {
+        await options.checks?.file(operation.path)
+        if (operation.to) await options.checks?.file(operation.to)
+      }
       const touched = operations.filter(operation => {
         const paths = operation.to === undefined ? [operation.path] : [operation.path, operation.to]
         if (paths.some(managedSettings)) deny("настройки политики меняет владелец")
@@ -161,7 +188,10 @@ export async function registerProjectPermissions(ctx: any, options: {
       }
     }
     const resource = command ?? tool
-    const base = layer?.effect === "allow" ? "allow" : defaultEffect(tool, [resource], isNight)
+    const target = command ?? input.path ?? input.filePath ?? input.name ?? tool
+    const grant = roleFallback(event.agent,tools.writes.includes(tool) ? "edit" : tool,[target],isNight,cwd)
+    if (grant === "deny") return deny("действие запрещено для роли")
+    const base = baseEffect(tool,[resource],isNight,grant,layer)
     const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight)
     let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
@@ -172,15 +202,25 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (branch?.decision === "deny") deny(`branch_policy: ${branch.reason}`)
       if (branch?.decision === "ask") effect = "ask"
     }
+    const bashQuestion = command && cwd && await options.checks?.shell(command,cwd,
+      async () => !!(await ctx.session.get({sessionID})).parentID)
+    if (bashQuestion) effect = "ask"
     if (effect === "ask") {
       if (isNight) {
         defer(tool, [resource], sessionID, event.agent)
         deny(`действие ${tool} отложено до утра`)
       }
-      if (!external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
+      // OpenCode supplies its own save patterns for the native shell assertion.
+      // Only a simple YAML question may wait for that assertion.
+      if (options.nativeShellAssertion && command && !bashQuestion && layer?.effect === "ask" &&
+          !mentionsPublication(command) && shellParts(command)?.length === 1 &&
+          await resolveShell(tool,[command],"allow",false) === "allow") return
+      if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
-        action: approval, resources: [resource], save: [],
+        action: bashQuestion ? bashApproval : approval, resources: [resource], save: [],
+        ...(bashQuestion ? {metadata:{required:true,cwd,reason:bashQuestion}} : {}),
       })
+      if (bashQuestion) approved?.()
       if (external(tool)) {
         const {effect:latest,binding:current} = await resolveEffect(tool,[resource],base,isNight)
         if (current?.identity !== original?.identity || current?.source !== original?.source ||
@@ -199,18 +239,20 @@ export async function registerProjectPermissions(ctx: any, options: {
       else admitted.delete(call)
     }
   }
-  await ctx.tool.hook("execute.before", whenGuarded(root, options.monitor?.before(before) ?? before))
+  await ctx.tool.hook("execute.before", policyHook(root, options.monitor?.before(before) ?? before))
 
-  await ctx.tool.hook("execute.after", (event: any) => {
+  await ctx.tool.hook("execute.after", async (event: any) => {
     options.monitor?.finish(event)
     admitted.delete(toolKey(event.sessionID, event, event.tool))
+    if (!guardsOff(root)) await options.checks?.after(event)
   })
   const evaluate = async (event: any, layer?: Decision, confirmed?: (identity?: string) => boolean) => {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
-    if (event.action === approval) {
+    if (event.action === approval || event.action === bashApproval) {
       event.effect = isNight ? "deny" : "ask"
+      if (event.action === bashApproval) event.message = `${event.metadata?.reason}\n${event.metadata?.cwd}`
       return
     }
     const source = event.source?.id && event.source.messageID ? event.source : undefined
@@ -220,8 +262,22 @@ export async function registerProjectPermissions(ctx: any, options: {
         ? receipt && receipt !== true && resources.length > 0 && resources.every(resource => receipt.has(resource.trim()))
         : receipt === true
     }
-    const base = layer?.effect === "allow" ? "allow" : defaultEffect(event.action, resources, isNight)
+    const grant = roleFallback(event.agent,event.action,resources,isNight)
+    if (grant === "deny" || (event.action === "read" && resources.some(path => secretRead(path.replaceAll("\\","/"))))) {
+      event.effect = "deny"
+      return
+    }
+    const base = baseEffect(event.action,resources,isNight,grant,layer)
     const {effect:decision,binding} = await resolveEffect(event.action, resources, base, isNight)
+    if (event.action === "shell" && resources.some(mentionsPublication)) {
+      const branch = await evaluateBranchPolicy(branchChecker, resources, {cwd:root})
+      if (branch?.decision === "deny") {
+        event.effect = "deny"
+        event.message = `branch_policy: ${branch.reason}`
+        return
+      }
+      if (branch?.decision === "ask" && !approvedHere("shell")) event.effect = "ask"
+    }
     const approved = external(event.action) ? confirmed?.(binding?.identity) :
       approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
     if (decision === "deny") {
@@ -237,34 +293,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       event.effect = "deny"
       event.message = `MUAGBA: действие ${event.action} отложено до утра`
     }
+    return !!approved
   }
-  await ctx.permission.hook("evaluate", whenGuarded(root, options.monitor?.evaluate(evaluate) ?? evaluate))
-
-  const launcher = join(pluginRoot, "scripts", "project-sandbox.py")
-  const sandboxEnvironment = (directory: string, shell: string) => {
-    const cwd = scopedPath(root, directory)
-    if (realpathSync(cwd) !== cwd) deny("невозможно подтвердить рабочий каталог")
-    if (common) {
-      const detected = execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        { encoding: "utf8", timeout: 3000 }).trimEnd()
-      if (detected !== common) deny("Git-дерево изменилось")
-    }
-    return {
-      MUAGBA_SANDBOX_ROOT: root,
-      MUAGBA_SANDBOX_SHELL: shell,
-      MUAGBA_SANDBOX_READONLY: JSON.stringify(runtimePaths),
-      MUAGBA_SANDBOX_RUNTIME_PATHS: JSON.stringify(settingsDirs.filter(existsSync)),
-      MUAGBA_SANDBOX_PROTECTED: JSON.stringify([...new Set([...protectedFiles, ...settings.filter(existsSync)])]),
-      MUAGBA_SANDBOX_GIT_COMMON: common,
-    }
-  }
-  await ctx.shell.hook("create.before", (event: any) => {
-    if (guardsOff(root)) return
-    Object.assign(event.env, sandboxEnvironment(event.cwd, event.shell))
-    event.shell = launcher
-  })
-  return (script: string, options: RunOptions) => guardsOff(root) ? runScript(script, options) : runScript(launcher, {
-    ...options, args: [script, ...(options.args ?? [])],
-    env: { ...options.env, ...sandboxEnvironment(options.cwd, "/bin/bash") },
-  })
+  await ctx.permission.hook("evaluate", policyHook(root, options.monitor?.evaluate(evaluate) ?? evaluate))
 }
