@@ -3,7 +3,8 @@ import assert from "node:assert/strict"
 import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join,resolve} from "node:path"
-import {permissionSupply} from "../../src/permissions/update.ts"
+import {permissionSupply,resetPlan,updatePlan} from "../../src/permissions/update.ts"
+import {loadProjectPolicy} from "../../src/permissions/project-policy.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
 import {permissionBlocks,permissionDocument,readPermissionRules,renderPermissions} from "../../src/permissions-config.ts"
 import {permissionMatches,shellRule} from "../../src/policy.ts"
@@ -16,6 +17,45 @@ import {parse} from "yaml"
 const repo=resolve(import.meta.dirname,"../..")
 const supply=permissionSupply(repo,[])
 const rules=readPermissionRules(supply.template)
+
+test("explicit reset replaces custom decisions, checks freshness, repeats and rolls back",t=>{
+  const tmp=mkdtempSync(join(tmpdir(),"reset-"))
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}))
+  const state=process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME=join(tmp,"state")
+  t.after(()=>{if (state===undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME=state})
+  const root=join(tmp,"project")
+  mkdirSync(join(root,".opencode"),{recursive:true})
+  const file=join(root,"opencode.jsonc")
+  const legacy=join(root,".opencode/permissions.json")
+  const old='{"version":1,"profiles":[]}'
+  const text=`{ // retain
+    "agents":{"build":{"model":"a","permissions":[{"action":"edit","resource":"*","effect":"deny"}]}},
+    "permissions":[{"action":"shell","resource":"old","effect":"allow"}],
+    "mcp":{"servers":{}},}`
+  writeFileSync(file,text)
+  writeFileSync(legacy,old)
+  const stale=resetPlan(root,supply)
+  writeFileSync(legacy,old+" ")
+  assert.throws(()=>stale.apply(),/изменён/)
+  assert.equal(readFileSync(file,"utf8"),text)
+  resetPlan(root,supply).apply()
+  const installed=readFileSync(file,"utf8")
+  assert.ok(installed.includes("// retain"))
+  assert.deepEqual(permissionDocument(installed).value.agents.build,{model:"a",permissions:[]})
+  assert.deepEqual(readPermissionRules(installed),rules)
+  assert.deepEqual(loadProjectPolicy(root),{version:2,allow:[],ask:[],deny:[]})
+  assert.equal(loadLayers(root,"day").decide("shell","git status","build").effect,"allow")
+  assert.deepEqual(resetPlan(root,supply).report,[])
+  assert.equal(updatePlan(root,supply).pending,false)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readFileSync(file,"utf8"),text)
+  assert.equal(readFileSync(legacy,"utf8"),old+" ")
+  writeFileSync(file,'{"plugins":[]}')
+  resetPlan(root,supply,true).apply()
+  assert.deepEqual(readPermissionRules(readFileSync(file,"utf8")),rules)
+  assert.equal(readFileSync(legacy,"utf8"),old+" ")
+})
 const match=(action,value)=>rules.findLast(rule=>permissionMatches(rule.action,action) &&
   permissionMatches(rule.resource,value,true))
 

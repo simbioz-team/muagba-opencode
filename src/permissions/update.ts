@@ -14,7 +14,7 @@ import profileSchema from "./launch-profile.schema.json" with { type: "json" }
 import { fallback as projectFallback } from "./project-defaults.ts"
 import { permissionsFile } from "../project-permissions.ts"
 import { projectRemovals } from "./update-project.ts"
-import { readPermissionRules } from "../permissions-config.ts"
+import { permissionDocument, readPermissionRules, resetPermissionArrays } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { changeWrites, commitChanges, isLegacyMcpPolicy, isPermissionLayer, readSafe, readSafeImage, type Change } from "../configuration/update-store.ts"
 import type { FramePlan } from "../updates/frame.ts"
@@ -135,6 +135,55 @@ function layer(text:string, path:string) {
         typeof rule === "object" && rule && "effect" in rule && rule.effect === "allow"))))
     throw new Error("Доверие требует проектного правила")
   return value
+}
+
+// A reset is never inferred from an upgrade, even on first installation.
+export function resetPlan(root:string,supply:Supply,linked=false) {
+  const raw=readSafe(root,stateKey)
+  const saved:State=raw===null?{auto:false}:JSON.parse(raw)
+  const paths=new Set<string>()
+  const evidence=context(root,paths)
+  const changes:Change[]=[]
+  function stage(path:string,after:string|null) {
+    const {text:before,mode:expectedMode}=readSafeImage(root,path)
+    if (before!==after) changes.push({path,before,after,expectedMode,
+      targetMode:before===null && after!==null?0o600:undefined})
+  }
+  const text=readSafe(root,config)
+  if (text===null) throw Error("Нет opencode.jsonc")
+  const updated=resetPermissionArrays(text,supply.template)
+  const array=permissionDocument(updated).array!
+  const revision:Revision={version:supply.version,files:{},rules:readPermissionRules(updated)!,
+    fingerprint:hash(updated.slice(array.start,array.end))}
+  stage(config,updated)
+  if (!linked) {
+    const general=readGeneralConfiguration(root)
+    if (general && (general.value.mechanisms as {permissions?:string}|undefined)?.permissions!=="layered")
+      stage(generalConfig,writeOverrideValue(readSafe(root,generalConfig)??"",["mechanisms","permissions"],"layered",generalConfig))
+    for (const [key,body] of supply.layers) {
+      if (/^(mcp|plugins)\//.test(key)) continue
+      const path=`${installedPolicyDir}/${key}.yaml`
+      layer(body,path)
+      stage(path,body)
+      revision.files[key]=hash(body)
+    }
+    for (const path of paths) {
+      if (!isPermissionLayer(path) || /\/(mcp|plugins)\//.test(path) || path===`${connectionPolicyDir}/base.yaml`) continue
+      if (!path.startsWith(installedPolicyDir+"/") || !supply.layers.has(path.slice(installedPolicyDir.length+1,-5)))
+        stage(path,null)
+    }
+    stage(`${connectionPolicyDir}/base.yaml`,readFileSync(new URL("./defaults/layer.yaml",import.meta.url),"utf8"))
+    stage(permissionsFile,null)
+  }
+  const id=hash(JSON.stringify([root,raw,evidence,text,revision,changes,linked]))
+  const report=changes.map(c=>`${c.after===null?"Удалить":"Восстановить"}: ${c.path}`)
+  return {id,report,apply(){
+    if (resetPlan(root,supply,linked).id!==id) throw Error("План изменён")
+    if (!changes.length) return
+    const next:State={revision,auto:saved.auto,undo:{revision:saved.revision,changes,diff:report,
+      rules:activeTemplate(root,supply.template),auto:saved.auto,history:saved.history,declined:saved.declined}}
+    commitChanges(root,[...changes,{path:stateKey,before:raw,after:JSON.stringify(next)}])
+  }}
 }
 
 export function updatePlan(root:string,supply:Supply,rollback=false) {
