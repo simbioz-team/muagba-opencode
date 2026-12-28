@@ -7,6 +7,7 @@ import re
 import runpy
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
 
 
 HERE = Path(__file__).resolve().parent
@@ -77,12 +78,105 @@ def scenario(root, decision):
             assert not api("GET", path)
 
 
+def worktrees(root):
+    root.mkdir()
+    project = root / "main"
+    linked = root / "linked"
+    (project / ".opencode").mkdir(parents=True)
+    (project / ".opencode/opencode.json").write_text(json.dumps({"plugins": [str(REPO)]}))
+    (project / "AGENTS.md").write_text("# Main project\n")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(project), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+    git("worktree", "add", "--detach", str(linked))
+    with SERVE(project, root / "service", "day") as api, ThreadPoolExecutor() as pool:
+        primary = api("POST", "session", {"title": "Main", "location": {"directory": str(project)}})["id"]
+        secondary = api("POST", "session", {"title": "Linked", "location": {"directory": str(linked)}})["id"]
+        child = api("POST", "session", {"title": "Child", "parentID": primary,
+                                        "location": {"directory": str(project)}})["id"]
+        (project / "opencode.jsonc").write_bytes((REPO / "template/opencode.jsonc").read_bytes())
+
+        def offer(sid, text="offer"):
+            return api("POST", f"session/{sid}/command", {"name": COMMAND, "text": text})
+
+        requests = [pool.submit(offer, primary), pool.submit(offer, secondary), pool.submit(offer, child)]
+        path = f"session/{primary}/form"
+        form = WAIT(lambda: api("GET", path), "main checkout form")[0]
+        assert not api("GET", f"session/{secondary}/form")
+        assert not api("GET", f"session/{child}/form")
+        api("POST", f"{path}/{form['id']}/reply", {"answer": {"decision": "apply"}})
+        for request in requests:
+            request.result()
+        assert (project / BASE).exists()
+        assert not (linked / BASE).exists() and not (linked / ".opencode/guards").exists()
+        offer(secondary, "rollback")
+        assert not api("GET", f"session/{secondary}/form")
+        assert (project / BASE).exists()
+
+
+def late_connection(root):
+    root.mkdir()
+    project = root / "project"
+    (project / ".opencode").mkdir(parents=True)
+    mcp = project / "late.py"
+    mcp.write_text(LIVE["MCP"])
+    (project / ".opencode/opencode.json").write_text(json.dumps({
+        "plugins": [str(REPO)],
+        "mcp": {"servers": {"late": {"type": "local", "command": ["python3", str(mcp)]}}},
+    }))
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    with SERVE(project, root / "service", "day") as api, ThreadPoolExecutor() as pool:
+        location = "?" + urlencode({"directory": str(project)})
+
+        def wait_status(expected):
+            WAIT(lambda: any(s["name"] == "late" and s["status"]["status"] == expected
+                             for s in api("GET", "mcp" + location)), f"MCP {expected}")
+
+        wait_status("connected")
+        api("POST", "experimental/mcp/late/disconnect" + location)
+        sid = api("POST", "session", {"title": "Late MCP", "location": {"directory": str(project)}})["id"]
+        (project / "opencode.jsonc").write_bytes((REPO / "template/opencode.jsonc").read_bytes())
+        path = f"session/{sid}/form"
+        profile = ".muagba/defaults/permissions/mcp/late.yaml"
+
+        def offer():
+            return api("POST", f"session/{sid}/command", {"name": COMMAND, "text": "offer"})
+
+        ticket = pool.submit(offer)
+        stale = WAIT(lambda: api("GET", path), "plan before MCP reconnect")[0]
+        api("POST", "experimental/mcp/late/connect" + location)
+        wait_status("connected")
+        api("POST", f"{path}/{stale['id']}/reply", {"answer": {"decision": "apply"}})
+        ticket.result()
+        assert not (project / profile).exists() and not (project / BASE).exists()
+
+        ticket = pool.submit(offer)
+        fresh = WAIT(lambda: api("GET", path), "updated MCP plan")[0]
+        plan = fresh["metadata"]["muagbaPermissionPlan"]
+        assert plan != stale["metadata"]["muagbaPermissionPlan"]
+        line = next(line for line in plan.splitlines() if profile in line and "Решение MCP по умолчанию" in line)
+        number = re.match(r"\[[+~]\] (\d+)\.", line)[1]
+        api("POST", f"{path}/{fresh['id']}/reply", {
+            "answer": {"decision": "reject_except", "numbers": number},
+        })
+        ticket.result()
+        assert "identity: sha256:" in (project / profile).read_text()
+
+
 def main():
     cases = ("apply", "apply_except", "reject", "reject_except", "cancel", "stale", "night")
     with TemporaryDirectory(prefix="muagba-unified-live-") as directory:
         for case in cases:
             scenario(Path(directory) / case, case)
             print(f"{case}: OK", flush=True)
+        worktrees(Path(directory) / "worktrees")
+        print("worktrees and child session: OK", flush=True)
+        late_connection(Path(directory) / "late")
+        print("late MCP connection: OK", flush=True)
 
 
 if __name__ == "__main__":

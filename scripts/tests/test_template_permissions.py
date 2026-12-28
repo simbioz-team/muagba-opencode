@@ -157,15 +157,21 @@ class TemplatePermissionsTests(unittest.TestCase):
             confirmed = ".opencode/retired"
             edited = ".opencode/retired-edited"
             unknown = ".opencode/retired-unknown"
+            mode_changed = ".opencode/retired-mode"
             old = b"old"
-            for path, data in ((confirmed, old), (edited, b"custom"), (unknown, old)):
+            for path, data in ((confirmed, old), (edited, b"custom"), (unknown, old), (mode_changed, old)):
                 (project / path).write_bytes(data)
+                (project / path).chmod(0o644)
+            (project / mode_changed).chmod(0o600)
             receipt = project / ".opencode/muagba-sync.json"
-            receipt.write_text(json.dumps({"version": "old", "written": {confirmed: sha(old), edited: sha(old)}}))
-            (frame / "manifest.json").write_text(json.dumps({
-                "files": [], "retiredFiles": [{"path": p} for p in (confirmed, edited, unknown)],
+            receipt.write_text(json.dumps({
+                "version": "old", "written": {p: sha(old) for p in (confirmed, edited, mode_changed)},
             }))
-            (frame / "history.json").write_text(json.dumps({p: [sha(old)] for p in (confirmed, edited, unknown)}))
+            retired = (confirmed, edited, unknown, mode_changed)
+            (frame / "manifest.json").write_text(json.dumps({
+                "files": [], "retiredFiles": [{"path": p} for p in retired],
+            }))
+            (frame / "history.json").write_text(json.dumps({p: [sha(old)] for p in retired}))
 
             with patch("template_sync.SYNC", frame):
                 fd = os.open(project, DIR_FLAGS)
@@ -176,12 +182,13 @@ class TemplatePermissionsTests(unittest.TestCase):
                 self.assertEqual(changes[confirmed][0].data, old)
                 self.assertIsNone(changes[confirmed][1])
                 self.assertEqual((project / confirmed).read_bytes(), old)
-                self.assertEqual(len(conflicts), 2)
+                self.assertEqual(len(conflicts), 3)
                 self.assertEqual(sync(project, "new")[0], [confirmed])
                 self.assertEqual(sync(project, "new"), ([], []))
             self.assertFalse((project / confirmed).exists())
             self.assertEqual((project / edited).read_bytes(), b"custom")
             self.assertEqual((project / unknown).read_bytes(), old)
+            self.assertEqual((project / mode_changed).stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
