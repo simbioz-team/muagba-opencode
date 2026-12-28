@@ -12,7 +12,9 @@ type Entry = Change & { mode: number }
 type Journal = { version: 1; project: string; id: string; entries: Entry[] }
 type Store = { root: number; state: number; key: string; markerOwner: string }
 const manifest = "@state"
-const defaults = /^\.muagba\/defaults\/permissions\/(?:base|day|night|(?:roles|mcp|plugins)\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)\.yaml$/
+const defaults = /^\.muagba\/(?:local\/permissions|(?:defaults\/)?permissions\/(?:base|day|night|(?:roles|mcp|plugins)\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*))\.yaml$/
+export const isPermissionLayer=(path:string)=>defaults.test(path)
+export const isLegacyMcpPolicy=(path:string)=>/^\.opencode\/mcp-permissions\/[\w-]+\/opencode\.jsonc$/.test(path)
 const configuration = /^\.muagba\/(?:manifest\.json|\.gitignore|permissions\/base\.yaml|(?:defaults\/)?(?:config\.yaml|(?:orchestration|checks)\/[a-z][a-zA-Z0-9_-]*\.yaml))$/
 type FrameEntry = { path: string }
 type FrameManifest = { files: FrameEntry[]; retiredFiles?: FrameEntry[]; blocks: FrameEntry[] }
@@ -24,8 +26,8 @@ const proc = (fd: number) => `/proc/self/fd/${fd}`
 
 function checkPath(path: string) {
   if (typeof path !== "string" || path.split("/").some(part=>!part || part==="." || part==="..") ||
-      !([manifest,"opencode.jsonc",".opencode/check.sh"].includes(path) ||
-      defaults.test(path) || configuration.test(path) || isFramePath(path)))
+      !([manifest,"opencode.jsonc",".opencode/check.sh",".opencode/permissions.json"].includes(path) ||
+      isPermissionLayer(path) || isLegacyMcpPolicy(path) || configuration.test(path) || isFramePath(path)))
     throw new Error("Недопустимый путь обновления MUAGBA")
 }
 

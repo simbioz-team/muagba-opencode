@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { generated, permissionBlocks, permissionDocument, readPermissionRules, renderPermissions } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
-import { changed, ruleRows, SelectionError, type PickRows } from "./update-rows.ts"
+import { changed, ruleRows, SelectionError, subjectKey, type PickRows } from "./update-rows.ts"
 
 // 0.7.0: contents between the brackets, or the two emitted blocks joined by LF.
 const previous = "1b6d38e83c4ce5235e29e6cc8a455a4de37a73a79ea62766850959b91feb2675"
@@ -129,7 +129,9 @@ function plan(text: string, template: string, known?: string, inspectOnly=false)
   const additionsOnly = !known && legacyHash(target.content) === original &&
     suffix === next.suffix && defaults.length < expectedDefaults.length && cursor === defaults.length &&
     prefix === permissionBlocks(defaults,[],[],eol).prefix
-  return {sections,currentHash:hash(prior),installed:[...defaults,...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff,additionsOnly}
+  const overridesRanges=[{start:cut,end:line(end.index),name:"Подключения"},
+    {start:end.index+end[0].length,end:line(tail.index),name:"Проект"}]
+  return {sections,overridesRanges,currentHash:hash(prior),installed:[...defaults,...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff,additionsOnly}
 }
 
 // 0.7–0.8.0 omitted rules already provided by the project. Reconstruct the
@@ -159,38 +161,81 @@ function objects(body:string) {
   return spans
 }
 
-export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[]) {
+export function legacyMcpRemovals(path:string,text:string,remove:Set<string>) {
+  const {array,content,rules}=inspect(text)
+  const spans=objects(content)
+  const {rows,byOriginal}=ruleRows(path,"MCP",rules,[],remove)
+  for (const r of rows) if (changed(r)) r.conflict="удаление пользовательского правила MCP"
+  function render(pick:PickRows) {
+    let result=content
+    for (const [i,span] of [...spans.entries()].reverse()) {
+      const item=byOriginal(i)
+      if (changed(item) && pick(item))
+        result=result.slice(0,span.start)+result.slice(span.comma===undefined?span.end:span.comma+1)
+    }
+    const updated=text.slice(0,array.start)+result+text.slice(array.end)
+    inspect(updated)
+    return updated
+  }
+  return {rows:rows.filter(changed),render}
+}
+
+export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[],remove=new Set<string>()) {
   const document = permissionDocument(text)
   // A layers-only update stores the fallback guard, not a JSONC baseline.
   if (!known) baseline = undefined
-  const initial = !known && !document.array && !Object.hasOwn(document.value,"permission")
+  const initial = !known && (!document.array || !text.slice(document.array.start,document.array.end).trim()) &&
+    !Object.hasOwn(document.value,"permission")
   const source = text
   if (initial) {
     text = renderPermissions(source,[],[])
     known = plan(text,template,undefined,true).currentHash
     baseline = []
   }
-  const current = plan(text,template,known,true)
+  let current = plan(text,template,known,true)
   let edited = initial
   try { plan(text,template,known) } catch {
     // A previous revision can prove ownership of effect-only edits. An
     // unrecognised array, missing markers or changed subjects cannot.
-    if (!current.additionsOnly && (!known || !baseline || baseline.length!==current.installed.length ||
+    if (!known && !current.overridesRanges && current.installed.length) {
+      text=renderPermissions(text,[],[])
+      current=plan(text,template,undefined,true)
+    } else if (!current.overridesRanges && !current.additionsOnly && (!known || !baseline || baseline.length!==current.installed.length ||
         baseline.some((r,i)=>r.action!==current.installed[i].action || r.resource!==current.installed[i].resource)))
       return conflict()
     edited = true
   }
   const target = plan(current.text,template,current.fingerprint)
+  const supplied = new Map(inspect(template).rules.map(r=>[subjectKey(r),r]))
+  const local = current.overridesRanges ?? []
+  const own = new Set(local.flatMap(s=>fragment(text.slice(s.start,s.end))).map(subjectKey))
+  let patchOnly=remove.size>0 || text!==source && !initial || own.size>0
+  const installed=new Set(current.installed.map(subjectKey))
   let offset=0
-  const sections = current.sections.map(({start,end,name},i)=>{
+  const sections = [...current.sections,...local].map(({start,end,name},i)=>{
     const body = text.slice(start,end)
     const to = target.sections[i]
-    const desired = current.text.slice(to.start,to.end)
-    const old = fragment(body), next = fragment(desired)
-    const {rows,merge,byOriginal} = ruleRows("opencode.jsonc",name,old,next)
-    const guard = baseline?.slice(offset,offset+old.length) ?? old
+    const old = fragment(body)
+    const here=new Set(old.map(subjectKey))
+    let next = to ? fragment(current.text.slice(to.start,to.end)).filter(rule=>
+      here.has(subjectKey(rule)) || !own.has(subjectKey(rule)) && !installed.has(subjectKey(rule))) :
+      old.map(r=>supplied.get(subjectKey(r)) ?? r)
+    // An effect change may cross the generated deny boundary. Replace it
+    // in place, without introducing a second rule or losing its priority.
+    const wanted=new Set(next.map(subjectKey))
+    if (to && old.some(r=>supplied.has(subjectKey(r)) && !wanted.has(subjectKey(r)))) {
+      patchOnly=true
+      next=[...old.map(r=>supplied.get(subjectKey(r)) ?? r),...next.filter(r=>!here.has(subjectKey(r)))]
+    }
+    const {rows,merge,byOriginal,preserved} = ruleRows("opencode.jsonc",name,old,next,remove)
+    patchOnly ||= preserved || !to && rows.some(changed)
+    if (!to) for (const r of rows) if (changed(r)) {
+      edited=true
+      r.conflict="замена пользовательского решения"
+    }
+    const guard = to ? baseline?.slice(offset,offset+old.length) ?? old : []
     offset+=old.length
-    if (known && baseline) {
+    if (to && known && baseline) {
       if (guard.length!==old.length || guard.some((r,j)=>r.action!==old[j].action || r.resource!==old[j].resource))
         return conflict()
       for (const [j,r] of guard.entries()) {
@@ -204,6 +249,18 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     function render(pick:PickRows) {
       if (!rows.some(r=>changed(r)&&pick(r))) return body
       const output = merge(pick)
+      if (!to) {
+        let result=body
+        for (const [j,span] of [...spans.entries()].reverse()) {
+          const item=byOriginal(j)
+          if (!changed(item) || !pick(item)) continue
+          const replacement=item.after==="—"?"":JSON.stringify(next[j])
+          const end=replacement || span.comma===undefined?span.end:span.comma+1
+          result=result.slice(0,span.start)+replacement+result.slice(end)
+        }
+        if (JSON.stringify(fragment(result))!==JSON.stringify(output.map(x=>x.rule))) return conflict()
+        return result
+      }
       const eol = body.includes("\r\n")?"\r\n":"\n"
       const gaps = spans.map((s,i)=>body.slice(i ? spans[i-1].end : 0,s.start)
         .replace(/^(\s*),/,"$1"))
@@ -216,28 +273,23 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
       return result
     }
     function approved(pick:PickRows) {
-      return merge(pick).map(({rule,original})=>original===undefined ? rule : guard[original])
+      return to ? merge(pick).map(({rule,original})=>original===undefined ? rule : guard[original]) : []
     }
     return {start,end,rows,render,approved}
   })
-  const rows = sections.flatMap(s=>s.rows)
-  if (edited) for (const item of rows) if (changed(item) && !initial) item.conflict=
+  sections.sort((a,b)=>a.start-b.start)
+  const rows = sections.flatMap(s=>s.rows.filter(r=>!local.some(l=>l.start===s.start) || changed(r)))
+  if (edited) for (const item of rows) if (changed(item) && !initial) item.conflict ??=
     current.additionsOnly ? "правило отсутствует в проекте; проверьте расширение прав" :
     "в управляемом блоке есть ручные изменения"
-  if (!rows.some(changed) && text!==current.text) {
-    const format = {key:"json-format",path:"opencode.jsonc",label:"Оформление блока",before:"текущее",after:"из поставки",
-      conflict:edited?"ручная правка оформления":undefined}
-    rows.push(format)
-  }
   function render(pick:PickRows) {
+    if (!rows.some(r=>changed(r)&&pick(r))) return source
     if (initial) {
-      if (!rows.some(pick)) return source
-      if (!sections[1].rows.every(pick))
+      if (!sections.at(-1)!.rows.filter(changed).every(pick))
         throw new SelectionError("При первом добавлении permissions выберите все строки раздела «Границы».")
-      if (rows.every(pick)) return current.text
+      if (!patchOnly && rows.every(pick)) return current.text
     }
-    if ((!edited || current.additionsOnly) && rows.filter(changed).every(pick)) return current.text
-    if (rows.some(r=>r.key==="json-format" && pick(r))) return current.text
+    if (!patchOnly && (!edited || current.additionsOnly) && rows.filter(changed).every(pick)) return current.text
     let result = text
     for (const section of sections.toReversed())
       result = result.slice(0,section.start)+section.render(pick)+result.slice(section.end)

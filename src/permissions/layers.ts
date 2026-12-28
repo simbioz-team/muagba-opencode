@@ -58,7 +58,17 @@ function readLayer(
   main: string,
   name: string,
   profile = false,
+  preview?: ReadonlyMap<string,string|null>,
 ): Entry[] | undefined {
+  const replacement=preview?.get(name)
+  if (replacement===null) return
+  const file=join(main,name)
+  const text=replacement ?? readText(main,name)
+  if (text===undefined) return
+  return parseLayer(text,file,name,profile)
+}
+
+function readText(main:string,name:string) {
   const stat = inspect(main, name);
   if (!stat) return;
   const file = join(main, name);
@@ -75,6 +85,10 @@ function readLayer(
   } finally {
     closeSync(fd);
   }
+  return text
+}
+
+function parseLayer(text:string,file:string,name:string,profile:boolean) {
   const values = parseConfiguration(text, file);
   const entries: Entry[] = [];
   if (profile && ("rules" in values || !Object.keys(values).length)) {
@@ -111,15 +125,17 @@ function readLayer(
   );
 }
 
-function readRoles(main: string, directory: string) {
+function readRoles(main: string, directory: string,preview?:ReadonlyMap<string,string|null>) {
   const roles = new Map<string, Entry[]>();
-  if (!inspect(main, directory, true)) return roles;
-  for (const name of readdirSync(join(main, directory))) {
+  const names=new Set(inspect(main,directory,true)?readdirSync(join(main,directory)):[])
+  for (const path of preview?.keys() ?? []) if (path.startsWith(directory+"/")) names.add(path.slice(directory.length+1))
+  for (const name of names) {
     if (!name.endsWith(".yaml")) continue;
     if (!/^[\w-]+\.yaml$/.test(name))
       throw new Error(`${directory}/${name}: недопустимое имя роли`);
     const file = `${directory}/${name}`;
-    const entries = readLayer(main, file);
+    if (preview?.get(file)===null) continue
+    const entries = readLayer(main, file,false,preview);
     if (!entries) throw new Error(`${file}: файл роли исчез при загрузке`);
     roles.set(name.slice(0, -5), entries);
   }
@@ -140,27 +156,28 @@ function matches(entry: Entry, action: string, resource: string) {
   );
 }
 
-export function loadLayers(main: string, mode: "day" | "night") {
+export function loadLayers(main: string, mode: "day" | "night",preview?:ReadonlyMap<string,string|null>) {
   main = resolve(main);
   const policy = mechanisms(main)?.permissions;
   if (policy === "legacy") return;
-  const base = readLayer(main, `${connectionPolicyDir}/base.yaml`);
+  const base = readLayer(main, `${connectionPolicyDir}/base.yaml`,false,preview);
   if (!base && policy)
     throw new Error(`${connectionPolicyDir}/base.yaml: база многослойной политики не установлена`);
   if (!base) return;
   if (mode !== "day" && mode !== "night")
     throw new Error("Неизвестный режим разрешений");
   const defaults = installedPolicyDir;
-  const defaultBase = readLayer(main, `${defaults}/base.yaml`);
-  const defaultRoles = readRoles(main, `${defaults}/roles`);
-  const defaultMode = readLayer(main, `${defaults}/${mode}.yaml`, true);
-  const roles = readRoles(main, `${connectionPolicyDir}/roles`);
+  const defaultBase = readLayer(main, `${defaults}/base.yaml`,false,preview);
+  const defaultRoles = readRoles(main, `${defaults}/roles`,preview);
+  const defaultMode = readLayer(main, `${defaults}/${mode}.yaml`, true,preview);
+  const roles = readRoles(main, `${connectionPolicyDir}/roles`,preview);
   const selectedMode = readLayer(
     main,
     `${connectionPolicyDir}/${mode}.yaml`,
     true,
+    preview,
   );
-  const local = readLayer(main, ".muagba/local/permissions.yaml");
+  const local = readLayer(main, ".muagba/local/permissions.yaml",false,preview);
 
   function decide(
     action: string,

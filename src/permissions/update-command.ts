@@ -43,8 +43,8 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
   const record = (source:string,result:string,p?:Plan) => log("permissions_update",{
     source,result,from:p?.from,to:p?.to,files:p?.count,conflicts:p?.conflicts.length,
   })
-  const send = async (sessionID:string,text:string) => {
-    await ctx.session.synthetic({sessionID,text,description,resume:false})
+  const send = async (sessionID:string,text:string,title=description) => {
+    await ctx.session.synthetic({sessionID,text,description:title,resume:false})
   }
   const failure = `Обновление остановлено. Проверьте конфигурацию, права файлов и доступность подключений. /${command} check`
   async function run(sessionID:string,action:string,automatic=false) {
@@ -64,7 +64,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
     try {
       const rollback = action === "rollback"
       let p = await plan(rollback)
-      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display()),
+      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display().filter(r=>action==="diff" || available(r) && !r.declined || r.blocked)),
         ...(action === "diff" ? p.details() : [])].join("\n"))
       if (automatic && (!p.active || !p.pending || p.paused || p.id === offered)) return
       const session = await ctx.session.get({sessionID})
@@ -75,15 +75,13 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         return
       }
       if (automatic) {
-        const allCompatible = p.auto && !p.conflicts.length && p.compatible
-        if (allCompatible || p.automaticRows.length) {
+        if (p.automaticRows.length) {
           if ((await plan()).id !== p.id || await night(sessionID) || signal.aborted)
             return await send(sessionID,"Условия обновления изменились. Проверьте новый план.")
-          const result = allCompatible ? p.apply(p.auto,true) : p.commit(p.auto,new Set(p.automaticRows),true)
+          const result = p.commit(p.auto,new Set(p.automaticRows),true)
           record(source,"applied",p)
           await send(sessionID,[`Обновлено автоматически. Файлов: ${result.count}.`,
              ...result.report,result.count?"Выполните /reload.":""].join("\n"))
-          if (allCompatible) return
           p = await plan()
           if (!p.pending || p.paused || signal.aborted) return
         }
@@ -91,8 +89,8 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       }
       const text = summary(p)
       const enable = action === "enable" || (action !== "disable" && p.auto)
-      const rows = p.display(enable)
-      const fullPlan = [root,text,...(rollback?p.diff:[...formatRows(rows),...p.details()])].join("\n")
+      const rows = p.display(enable).filter(r=>r.blocked || available(r) && !r.declined)
+      const fullPlan = [root,text,...(rollback?p.diff:[...formatRows(rows),...p.details(rows)])].join("\n")
       if (!p.active || (rollback ? p.conflicts.length : !rows.some(available))) {
         record(source,p.conflicts.length ? "conflict" : "current",p)
         return await send(sessionID,fullPlan)
@@ -145,7 +143,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
          skipped.length ? "Обновление применено частично" : "MUAGBA обновлена"
       await send(sessionID,[`${status}. Файлов: ${result.count}.`, ...result.report,
         ...skipped.length ? ["Не применено:",...formatRows(skipped,rows).slice(1)] : [],
-        result.count?"Выполните /reload.":""].join("\n"))
+        result.count?"Выполните /reload.":""].join("\n"),status)
     } catch (error) {
       if (error instanceof SelectionError) return await send(sessionID,`${error.message} Без записи. Повторите команду.`)
       if (!inspect) record(source,"error")
