@@ -5,12 +5,16 @@ import { fileOperations, isInside, canonicalPath } from "../project-permissions.
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { loadLayers } from "./layers.ts"
 import { tools } from "./project-defaults.ts"
+import marker from "../configuration/update-marker.json" with { type: "json" }
 
 export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
 export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
-const policyPaths = readFileSync(new URL("./defaults/policy-paths.txt",import.meta.url),"utf8").trim().split(/\r?\n/)
+const policyPaths = [
+  ...readFileSync(new URL("./defaults/policy-paths.txt",import.meta.url),"utf8").trim().split(/\r?\n/),
+  marker.path,
+]
 
 // Each subject has its own ordered policy. A later subject cannot grant
 // access to a different file or command in the same tool invocation.

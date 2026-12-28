@@ -1,9 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs"
 import { join } from "node:path"
+import marker from "./update-marker.json" with { type: "json" }
 
 // Use the same Git directory locks as checks.update and the check runner.
-export function withGitUpdateLock<T>(root: string, operation: () => T): T {
+export function withGitUpdateLock<T>(root: string, operation: () => T, recoverUnified = false): T {
+  const run = () => {
+    if (!recoverUnified && lstatSync(join(root,marker.path),{throwIfNoEntry:false}))
+      throw new Error(marker.message)
+    return operation()
+  }
   let git: string
   try {
     git = execFileSync(
@@ -12,7 +18,7 @@ export function withGitUpdateLock<T>(root: string, operation: () => T): T {
     )
   } catch (error) {
     if (!lstatSync(join(root,".git"),{throwIfNoEntry:false}) && (error as {status?:number}).status === 128)
-      return operation()
+      return run()
     throw error
   }
   const [top, tree, project] = git.trimEnd().split("\n").map(path=>realpathSync(path))
@@ -30,7 +36,7 @@ export function withGitUpdateLock<T>(root: string, operation: () => T): T {
     }
     if (lstatSync(join(tree,"muagba-checks-pending.json"),{throwIfNoEntry:false}))
       throw new Error("Незавершённое обновление профиля проверок; сначала выполните checks.update recover")
-    return operation()
+    return run()
   } finally {
     for (const fd of locks.reverse()) closeSync(fd)
   }

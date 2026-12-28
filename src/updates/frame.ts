@@ -6,6 +6,7 @@ export type FramePlan = {
   changes: Change[]
   conflicts: { path: string; reason: string }[]
   delivery?: string
+  details?: Record<string,string[]>
 }
 
 export async function planFrame(root: string, pluginRoot: string): Promise<FramePlan> {
@@ -17,10 +18,13 @@ export async function planFrame(root: string, pluginRoot: string): Promise<Frame
   })
   if (result.code !== 0 || result.timedOut)
     return { changes: [], conflicts: [{ path: ".opencode/muagba-sync.json", reason: "не удалось сверить файлы каркаса" }] }
-  const output = JSON.parse(result.stdout) as { changes: Change[]; conflicts: string[]; delivery?:string }
+  const output = JSON.parse(result.stdout) as {
+    changes: Change[]; conflicts: string[]; delivery?:string; details?: Record<string,string[]>
+  }
   return {
     changes: output.changes,
     delivery: output.delivery,
+    details: output.details,
     conflicts: output.conflicts.map(message => {
       const [path, reason] = message.split(" — ", 2)
       return { path, reason }

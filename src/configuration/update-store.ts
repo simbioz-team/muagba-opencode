@@ -5,11 +5,12 @@ import { homedir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { withGitUpdateLock } from "./git-update-lock.ts"
+import marker from "./update-marker.json" with { type: "json" }
 
 export type Change = { path: string; before: string | null; after: string | null; targetMode?: number; expectedMode?: number }
 type Entry = Change & { mode: number }
 type Journal = { version: 1; project: string; id: string; entries: Entry[] }
-type Store = { root: number; state: number; key: string }
+type Store = { root: number; state: number; key: string; markerOwner: string }
 const manifest = "@state"
 const defaults = /^\.muagba\/defaults\/permissions\/(?:base|day|night|(?:roles|mcp|plugins)\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)\.yaml$/
 const configuration = /^\.muagba\/(?:manifest\.json|\.gitignore|permissions\/base\.yaml|(?:defaults\/)?(?:config\.yaml|(?:orchestration|checks)\/[a-z][a-zA-Z0-9_-]*\.yaml))$/
@@ -116,12 +117,13 @@ function openStore(root: number, path: string, create: boolean): Store | null {
     if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return null
     throw error
   }
-  const permissions = fs.fstatSync(state)
-  if (permissions.uid !== uid || (permissions.mode & 0o777) !== 0o700) {
+  const infoState = fs.fstatSync(state, {bigint:true})
+  if (Number(infoState.uid) !== uid || (Number(infoState.mode) & 0o777) !== 0o700) {
     fs.closeSync(state)
     throw new Error("Журнал обновления не защищён")
   }
-  return { root, state, key }
+  const markerOwner = createHash("sha256").update(`${key}:${infoState.dev}:${infoState.ino}:${infoState.birthtimeNs}`).digest("hex")
+  return { root, state, key, markerOwner }
 }
 
 function parent(store: Store, path: string, create: boolean) {
@@ -251,7 +253,46 @@ function restore(root: Store, file: string) {
   removeJournal(root.state, file)
 }
 
-function transaction(root: Store, changes: Change[]) {
+function pendingMarker(store: Store, create: boolean) {
+  const {markerOwner} = store
+  let fd: number
+  try { fd = parent(store,marker.path,create) }
+  catch (error) {
+    if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  const file = join(proc(fd),basename(marker.path))
+  try {
+    const text = snapshot(file,true).text
+    if (text !== null && text !== markerOwner) throw new Error(marker.message)
+    return {
+      present:text !== null,
+      publish() {
+        const draft = `${file}.tmp`
+        fs.rmSync(draft,{force:true})
+        writeDraft(draft,markerOwner,0o600)
+        fs.renameSync(draft,file)
+        fs.fsyncSync(fd)
+      },
+      finish() { removeJournal(fd,file) },
+      close() { fs.closeSync(fd) },
+    }
+  } catch (error) {
+    fs.closeSync(fd)
+    throw error
+  }
+}
+
+function transaction(root: Store, changes: Change[], checkLock = false) {
+  const pending = checkLock ? pendingMarker(root,false) : undefined
+  try {
+    if (pending?.present && changes.length) throw new Error(marker.message)
+    applyTransaction(root,changes)
+    if (pending?.present) pending.finish()
+  } finally { pending?.close() }
+}
+
+function applyTransaction(root: Store, changes: Change[]) {
   const { state, key } = root
   const file = join(proc(state), `${key}.json`)
   const draft = `${file}.tmp`
@@ -265,9 +306,16 @@ function transaction(root: Store, changes: Change[]) {
   }).filter(c => changeWrites(c))
   if (!entries.length) return
   const journal: Journal = { version: 1, project: key, id: randomUUID(), entries }
-  writeDraft(draft, JSON.stringify(journal), 0o600)
-  fs.renameSync(draft, file)
-  fs.fsyncSync(state)
+  const pending = entries.some(entry=>needsCheckLock(entry.path)) ? pendingMarker(root,true) : undefined
+  try {
+    pending?.publish()
+    writeDraft(draft, JSON.stringify(journal), 0o600)
+    fs.renameSync(draft, file)
+    fs.fsyncSync(state)
+  } catch (error) {
+    pending?.close()
+    throw error
+  }
   try {
     for (const entry of entries) apply(root, entry, journal.id, false)
     for (const { path, after, mode, targetMode } of entries) {
@@ -278,11 +326,19 @@ function transaction(root: Store, changes: Change[]) {
       const current = inspect(root, change.path)
       if (current.text !== change.after || (change.expectedMode !== undefined && current.mode !== change.expectedMode)) conflict(change.path)
     }
-    removeJournal(state, file)
   } catch (error) {
-    restore(root, file)
+    try {
+      restore(root,file)
+      pending?.finish()
+    } finally { pending?.close() }
     throw error
   }
+  // If interrupted here, recovery sees a committed transaction once the
+  // private journal is gone. Readers remain fenced until marker removal.
+  try {
+    removeJournal(state,file)
+    pending?.finish()
+  } finally { pending?.close() }
 }
 
 export function changeWrites(change: Change) {
@@ -315,8 +371,9 @@ export function commitChanges(root: string, changes: Change[]): void {
     const store = openStore(fd, path, true)!
     try {
       const recovery = fs.lstatSync(join(proc(store.state),`${store.key}.json`),{throwIfNoEntry:false})
-      if (recovery || changes.some(change=>needsCheckLock(change.path)))
-        withGitUpdateLock(path,()=>transaction(store,changes))
+      if (recovery || changes.some(change=>needsCheckLock(change.path)) ||
+          fs.lstatSync(join(path,marker.path),{throwIfNoEntry:false}))
+        withGitUpdateLock(path,()=>transaction(store,changes,true),true)
       else transaction(store,changes)
     }
     finally { fs.closeSync(store.state) }
@@ -326,12 +383,17 @@ export function commitChanges(root: string, changes: Change[]): void {
 export function recoverChanges(root: string): void {
   // An ordinary launch without a pending transaction needs neither a
   // writable state directory nor a lock. A commit rechecks under the lock.
-  const fd = openRoot(resolve(root))
+  const path = resolve(root)
+  const fd = openRoot(path)
   try {
-    const store = openStore(fd, resolve(root), false)
-    if (!store) return
+    const store = openStore(fd,path,false)
+    if (!store) {
+      if (fs.lstatSync(join(path,marker.path),{throwIfNoEntry:false})) throw new Error(marker.message)
+      return
+    }
     try {
-      if (!fs.lstatSync(join(proc(store.state), `${store.key}.json`), {throwIfNoEntry:false})) return
+      if (!fs.lstatSync(join(proc(store.state),`${store.key}.json`),{throwIfNoEntry:false}) &&
+          !fs.lstatSync(join(path,marker.path),{throwIfNoEntry:false})) return
     } finally { fs.closeSync(store.state) }
   } finally { fs.closeSync(fd) }
   commitChanges(root, [])

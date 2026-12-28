@@ -13,7 +13,7 @@ import sys
 from uuid import uuid4
 
 from src.checks.plan import decisions
-from src.checks.update_lock import PENDING, checks_reader, git_directories, lock_directory
+from src.checks.update_lock import PENDING, checks_reader, git_directories, lock_directory, require_complete_configuration
 from src.checks.workflow import PROFILE_FILES, ROOT, configuration_layers
 from src.configuration.file_transaction import DIR_FLAGS, FileImage, parent_directory, remove_draft, replace, snapshot
 from src.configuration.manifest import (
@@ -308,6 +308,7 @@ def locked_project(root, *, exclusive):
         if exclusive and tree != common:
             stack.enter_context(lock_directory(common, exclusive=True))
         admin = stack.enter_context(lock_directory(tree, exclusive=exclusive))
+        require_complete_configuration(root)
         fd = os.open(root, DIR_FLAGS)
         stack.callback(os.close, fd)
         info = os.fstat(fd)

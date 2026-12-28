@@ -21,6 +21,7 @@ def install(tmp_path):
     configuration = tmp_path / "plugin/src/configuration"
     configuration.mkdir()
     shutil.copy(root / "src/configuration/file_transaction.py", configuration)
+    shutil.copy(root / "src/configuration/update-marker.json", configuration)
     project = tmp_path / "project"
     project.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=project, check=True)

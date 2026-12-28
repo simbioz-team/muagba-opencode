@@ -25,6 +25,7 @@
 """
 from __future__ import annotations
 
+from difflib import unified_diff
 import hashlib
 import json
 import os
@@ -140,7 +141,7 @@ def sync(root: Path, version: str, force: bool = False) -> tuple[list[str], list
         return [path for path in changes if path != STATE], conflicts
 
 
-def plan(root: Path, fd: int, version: str, force: bool = False):
+def plan(root: Path, fd: int, version: str, force: bool = False, details=None):
     """Compare the distributed files, the previous receipt and the current tree."""
     man = load(SYNC / "manifest.json")
     hist = load(SYNC / "history.json")
@@ -154,6 +155,18 @@ def plan(root: Path, fd: int, version: str, force: bool = False):
     written = dict(st.get("written") or {})
     held = dict(st.get("held") or {})
     changes, conflicts = {}, []
+
+    def describe(path, old, new, copy):
+        if details is None:
+            return
+        if old is None:
+            lines = [f"Добавляется из поставки: {copy}"]
+        elif new is None:
+            lines = ["Удаляется подтверждённая копия устаревшей поставки"]
+        else:
+            lines = list(unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0))
+            lines = lines[2:] or ["Изменяется формат файла"]
+        details.setdefault(path, []).extend(lines)
 
     def stage(path, before, after):
         if before != after:
@@ -183,6 +196,7 @@ def plan(root: Path, fd: int, version: str, force: bool = False):
                 conflicts.append(f"{path} — снят с поставки, но подтверждённая копия базы не найдена")
             else:
                 stage(path, before, None)
+                describe(path, before.data.decode("utf-8"), None, copy)
                 written.pop(path, None)
             continue
         new = copy.read_bytes()
@@ -200,7 +214,10 @@ def plan(root: Path, fd: int, version: str, force: bool = False):
         if spec.get("exec") and (before is None or before.data != new):
             mode |= 0o111
         stage(path, before, FileImage(new, mode))
+        if before is None or before.data != new:
+            describe(path, before.data.decode("utf-8") if before else None, new.decode("utf-8"), copy)
         written[path] = sha(new)
+        held.pop(path, None)
 
     for b in man.get("blocks", []):
         path, bid = b["path"], b["id"]
@@ -223,6 +240,7 @@ def plan(root: Path, fd: int, version: str, force: bool = False):
             continue
         if bb is None:
             text = put_block(text, bid, new)
+            describe(path, None, new, copy)
         else:
             inner = text[bb[0]:bb[1]].replace("\r\n", "\n")
             if inner != new and (key in held or not known(key, inner.encode())):
@@ -231,6 +249,7 @@ def plan(root: Path, fd: int, version: str, force: bool = False):
                 continue
             if inner != new:
                 text = put_block(text, bid, new)
+                describe(path, inner, new, copy)
         stage(path, before, FileImage(text.encode(), before.mode))
         written[key] = sha(new.encode())
         held.pop(key, None)
@@ -273,8 +292,9 @@ def main() -> int:
     version = load(PLUGIN / "package.json").get("version", "?")
     if args == ["--plan-json"]:
         fd = os.open(root, DIR_FLAGS)
+        details = {}
         try:
-            changes, conflicts = plan(root, fd, version)
+            changes, conflicts = plan(root, fd, version, details=details)
         finally:
             os.close(fd)
         print(json.dumps({"changes": [
@@ -283,7 +303,7 @@ def main() -> int:
              **({"expectedMode": before.mode} if before else {}),
              **({"targetMode": after.mode} if after else {})}
             for path, (before, after) in changes.items()
-        ], "conflicts": conflicts, "delivery": delivery_fingerprint()}))
+        ], "conflicts": conflicts, "delivery": delivery_fingerprint(), "details": details}))
         return 0
     w = window(root)
     if w and w.get("by") == "human":

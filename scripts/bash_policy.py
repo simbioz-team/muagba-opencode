@@ -10,6 +10,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 DEFAULTS = Path(__file__).resolve().parents[1] / "src/permissions/defaults"
+UPDATE_MARKER = DEFAULTS.parents[1] / "configuration/update-marker.json"
 
 
 def unique(pairs):
@@ -143,6 +144,8 @@ def mentions(text, pattern, word):
 def protected(root, channel, text):
     cfg = POLICY["paths"]
     patterns = (DEFAULTS / "policy-paths.txt").read_text(encoding="utf8").splitlines()
+    if UPDATE_MARKER.is_file():
+        patterns.append(json.loads(UPDATE_MARKER.read_bytes())["path"])
     project = root / ".opencode/protected-paths.txt"
     if project.is_file() or channel in cfg["fallback"]:
         source = project if project.is_file() else DEFAULTS / "protected-paths.txt"

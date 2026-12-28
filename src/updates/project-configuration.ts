@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url"
 import { checksConfigurationDefinitions, checksSetup, usesChecksLauncher } from "../checks/setup.ts"
 import { readProjectManifest, type ConfigurationProposal } from "../configuration/index.ts"
 import { generalConfiguration, mechanisms } from "../configuration/general.ts"
-import { effectiveRouting, orchestrationDefinitions, readOrchestrationSettings } from "../orchestration/configuration.ts"
+import {
+  effectiveRouting, hasOrchestrationOverrides, orchestrationDefinitions, readOrchestrationSettings,
+} from "../orchestration/configuration.ts"
 import { permissionsFile } from "../project-permissions.ts"
 import { loadLayers } from "../permissions/layers.ts"
 import { kinds, route, type CatalogModel } from "../routing.ts"
@@ -35,8 +37,10 @@ export function projectConfigurationProposal(root: string, catalog:CatalogModel[
   const wanted: NonNullable<ConfigurationProposal["mechanisms"]> = {}
   const missing: NonNullable<ConfigurationProposal["missing"]> = []
   const equivalent: NonNullable<ConfigurationProposal["equivalentMechanisms"]> = []
+  const dormantManaged = active?.orchestration === "managed" && !hasOrchestrationOverrides(root)
+  let orchestration = orchestrationDefinitions()
   let routingEvidence: unknown
-  if (!active?.orchestration) {
+  if (!active?.orchestration || dormantManaged) {
     try {
       const settings = readOrchestrationSettings(root)
       if (settings?.managed !== undefined) {
@@ -53,7 +57,8 @@ export function projectConfigurationProposal(root: string, catalog:CatalogModel[
         wanted.orchestration = "managed"
       }
     } catch {
-      missing.push({path:".muagba/orchestration/routing.yaml",reason:"не подтверждена рабочая маршрутизация всех ролей"})
+      missing.push({path:".muagba/orchestration/routing.yaml",reason:"режим managed требует подтверждённой маршрутизации всех ролей"})
+      if (dormantManaged) orchestration = []
     }
   }
   let base: string | undefined
@@ -93,8 +98,8 @@ export function projectConfigurationProposal(root: string, catalog:CatalogModel[
     }
   }
   return {
-    definitions:[generalConfiguration,...orchestrationDefinitions(),...(bundledLauncher ? checks : candidate?.definitions ?? [])],
-    entryPoints:candidate?.entryPoints,
+    definitions:[generalConfiguration,...orchestration,...(bundledLauncher ? checks : candidate?.definitions ?? [])],
+    entryPoints:candidate?.entryPoints, activatingOrchestration:dormantManaged && !!routingEvidence,
     mechanisms:wanted, equivalentMechanisms:equivalent, permissionBase:base, missing, routingEvidence,
   }
 }

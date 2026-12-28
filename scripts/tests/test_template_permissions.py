@@ -190,6 +190,34 @@ class TemplatePermissionsTests(unittest.TestCase):
             self.assertEqual((project / unknown).read_bytes(), old)
             self.assertEqual((project / mode_changed).stat().st_mode & 0o777, 0o600)
 
+    def test_preview_diff_contains_only_the_managed_fragment(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            project = root / "project"
+            frame = root / "sync"
+            (project / ".opencode").mkdir(parents=True)
+            (frame / "blocks").mkdir(parents=True)
+            path = project / "AGENTS.md"
+            path.write_text("# Private project\n<!-- muagba:begin base-rules -->\n"
+                            "Old instructions.\n<!-- muagba:end base-rules -->\nPrivate notes.\n")
+            (frame / "blocks/base-rules.md").write_text("New instructions.\n")
+            (frame / "manifest.json").write_text(json.dumps({
+                "files": [], "blocks": [{"id": "base-rules", "path": "AGENTS.md"}],
+            }))
+            (frame / "history.json").write_text(json.dumps({"block:base-rules": [sha(b"Old instructions.\n")]}))
+            details = {}
+            with patch("template_sync.SYNC", frame):
+                fd = os.open(project, DIR_FLAGS)
+                try:
+                    changes, conflicts = plan(project, fd, "new", details=details)
+                finally:
+                    os.close(fd)
+            self.assertFalse(conflicts)
+            self.assertIn("-Old instructions.", details["AGENTS.md"])
+            self.assertIn("+New instructions.", details["AGENTS.md"])
+            self.assertNotIn("Private", "\n".join(details["AGENTS.md"]))
+            self.assertIn(b"Private notes.\n", changes["AGENTS.md"][1].data)
+
 
 if __name__ == "__main__":
     unittest.main()

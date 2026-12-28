@@ -48,7 +48,10 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
   }
   const failure = `Обновление остановлено. Проверьте конфигурацию, права файлов и доступность подключений. /${command} check`
   async function run(sessionID:string,action:string,automatic=false) {
-    if (!automatic && root !== main && !["check","diff"].includes(action)) return send(sessionID,`Запустите /${command} в основном дереве проекта.`)
+    if (root !== main) {
+      if (!automatic) return send(sessionID,`Для точного плана нужны подключения основного дерева. Запустите /${command} в основном дереве проекта: ${main}`)
+      return
+    }
     if (busy || signal.aborted) {
       if (!automatic && !signal.aborted) return send(sessionID,"Обновление уже выполняется.")
       return
@@ -61,7 +64,8 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
     try {
       const rollback = action === "rollback"
       let p = await plan(rollback)
-      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display())].join("\n"))
+      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display()),
+        ...(action === "diff" ? p.details() : [])].join("\n"))
       if (automatic && (!p.active || !p.pending || p.paused || p.id === offered)) return
       const session = await ctx.session.get({sessionID})
       if (session.parentID || session.location?.directory !== root || await night(sessionID) || signal.aborted) {
@@ -71,11 +75,6 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         return
       }
       if (automatic) {
-        if (root !== main) {
-          offered = p.id
-          return await send(sessionID,[root,summary(p),...formatRows(p.display()),
-            "Подтвердить можно в основном дереве."].join("\n"))
-        }
         const allCompatible = p.auto && !p.conflicts.length && p.compatible
         if (allCompatible || p.automaticRows.length) {
           if ((await plan()).id !== p.id || await night(sessionID) || signal.aborted)
@@ -93,7 +92,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       const text = summary(p)
       const enable = action === "enable" || (action !== "disable" && p.auto)
       const rows = p.display(enable)
-      const fullPlan = [root,text,...(rollback?p.diff:formatRows(rows))].join("\n")
+      const fullPlan = [root,text,...(rollback?p.diff:[...formatRows(rows),...p.details()])].join("\n")
       if (!p.active || (rollback ? p.conflicts.length : !rows.some(available))) {
         record(source,p.conflicts.length ? "conflict" : "current",p)
         return await send(sessionID,fullPlan)

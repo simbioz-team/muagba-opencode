@@ -11,7 +11,7 @@ import {readSafe} from "../../src/configuration/update-store.ts"
 import {initializeProjectConfiguration,readProjectManifest} from "../../src/configuration/index.ts"
 import {planFrame} from "../../src/updates/frame.ts"
 import {projectConfigurationProposal} from "../../src/updates/project-configuration.ts"
-import {mechanisms} from "../../src/configuration/general.ts"
+import {generalConfiguration,mechanisms} from "../../src/configuration/general.ts"
 import {readOrchestrationSettings} from "../../src/orchestration/configuration.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
 import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
@@ -122,6 +122,103 @@ test("compatible choices move into the common config without approving unrelated
   assert.equal(readSafe(root,".opencode/check.sh"),"#!/bin/bash\n# Project check\n")
   assert.equal(readSafe(root,".muagba/defaults/permissions/base.yaml"),null)
   assert.equal(updatePlan(root,{...supply,configuration:projectConfigurationProposal(root,[])}).paused,false)
+})
+
+test("unregistered managed mode with no eligible route cannot activate automatically",async t=>{
+  const {root,write} = fixture(t)
+  const source = "mechanisms:\n  orchestration: managed\nupdates:\n  autoApplyCompatible: false\n"
+  write(".muagba/config.yaml",source)
+  assert.equal(mechanisms(root),undefined)
+  const messages = []
+  const ctx = {
+    command:{transform:cb=>cb({add:()=>{}})},
+    session:{
+      synthetic:async x=>messages.push(x.text),
+      get:async()=>({location:{directory:root}}),
+      form:{
+        create:async()=>({id:"form"}),
+        get:async()=>({state:{status:"answered",answer:{decision:"cancel"}}}),
+      },
+    },
+  }
+  const notify = await registerPermissionUpdate(ctx,{
+    root,main:root,inventory:async()=>[],pluginRoot,log:()=>{},signal:new AbortController().signal,night:()=>false,
+    configuration:()=>projectConfigurationProposal(root,[]),
+  })
+  await notify("session")
+  assert.match(messages.join("\n"),/managed требует подтверждённой маршрутизации/)
+  assert.equal(readSafe(root,".muagba/manifest.json"),null)
+  assert.equal(readSafe(root,".muagba/config.yaml"),source)
+  assert.equal(mechanisms(root),undefined)
+})
+
+test("registered managed mode without a project profile is not activated by a blind install",t=>{
+  const {root,write,supply} = fixture(t)
+  initializeProjectConfiguration(root,supply.version,[generalConfiguration])
+  write(".muagba/config.yaml","mechanisms:\n  orchestration: managed\n")
+  assert.equal(readOrchestrationSettings(root),undefined)
+  const configuration = projectConfigurationProposal(root,[])
+  const plan = updatePlan(root,{...supply,configuration})
+  assert.ok(plan.conflicts.some(reason=>reason.includes("маршрутизации")))
+  assert.ok(!plan.display().some(row=>available(row)&&row.path.includes("orchestration/")))
+})
+
+test("review and form include concrete configuration effects without private command text",async t=>{
+  const {root,supply} = fixture(t)
+  const definitions = (limit,severity,secret)=>[
+    {path:"orchestration/config.yaml",schemaVersion:1,schema:{type:"object"},
+      defaults:`maxPlanSteps: ${limit}\n`,description:"Test",example:"{}"},
+    {path:"checks/checks.yaml",schemaVersion:1,schema:{type:"object"},
+      defaults:`unit:\n  command: [${secret}]\n  severity: ${severity}\n`,description:"Test",example:"{}"},
+  ]
+  initializeProjectConfiguration(root,supply.version,definitions(300,"warning","old-private-command"))
+  let execute, form
+  const messages = []
+  const ctx = {
+    command:{transform:cb=>cb({add:def=>{execute=text=>def.execute({sessionID:"session",prompt:{text}})}})},
+    session:{
+      synthetic:async x=>messages.push(x.text),
+      get:async()=>({location:{directory:root}}),
+      form:{
+        create:async x=>{ form=x.metadata.muagbaPermissionPlan; return {id:"form"} },
+        get:async()=>({state:{status:"answered",answer:{decision:"cancel"}}}),
+      },
+    },
+  }
+  await registerPermissionUpdate(ctx,{
+    root,main:root,inventory:async()=>[],pluginRoot,log:()=>{},signal:new AbortController().signal,night:()=>false,
+    configuration:()=>({definitions:definitions(301,"blocking","new-private-command")}),
+  })
+  await execute("diff")
+  const difference = messages.at(-1)
+  await execute("")
+  for (const output of [difference,form]) {
+    assert.match(output,/maxPlanSteps: 300 → 301/)
+    assert.match(output,/unit\.severity: warning → blocking/)
+    assert.match(output,/unit\.command: изменилось; содержимое скрыто/)
+    assert.doesNotMatch(output,/private-command|private-secret/)
+  }
+})
+
+test("removing a managed permission layer checks its mode and rollback restores it",t=>{
+  const {root,supply} = fixture(t)
+  const file = ".muagba/defaults/permissions/roles/retired-role.yaml"
+  const text = "version: 1\nask: [{edit: fixture.txt}]\n"
+  supply.layers.set("roles/retired-role",text)
+  updatePlan(root,supply).apply()
+  fs.chmodSync(join(root,file),0o640)
+  supply.layers.delete("roles/retired-role")
+  const before = updatePlan(root,supply)
+  fs.chmodSync(join(root,file),0o660)
+  assert.notEqual(updatePlan(root,supply).id,before.id)
+  assert.throws(()=>before.apply(),/изменён/)
+  assert.equal(readSafe(root,file),text)
+  fs.chmodSync(join(root,file),0o640)
+  updatePlan(root,supply).apply()
+  assert.equal(readSafe(root,file),null)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,file),text)
+  assert.equal(fs.statSync(join(root,file)).mode & 0o777,0o640)
 })
 
 test("accepting one new MCP restriction retains comments between unchanged tools",t=>{
@@ -476,9 +573,13 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   await execute("")
   assert.match(messages.at(-1),/применено частично[\s\S]*Не применено:[\s\S]*БЛОК.*opencode.jsonc/)
   assert.equal(readSafe(root,"opencode.jsonc"),'{"permissions":[]}')
-  await registerPermissionUpdate(ctx,{...opts,root:join(root,"sibling")})
+  let siblingInventoryCalls = 0
+  const siblingNotify = await registerPermissionUpdate(ctx,{...opts,root:join(root,"sibling"),
+    inventory:async()=>{ siblingInventoryCalls++; return [{kind:"mcp",name:"sibling",identity:"fixture"}] }})
   await execute("diff")
-  assert.match(messages.at(-1),/roles\/reviewer/)
+  assert.match(messages.at(-1),/нужны подключения основного дерева/)
+  await siblingNotify("session")
+  assert.equal(siblingInventoryCalls,0)
   await execute("")
   assert.match(messages.at(-1),/основном дереве/)
   assert.doesNotMatch(JSON.stringify([events,messages]),/private-secret/)

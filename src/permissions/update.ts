@@ -9,7 +9,7 @@ import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
 import { installedRules, jsonRows } from "./update-jsonc.ts"
 import { yamlRows } from "./update-yaml.ts"
-import { available, changed, formatRows, row, SelectionError, type Row, type History, type Part } from "./update-rows.ts"
+import { available, changed, formatRows, row, safePlanLine, SelectionError, type Row, type History, type Part } from "./update-rows.ts"
 import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { changeWrites, commitChanges, readSafe, readSafeImage, type Change } from "../configuration/update-store.ts"
@@ -122,6 +122,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
   const conflicts:string[] = []
   const rows:Row[] = []
   const parts = new Map<string,Part>()
+  const fileDetails = new Map<string,string[]>()
   const groupFor = new Map<string,{rows:Row[]; compatible:boolean}>()
   const managedGroups: {rows:Row[]; compatible:boolean}[] = []
   let json:ReturnType<typeof jsonRows>|undefined
@@ -131,14 +132,18 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     rows.push(...proposed.map(item=>({...item,before:"?",blocked:reason})))
     compatible=false
   }
-  const before = readSafe(root,config)
+  const configImage = readSafeImage(root,config)
+  const before = configImage.text
   const active = before !== null || previous !== undefined
   if (!active) conflicts.push("Нет opencode.jsonc — управление не включено")
   if (rollback) {
     if (!saved.undo) conflicts.push("Нет обновления для отката")
     else {
       for (const item of saved.undo.changes) {
-        if (readSafe(root,item.path) !== item.after) conflicts.push(item.path)
+        const current = readSafeImage(root,item.path)
+        const expectedMode = item.after === null ? undefined : item.targetMode ?? item.expectedMode
+        if (current.text !== item.after || (expectedMode !== undefined && current.mode !== expectedMode))
+          conflicts.push(`${item.path}: изменилось содержимое или режим доступа`)
         if (/\/(mcp|plugins)\//.test(item.path) && item.after !== null) {
           const current = supply.layers.get(item.path.slice(installedPolicyDir.length+1,-5))
           if (!current || layer(current,item.path).identity !== layer(item.after,item.path).identity)
@@ -146,7 +151,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         }
         changes.push({
           path:item.path,before:item.after,after:item.before,
-          expectedMode:item.targetMode ?? (item.after === null ? undefined : item.expectedMode),
+          expectedMode,
           targetMode:item.before === null ? undefined : item.expectedMode,
         })
       }
@@ -175,7 +180,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         conflicts.push(`${config}: ${reason}${grant ? ". Внимание: общее разрешение * * → allow" : ""}`)
       }
       compatible = json.compatible
-      changes.push({path:config,before,after})
+      changes.push({path:config,before,after,expectedMode:configImage.mode})
       diff.push(...json.diff)
       if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
     } catch {
@@ -183,7 +188,8 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     }
     for (const key of [...new Set([...supply.layers.keys(),...Object.keys(previous?.files ?? {})])].sort()) {
       const path = `${installedPolicyDir}/${key}.yaml`
-      const current = readSafe(root,path)
+      const image = readSafeImage(root,path)
+      const current = image.text
       const supplied = supply.layers.get(key) ?? null
       const desired = supplied && current && previous?.files[key]===hash(current) &&
         previous.preserved?.[key]===hash(supplied) ? current : supplied
@@ -241,12 +247,14 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       }
       parts.set(path,part)
       rows.push(...part.rows)
-      changes.push({path,before:current,after:desired})
+      changes.push({path,before:current,after:desired,
+        expectedMode:current === null ? undefined : image.mode})
     }
     const managed = new Map<string,Change>()
     if (active && supply.frame) {
       for (const item of supply.frame.conflicts) block(item.path,item.reason)
       for (const change of supply.frame.changes) managed.set(change.path,change)
+      for (const [path,lines] of Object.entries(supply.frame.details ?? {})) fileDetails.set(path,lines)
     }
     let configuration: ReturnType<typeof planConfigurationUpdate> | undefined
     if (active && proposal !== undefined) {
@@ -262,6 +270,8 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
                 existing.targetMode !== change.targetMode)) throw new Error(`${change.path}: планы подсистем расходятся`)
           }
           configuration = project
+          for (const [path,lines] of project.details)
+            fileDetails.set(path,[...fileDetails.get(path) ?? [],...lines])
         }
       } catch (error) {
         block(".muagba/manifest.json",error instanceof Error ? error.message : "не удалось сверить конфигурацию проекта")
@@ -325,6 +335,21 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     toggle.previous=saved.history?.[toggle.key]
     return [...rows,toggle]
   }
+  function details(selection=rows) {
+    const chosen = new Set(selection.filter(available).map(row=>row.path))
+    const files = changes.flatMap(change=>{
+      if (!chosen.has(change.path)) return []
+      const entries = [...fileDetails.get(change.path) ?? []]
+      const {before,after,expectedMode,targetMode} = change
+      if (before === null || after === null || targetMode !== undefined && targetMode !== expectedMode) {
+        const from = expectedMode?.toString(8) ?? "—"
+        const to = after === null ? "—" : (targetMode ?? expectedMode ?? 0o600).toString(8)
+        entries.push(`Режим файла: ${from} → ${to}`)
+      }
+      return entries.length ? [`${change.path}:`,...entries] : []
+    }).map(safePlanLine)
+    return files.length ? ["Что изменится в файлах:",...files] : []
+  }
   function commit(enable:boolean,selection:Set<Row>,automatic=false) {
     if (!active || rollback) throw new Error("План недоступен")
     const history={...saved.history}
@@ -350,7 +375,8 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       }
       const part=parts.get(item.path)!
       const after=part.render(chosen)
-      if (after!==item.before) actual.push({...item,after})
+      if (after!==item.before) actual.push({...item,after,
+        targetMode:item.before === null && after !== null ? 0o600 : undefined})
       if (item.path===config) {
         if (after!==null && (part.rows.some(chosen) || !json!.edited)) Object.assign(revision,json!.snapshot(after,chosen))
       } else {
@@ -376,7 +402,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
           after:writeOverrideValue(text ?? "",["updates","autoApplyCompatible"],enable,generalConfig)})
       }
     }
-    const report = formatRows(enable!==auto?[...accepted,toggle]:accepted,display(enable)).slice(1)
+    const report = [...formatRows(enable!==auto?[...accepted,toggle]:accepted,display(enable)).slice(1),...details(accepted)]
     const writes = actual.filter(changeWrites)
     const modified=writes.length>0 || enable!==auto || accepted.some(r=>r.path===config)
     const declined=!automatic && rows.some(r=>available(r)&&!chosen(r))
@@ -389,7 +415,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     if (after!==raw || writes.length) commitChanges(root,[...actual,{path:stateKey,before:raw,after}])
     return {count:writes.length,report}
   }
-  return {id,count,diff,conflicts,auto,paused,compatible,pending,active,display,commit,
+  return {id,count,diff,details,conflicts,auto,paused,compatible,pending,active,display,commit,
     automaticRows:managedGroups.filter(group=>group.compatible).flatMap(group=>group.rows),
     from:previous?.version,to:next.revision?.version,
     apply(enable=auto,automatic=false) {

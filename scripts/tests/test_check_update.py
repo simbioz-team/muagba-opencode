@@ -213,6 +213,51 @@ def test_interrupted_apply_refuses_to_launch_recovers_and_preserves_conflict(leg
     assert launcher(legacy).strip() == "OLD"
 
 
+@pytest.mark.parametrize("committed", [False, True])
+def test_unified_update_fences_check_reader_and_migration_after_process_exit(legacy, draft, tmp_path, committed):
+    transition(legacy, draft)
+    state = tmp_path / "xdg"
+    env = {**ENV, "XDG_STATE_HOME": str(state)}
+    checks = legacy / ".muagba/checks/checks.yaml"
+    before = checks.read_bytes()
+    after = before.replace(b"echo NEW", b"echo UPDATED")
+    module = (ROOT / "src/configuration/update-store.ts").as_uri()
+    script = f"""
+        import fs from "node:fs"
+        import {{commitChanges}} from {json.dumps(module)}
+        const rename = fs.renameSync
+        const unlink = fs.unlinkSync
+        fs.renameSync = (src,dst) => {{
+          rename(src,dst)
+          if (!{json.dumps(committed)} && dst.endsWith("/checks.yaml")) process.exit(73)
+        }}
+        fs.unlinkSync = file => {{
+          unlink(file)
+          if ({json.dumps(committed)} && /\\/[a-f0-9]{{64}}\\.json$/.test(file)) process.exit(73)
+        }}
+        commitChanges({json.dumps(str(legacy))},[{{
+          path: ".muagba/checks/checks.yaml", before: {json.dumps(before.decode())}, after: {json.dumps(after.decode())}
+        }}])
+    """
+    failed = subprocess.run(["node", "--input-type=module", "-e", script], env=env, capture_output=True)
+    assert failed.returncode == 73, failed.stderr.decode()
+    assert checks.read_bytes() == after
+    expected_error = "Незавершённое обновление MUAGBA"
+    assert expected_error in launcher(legacy, "--plan-json", status=2)
+    for action in ("preview", "recover"):
+        assert expected_error in run(legacy, action, status=2)
+    assert checks.read_bytes() == after
+
+    recover = f"import {{recoverChanges}} from {json.dumps(module)}; recoverChanges({json.dumps(str(legacy))})"
+    foreign = subprocess.run(["node", "--input-type=module", "-e", recover],
+                             env={**env, "XDG_STATE_HOME": str(tmp_path / "foreign")}, capture_output=True)
+    assert foreign.returncode and expected_error in foreign.stderr.decode()
+    subprocess.run(["node", "--input-type=module", "-e", recover], env=env, check=True)
+    assert checks.read_bytes() == (after if committed else before)
+    assert json.loads(launcher(legacy, "--explain-json"))["event"] == "manual"
+    assert run(legacy, "preview")["files"] == []
+
+
 def test_interrupted_rollback_restores_applied_profile_and_can_retry(legacy, draft):
     transition(legacy, draft)
     installed = files(legacy)

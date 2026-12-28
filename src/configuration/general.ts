@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
-import { readProjectConfiguration } from "./manifest.ts"
+import { readFileSync } from "node:fs"
+import { readProjectConfiguration, readProjectManifest } from "./manifest.ts"
 
 export type Mechanisms = {
   orchestration?: "managed" | "native"
@@ -21,11 +20,12 @@ export const generalConfiguration = {
 }
 
 export function readGeneralConfiguration(root:string, installedVersion?:string) {
+  const manifest = readProjectManifest(root)
+  if (!Object.hasOwn(manifest?.schemaVersions ?? {},generalConfigurationFile)) return
   const version = installedVersion ?? JSON.parse(read("../../package.json")).version as string
   return readProjectConfiguration(root,generalConfigurationFile,version,[generalConfiguration.schemaVersion],schema)
 }
 
 export function mechanisms(root:string) {
-  if (!existsSync(join(root,".muagba",generalConfigurationFile))) return
   return readGeneralConfiguration(root)?.value.mechanisms as Mechanisms | undefined
 }

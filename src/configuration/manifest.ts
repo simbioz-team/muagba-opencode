@@ -9,6 +9,7 @@ import compatibility from "./compatibility.json" with { type: "json" }
 import { parseConfiguration, resolveConfiguration, validateConfiguration, writeOverrideValue } from "./reader.ts"
 import { readSafe, readSafeImage, type Change } from "./update-store.ts"
 import type { Mechanisms } from "./general.ts"
+import { effectiveChanges } from "./update-details.ts"
 
 export type ConfigurationDefinition = {
   path: string
@@ -25,6 +26,7 @@ export type ConfigurationProposal = {
   entryPoints?: readonly ConfigurationEntryPoint[]
   mechanisms?: Mechanisms
   equivalentMechanisms?: (keyof Mechanisms)[]
+  activatingOrchestration?: boolean
   routingEvidence?: unknown
   permissionBase?: string
   missing?: { path:string; reason:string }[]
@@ -232,7 +234,8 @@ export function planConfigurationUpdate(
     managedFiles: { ...current?.managedFiles },
   }
   const changes = new Map<string, Change>()
-  let compatible = true
+  const details = new Map<string, string[]>()
+  let compatible = !proposal.activatingOrchestration
   function stage(path: string, after: string | null, before = readSafe(root, path)) {
     const image = readSafeImage(root,path)
     if (image.text !== before) throw new Error(`${path}: файл изменился при сверке`)
@@ -248,6 +251,7 @@ export function planConfigurationUpdate(
     if (before !== null && before !== text) throw new Error(`${path}: существующая точка входа`)
     if (before === null) {
       changes.set(path,{path,before,after:text,targetMode:mode})
+      details.set(path,[`Штатная точка входа; режим ${mode.toString(8)}`])
       compatible = false
     } else {
       if (!(actualMode & 0o100)) throw new Error(`${path}: нужна исполняемая точка входа`)
@@ -270,6 +274,7 @@ export function planConfigurationUpdate(
     }
     const user = readSafe(root, userPath)
     const override = layer(userPath, user ?? "")
+    const registeringGeneral = path === "config.yaml" && !Object.hasOwn(current?.schemaVersions ?? {},path)
     let updatedUser = user ?? userFile(definition)
     if (path === "config.yaml" && mechanisms) {
       const currentModes = override.values.mechanisms as Mechanisms | undefined
@@ -279,7 +284,8 @@ export function planConfigurationUpdate(
       }
     }
     const future = resolveConfiguration(schema, layer(basePath, defaults), layer(userPath,updatedUser)).value
-    const before = resolveConfiguration(schema, layer(basePath, previous ?? defaults), override).value
+    const before = registeringGeneral ? {} :
+      resolveConfiguration(schema, layer(basePath, previous ?? defaults), override).value
     if (path === "config.yaml" && mechanisms) {
       const currentModes = {
         ...Object.fromEntries(equivalentMechanisms.map(key=>[key,mechanisms[key]])),
@@ -287,7 +293,26 @@ export function planConfigurationUpdate(
       }
       if (Object.keys(currentModes).length) before.mechanisms = currentModes
     }
+    if (path === "config.yaml") {
+      const currentModes = before.mechanisms as Mechanisms | undefined
+      const requested = future.mechanisms as Mechanisms | undefined
+      if (requested?.orchestration === "managed" && currentModes?.orchestration !== "managed" &&
+          mechanisms?.orchestration !== "managed")
+        throw new Error(`${userPath}: новый режим managed требует подтверждённой маршрутизации`)
+      if (requested?.permissions === "layered" && currentModes?.permissions !== "layered" && mechanisms?.permissions !== "layered")
+        throw new Error(`${userPath}: новый режим layered требует проверенной базы политики`)
+      if (requested?.checks === "planner" && currentModes?.checks !== "planner" && mechanisms?.checks !== "planner")
+        throw new Error(`${userPath}: новый режим planner требует проверенного профиля и лаунчера`)
+    }
     if (!isDeepStrictEqual(before, future)) compatible = false
+    const effects = effectiveChanges(before,future)
+    if (previous !== defaults)
+      details.set(basePath,effects.length ? effects : ["Базовый YAML обновляется; действующие значения сохраняются"])
+    if (path === "orchestration/config.yaml" && proposal.activatingOrchestration)
+      details.set(basePath,["Начнёт действовать управляемая оркестрация; делегирование пойдёт через muagba_run"])
+    if (user !== updatedUser)
+      details.set(userPath,path === "config.yaml" && effects.length ? effects :
+        ["Добавляется файл проектных переопределений с примерами; правила остаются в профиле"])
     next.schemaVersions[path] = schemaVersion
     next.managedFiles[baseName] = checksum(defaults)
     stage(basePath, defaults, previous)
@@ -308,6 +333,7 @@ export function planConfigurationUpdate(
     }
     compatible = false
     stage(basePath, null, previous)
+    details.set(basePath,["Удаляется зарегистрированная устаревшая база. Проектный YAML сохраняется"])
     delete next.managedFiles[baseName]
     delete next.schemaVersions[path]
   }
@@ -322,10 +348,15 @@ export function planConfigurationUpdate(
     if (before === null) {
       stage(path,permissionBase,null)
       compatible = false
+      details.set(path,["Создаётся проектная база; начинают действовать многослойная политика и её правила по умолчанию"])
     }
   }
   stage(manifestPath, isDeepStrictEqual(current, next) ? initialManifest : JSON.stringify(next, null, 2)+"\n", initialManifest)
-  return { changes: [...changes.values()], compatible }
+  if (!isDeepStrictEqual(current,next)) details.set(manifestPath,[
+    `Версия поставки: ${current?.muagbaVersion ?? "—"} → ${version}`,
+    ...effectiveChanges(current?.schemaVersions ?? {},next.schemaVersions),
+  ])
+  return { changes: [...changes.values()], compatible, details }
 }
 
 const parseVersion = (text: string) => /^\d+\.\d+\.\d+$/.test(text) ? text.split(".").map(Number) : undefined

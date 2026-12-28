@@ -12,6 +12,7 @@ export type Part = {rows:Row[]; render:(pick:PickRows)=>string|null;
 export class SelectionError extends Error {}
 export const changed = (row:Row) => row.before !== row.after
 export const available = (row:Row) => !row.blocked && changed(row)
+export const safePlanLine = (line: string) => line.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,"�")
 
 export function row(path:string,label:string,before:string,after:string,identity=label):Row {
   const key = createHash("sha256").update(JSON.stringify([path,identity])).digest("hex")
@@ -27,7 +28,7 @@ export function formatRows(rows:Row[],plan=rows) {
       r.before === "—" ? "добавлено поставкой" : r.after === "—" ? "удалено из поставки" : "новое значение поставки")
     const detail = reason ? ` · ${reason}` : ""
     const line = `[${tag}] ${numbers.get(r.key) ?? i+1}. ${r.path} · ${r.label} | ${r.before} → ${r.after} | ${r.previous ?? "—"}${detail}`
-    return line.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,"�")
+    return safePlanLine(line)
   })]
 }
 
