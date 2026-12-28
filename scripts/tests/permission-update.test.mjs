@@ -9,9 +9,24 @@ import {readPermissionRules,renderPermissions} from "../../src/permissions-confi
 import {connectionPermissions} from "../../src/permissions/connection-rules.ts"
 import {readSafe} from "../../src/permissions/update-store.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
-import {available,selectNumbers,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
+import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
 
 const pluginRoot = resolve(import.meta.dirname,"../..")
+
+test("the four choices operate on the exact numbered set of selectable rows",()=>{
+  const {rows} = ruleRows("opencode.jsonc","База",[],["one","two","three","blocked"].map(resource=>
+    ({action:"shell",resource,effect:"ask"})))
+  rows[3].blocked = "неизвестное происхождение"
+  const indices = (decision,numbers) => [...selectPermissionChanges(decision,numbers,rows)].map(row=>rows.indexOf(row)+1)
+  assert.deepEqual(indices("apply"),[1,2,3])
+  assert.deepEqual(indices("apply_except","1, 3"),[2])
+  assert.deepEqual(indices("reject"),[])
+  assert.deepEqual(indices("reject_except","2–3"),[2,3])
+  assert.throws(()=>indices("apply_except","4"),/недоступна/)
+  assert.throws(()=>indices("reject_except",""),/номера/)
+  assert.throws(()=>indices("apply","2"),/только в вариантах/)
+  assert.match(formatRows(rows)[1],/добавлено поставкой/)
+})
 
 test("accepting one new MCP restriction retains comments between unchanged tools",t=>{
   const {root,write}=fixture(t)
@@ -337,10 +352,18 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   const opts = {root,main:root,inventory:async()=>[],pluginRoot,log:(_,data)=>events.push(data),
     signal:new AbortController().signal,night:()=>false}
   const notify = await registerPermissionUpdate(ctx,opts)
-  await notify("session")
   await execute("check")
   await execute("diff")
   assert.equal(forms,0)
+  parentID = "parent"
+  await notify("session")
+  assert.equal(forms,0)
+  parentID = undefined
+  await execute("offer")
+  await notify("session")
+  assert.equal(forms,1,"offer in an existing chat is shown once for the exact plan")
+  assert.equal(events.at(-1).result,"cancelled")
+  assert.match(messages.at(-2),/Предыдущее решение/)
   await execute("")
   assert.equal(events.at(-1).result,"cancelled")
   reply = "stale"
@@ -349,7 +372,7 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   parentID = "parent"
   await execute("")
   assert.equal(events.at(-1).result,"deferred")
-  assert.equal(forms,2)
+  assert.equal(forms,3)
   assert.equal(readSafe(root,"@state"),null)
   parentID=undefined
   reply="apply"

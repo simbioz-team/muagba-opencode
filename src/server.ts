@@ -593,6 +593,10 @@ export default Plugin.define({
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
     })
+    const showPermissionUpdate = (sessionID:string) => {
+      void notifyUpdate(sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
+    }
+    await ctx.session.hook("prompt", ({sessionID}) => showPermissionUpdate(sessionID))
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {
@@ -726,7 +730,7 @@ export default Plugin.define({
             }
             sessions.set(data.sessionID, meta)
             if (!data.parentID && meta.location === root)
-              void notifyUpdate(data.sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
+              showPermissionUpdate(data.sessionID)
             logEvent("agent_start", {
               cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
