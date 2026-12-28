@@ -23,6 +23,7 @@ import { permissionService } from "./permissions/service.ts"
 import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
 import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
 import { registerProjectPermissions } from "./project-permission-hooks"
+import { guardShell, policyHook, registerGuardControl } from "./permissions/guard-control.ts"
 import { environmentNames } from "./policy"
 import { BranchRulesError, dispatchForLocation } from "./branches"
 import { directDispatch, managed } from "./managed"
@@ -160,6 +161,7 @@ export default Plugin.define({
 
     // Project data lives in .opencode; scripts can still be called with this env.
     await ctx.shell.hook("create.before", (event: any) => {
+      if (!projectPermissions) guardShell(event, root, pluginRoot)
       event.env.MUAGBA_PLUGIN_ROOT = pluginRoot
       event.env.MUAGBA_PROJECT_DIR = root
       event.env.MUAGBA_DIR = agentDir(root)
@@ -193,9 +195,10 @@ export default Plugin.define({
         }
       },
     })
-    await ctx.tool.hook("execute.before", whenGuarded(root, projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before)))
+    await registerGuardControl(ctx, root)
+    await ctx.tool.hook("execute.before", policyHook(root, projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before)))
     await ctx.tool.hook("execute.after", whenGuarded(root, policyHooks.after))
-    await ctx.permission.hook("evaluate", whenGuarded(root, projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate)))
+    await ctx.permission.hook("evaluate", policyHook(root, projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate)))
 
     // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
     const agentsDir = join(pluginRoot, "agents")

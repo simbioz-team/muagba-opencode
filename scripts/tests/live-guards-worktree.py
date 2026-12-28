@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as temp:
             (main, "off"), (tree, "off"), (main, "on"), (tree, "on"),
             (tree, "off"), (main, "off"), (tree, "on"), (main, "on"),
         ]):
-            subprocess.run(["python3", repo / "scripts/guards_switch.py", state, "--cwd", target], check=True)
+            api("POST", f"session/{sessions[target]}/shell", {"command": f"./.opencode/guards {state}"})
             (disabled.add if state == "off" else disabled.remove)(target)
             time.sleep(1.5)  # Allow OpenCode's config watcher to reload both locations.
             for d, sid in sessions.items():

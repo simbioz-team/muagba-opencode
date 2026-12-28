@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -41,7 +42,14 @@ export default { id: base.id, async setup(ctx) {
       try {
         const origin = nested ? {source:{type:"tool",id:"probe-call",messageID:"probe-message"},
                                  metadata:{input:{label}}} : {}
-        if (admission && nested) {
+        if (admission && ["guards off", "guards on", "./.opencode/guards off", "./.opencode/guards on"].includes(resource)) {
+          const input = {command:resource}
+          const call = {sessionID, agent:"build", tool:"shell", id:"switch-call", messageID:"switch-message", input}
+          for (const hook of before) await hook(call)
+          const shell = (await ctx.tool.list()).find(item => item.id === "shell")
+          const result = await shell.execute(input, {...call, progress:async()=>{}, signal:new AbortController().signal})
+          if (result.metadata?.exit !== undefined && result.metadata.exit !== 0) throw Error(JSON.stringify(result))
+        } else if (admission && nested) {
           await ctx.permission.assert({sessionID, agent:"build", action, resources:[resource], save:[], ...origin})
           for (const hook of before) await hook({sessionID, agent:"build", tool:action,
             ...origin.source, input:origin.metadata.input})
@@ -178,7 +186,7 @@ def check_permissions(project, request, policy_version):
     return expected
 
 
-def check_switch(project, repo, request, mode):
+def check_switch(project, request, mode):
     session = request("POST", "session", {"title": "switch", "location": {"directory": str(project)},
         "permissions": [{"action": "fixture_user", "resource": "*", "effect": "deny"}]})["id"]
     expected = {}
@@ -190,8 +198,35 @@ def check_switch(project, repo, request, mode):
         expected[label] = effect
 
     def switch(state):
-        subprocess.run(["python3", repo / "scripts/guards_switch.py", state, "--cwd", project], check=True)
+        request("POST", f"session/{session}/shell", {"command": f"guards {state}"})
+        marker = project / ".git/muagba-guards-off"
+        wait(lambda: marker.exists() == (state == "off"), f"owner shell: guards {state}")
 
+    def agent_switch(state, decision):
+        command = f"./.opencode/guards {state}" if mode == "day" else f"guards {state}"
+        label = f"{mode} agent {state} {decision}"
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            call = pool.submit(request, "POST", f"session/{session}/command", {
+                "name": "probe-permission", "text": json.dumps({
+                    "action": "shell", "resource": command, "label": label, "admission": True})})
+            pending = wait(lambda: request("GET", f"session/{session}/permission") or call.done(), label)
+            assert isinstance(pending, list) and len(pending) == 1, (label, pending)
+            assert pending[0]["resources"] == [command], pending
+            request("POST", f"session/{session}/permission/{pending[0]['id']}/reply", {"decision": decision})
+            call.result()
+        expected[label] = "deny" if decision == "reject" else "allow"
+        assert_results(project, expected)
+        assert (project / ".git/muagba-guards-off").exists() == (
+            (state == "off") if decision == "once" else (state == "on")), (label, (project / "probe.log").read_text()[-500:])
+
+    probe("legacy_fixture_remove", "deny")
+    probe("shell", "deny", "git tag probe")
+    probe("shell", "deny", "git push origin HEAD:stable", admission=True)
+    agent_switch("off", "reject")
+    agent_switch("off", "once")
+    probe("legacy_fixture_remove", "allow")
+    agent_switch("on", "reject")
+    agent_switch("on", "once")
     probe("legacy_fixture_remove", "deny")
     switch("off")
     try:
@@ -205,6 +240,8 @@ def check_switch(project, repo, request, mode):
     finally:
         switch("on")
     probe("legacy_fixture_remove", "deny")
+    probe("shell", "deny", "git tag probe")
+    probe("shell", "deny", "git push origin HEAD:stable", admission=True)
     assert_results(project, expected)
 
 
@@ -295,6 +332,8 @@ def main():
         project = root / "project"
         project.mkdir()
         (project / ".opencode").mkdir()
+        for script in ("guards", "plugin-root"):
+            shutil.copy(repo / "template/.opencode" / script, project / ".opencode" / script)
         policy = project / ".opencode/permissions.json"
         if policy_version == 2:
             policy.write_text(json.dumps({
@@ -345,8 +384,8 @@ def main():
                 day_result = pool.submit(check_permissions, project, day, policy_version)
                 night_result = pool.submit(check_night, project, night)
                 result = day_result.result() | night_result.result()
-            check_switch(project, repo, day, "day")
-            check_switch(project, repo, night, "night")
+            check_switch(project, day, "day")
+            check_switch(project, night, "night")
         assert not subprocess.check_output(
             ["git", "-C", str(project), "status", "--short", "--", *tracked])
         print(f"PASS: policy V{policy_version}; parallel isolated day/night OpenCode, including a night child; "

@@ -301,6 +301,12 @@ def cmd_notice() -> int:
 
 
 def main() -> int:
+    # OpenCode passes a shell command with -c. Never evaluate that string.
+    if len(sys.argv) == 3 and sys.argv[1] in ("-c", "-lc"):
+        match = re.fullmatch(r"(?:(?:bash[ \t]+)?(?:\./)?\.opencode/)?guards[ \t]+(off|on)", sys.argv[2].strip())
+        if not match:
+            return 2
+        sys.argv[1:] = [match[1]]
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["off", "on", "status", "notice"])
     ap.add_argument("--cwd", default=os.getcwd())

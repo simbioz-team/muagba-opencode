@@ -1,4 +1,5 @@
-import { guardsOff, whenGuarded } from "./config.ts"
+import { guardsOff } from "./config.ts"
+import { guardShell, policyHook } from "./permissions/guard-control.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
@@ -115,6 +116,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     deny("проверьте MUAGBA_SANDBOX_READONLY в окружении сервиса")
 
   await ctx.session.hook("prompt", async (event: any) => {
+    if (guardsOff(root)) return
     const instruction = userFileInstruction(root, event.prompt.text ?? "")
     if (!instruction) return
     // Dispatch, subagent and managed-run prompts enter child sessions through
@@ -199,7 +201,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       else admitted.delete(call)
     }
   }
-  await ctx.tool.hook("execute.before", whenGuarded(root, options.monitor?.before(before) ?? before))
+  await ctx.tool.hook("execute.before", policyHook(root, options.monitor?.before(before) ?? before))
 
   await ctx.tool.hook("execute.after", (event: any) => {
     options.monitor?.finish(event)
@@ -238,7 +240,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       event.message = `MUAGBA: действие ${event.action} отложено до утра`
     }
   }
-  await ctx.permission.hook("evaluate", whenGuarded(root, options.monitor?.evaluate(evaluate) ?? evaluate))
+  await ctx.permission.hook("evaluate", policyHook(root, options.monitor?.evaluate(evaluate) ?? evaluate))
 
   const launcher = join(pluginRoot, "scripts", "project-sandbox.py")
   const sandboxEnvironment = (directory: string, shell: string) => {
@@ -259,6 +261,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
   }
   await ctx.shell.hook("create.before", (event: any) => {
+    if (guardShell(event, root, pluginRoot)) return
     if (guardsOff(root)) return
     Object.assign(event.env, sandboxEnvironment(event.cwd, event.shell))
     event.shell = launcher

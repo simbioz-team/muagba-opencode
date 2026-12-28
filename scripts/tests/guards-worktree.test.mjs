@@ -7,8 +7,52 @@ import test from "node:test"
 import {guardsOff,whenGuarded} from "../../src/config.ts"
 import {readPermissionRules} from "../../src/permissions-config.ts"
 import {dispatchForLocation} from "../../src/branches.ts"
+import {guardShell,policyHook,registerGuardControl} from "../../src/permissions/guard-control.ts"
 
 const repo=resolve(import.meta.dirname,"../..")
+test("guard switch requires a fresh owner decision, including while off", async t=>{
+  const root=mkdtempSync(join(tmpdir(),"guards-control-"))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  mkdirSync(join(root,".opencode"))
+  writeFileSync(join(root,".opencode/muagba-guards-off"),"")
+  const hooks={}, hook=(name,fn)=>{hooks[name]=fn}
+  let accept=false, count=0
+  await registerGuardControl({tool:{hook},permission:{hook,assert:async request=>{
+    const event={...request,effect:"allow"}
+    hooks.evaluate(event)
+    assert.equal(event.effect,"ask")
+    assert.deepEqual(event.save,[])
+    count++
+    if (!accept) throw Error("rejected")
+  }}},root)
+  const source={id:"call",messageID:"message",type:"tool"}
+  const input={command:"guards on"}
+  const call={...source,sessionID:"session",tool:"shell",input}
+  const evaluate=(command,effect="allow",id=source.id)=>{
+    const e={source:{...source,id},sessionID:"session",action:"shell",resources:[command],effect}
+    hooks.evaluate(e)
+    return e.effect
+  }
+  await assert.rejects(hooks["execute.before"](call),/rejected/)
+  accept=true
+  await hooks["execute.before"](call)
+  assert.equal(evaluate("guards off"),"ask")
+  assert.equal(evaluate("guards on","allow","other"),"ask")
+  assert.equal(evaluate("guards on","deny"),"deny")
+  assert.equal(evaluate("guards on","ask"),"allow")
+  assert.equal(evaluate("guards on"),"ask")
+  assert.equal(count,2)
+  for (const command of ["./.opencode/guards on && pwd","python3 scripts/guards_switch.py on"]) {
+    assert.equal(evaluate(command),"ask")
+    assert.equal(guardShell({command,cwd:root},root,repo),false)
+  }
+  assert.equal(evaluate("./.opencode/guards status"),"allow")
+  assert.equal(guardShell({command:"guards on",cwd:join(root,"sub")},root,repo),false)
+  assert.throws(()=>execFileSync(join(repo,"scripts/guards_switch.py"),["-c","guards on; pwd"],{cwd:root}))
+  assert.equal(guardsOff(root),true)
+  await policyHook(root,assert.fail)(call)
+})
+
 test("nested checkout keeps its own guards mode across parent switches", t=>{
   const root=mkdtempSync(join(tmpdir(),"guards-nested-"))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
