@@ -5,7 +5,7 @@ import {isAbsolute,join} from "node:path"
 import type {Plugin} from "@opencode/plugin"
 import {permissionDocument} from "../permissions-config.ts"
 import {installedPolicyDir,mcpIdentity,mcpRestriction} from "./connection-rules.ts"
-import {readSafe} from "./update-store.ts"
+import {readSafe} from "../configuration/update-store.ts"
 import {parseConfiguration,validateConfiguration} from "../configuration/index.ts"
 import schema from "./connection-rules.schema.json" with {type:"json"}
 

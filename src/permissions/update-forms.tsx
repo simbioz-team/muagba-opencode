@@ -3,6 +3,16 @@ import type { usePlugin } from "@opencode/plugin/tui"
 // OpenCode 2.6.7 may not refresh a running tab after a plugin creates a
 // session form. The inbox notice is queued only after the form exists.
 export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
+  function offerInOpenChat() {
+    const route = context.ui.router.current()
+    if (route.type !== "session" || context.data.session.get(route.sessionID)?.parentID) return
+    void context.client.session.command({
+      sessionID:route.sessionID,name:"muagba-base/permissions-update",text:"offer",
+    }).catch(()=>undefined) // The next prompt also checks for an update.
+  }
+  offerInOpenChat()
+  const stopPluginUpdates = context.data.on("plugin.updated", offerInOpenChat)
+  const stopConnectionUpdates = context.data.on("mcp.status.changed", offerInOpenChat)
   function plan() {
     const route = context.ui.router.current()
     if (route.type !== "session") return
@@ -12,14 +22,14 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
   context.keymap.layer(()=>({
     mode:"global",
     commands:[{
-      id:"muagba.permissions.plan",title:"MUAGBA: показать план разрешений",
+      id:"muagba.permissions.plan",title:"MUAGBA: показать план обновления",
       bind:"f4",enabled:()=>!!plan(),
       run:()=>{
         const text = plan()
         if (!text) return
         context.ui.dialog.show(()=>(
           <box padding={1} gap={1}>
-            <text>План разрешений · ↑↓ прокрутка · Esc к решению</text>
+            <text>План обновления · ↑↓ прокрутка · Esc к решению</text>
             <scrollbox focused height={12}>
               {text.split("\n").map(line=>
                 <text wrapMode="word" fg={line.startsWith("[+]")?"#57ca83":line.startsWith("[−]")?"#ff6868":
@@ -31,12 +41,13 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
       },
     }],
   }))
-  return context.data.on("session.inbox.enqueued", ({data:{item,sessionID}}) => {
+  const stopInbox = context.data.on("session.inbox.enqueued", ({data:{item,sessionID}}) => {
     if (item.type !== "synthetic" || !item.payload.metadata?.muagbaPermissionUpdate) return
     const forms = context.data.session.form
     forms.invalidate(sessionID)
     void forms.sync(sessionID).catch(()=>context.ui.toast.show({
-      message:"Не удалось загрузить форму разрешений. Откройте сессию заново.",variant:"error",
+      message:"Не удалось загрузить форму обновления. Откройте сессию заново.",variant:"error",
     }))
   })
+  return () => { stopInbox(); stopPluginUpdates(); stopConnectionUpdates() }
 }

@@ -1,3 +1,6 @@
 .muagba/permissions
 .muagba/defaults/permissions
 .muagba/local/permissions.yaml
+.muagba/config.yaml
+.muagba/defaults/config.yaml
+.muagba/manifest.json

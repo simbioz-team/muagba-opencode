@@ -17,7 +17,7 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
 import time
 
-from src.configuration.manifest import read_project_configuration, read_project_manifest
+from src.configuration.manifest import read_general_configuration, read_project_configuration, read_project_manifest
 from src.checks.plan import CODE_KINDS, PR_EVENTS, comparison_revision, decisions, git, NON_UTF8, pr_candidate
 from src.checks.plan import select_checks as select_checks
 from src.checks.update_lock import checks_reader
@@ -35,12 +35,15 @@ ENVIRONMENT_PREFIXES = ("GIT_", "LC_", "NODE_", "NPM_", "PIP_", "PYTEST_", "PYTH
 PRIVATE_OUTPUT_REASON = "вывод скрыт: проверка использует объявленные приватные входы"
 
 
-def configuration_layers(root, *, read_file=None):
+def configuration_layers(root, *, read_file=None, preview=False):
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     installed = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
     manifest = read_project_manifest(root, read_file=read_file)
     if not manifest:
         raise ValueError(".muagba/manifest.json: проектная конфигурация не настроена")
+    general = read_general_configuration(root, installed, manifest=manifest, read_file=read_file)
+    if not preview and general.get("mechanisms", {}).get("checks") == "legacy":
+        raise ValueError(".muagba/config.yaml: YAML-планировщик отключён (mechanisms.checks: legacy)")
     result = {}
     sources = {}
     for name, definition in PROFILE_FILES.items():

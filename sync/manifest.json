@@ -57,6 +57,7 @@
       "create": true
     }
   ],
+  "retiredFiles": [],
   "blocks": [
     {
       "path": "AGENTS.md",

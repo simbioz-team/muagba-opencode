@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,12 @@ from src.configuration.file_transaction import DIR_FLAGS
 
 
 PENDING = "muagba-checks-pending.json"
+UNIFIED_UPDATE = json.loads((Path(__file__).parents[1] / "configuration/update-marker.json").read_bytes())
+
+
+def require_complete_configuration(root):
+    if os.path.lexists(root / UNIFIED_UPDATE["path"]):
+        raise ValueError(UNIFIED_UPDATE["message"])
 
 
 def git_directories(root):
@@ -44,10 +51,13 @@ def lock_directory(path, *, exclusive):
 def checks_reader(root):
     directories = git_directories(root)
     if not directories:
-        yield
+        with lock_directory(root, exclusive=False):
+            require_complete_configuration(root)
+            yield
         return
     tree, _ = directories
     with lock_directory(tree, exclusive=False):
+        require_complete_configuration(root)
         if os.path.lexists(tree / PENDING):
             raise ValueError("Профиль проверок: незавершённое обновление; выполните checks.update recover")
         yield
