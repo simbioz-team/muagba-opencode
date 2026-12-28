@@ -8,7 +8,7 @@ import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
 import { installedRules, jsonRows } from "./update-jsonc.ts"
 import { yamlRows } from "./update-yaml.ts"
-import { available, changed, formatRows, row, ruleRows, type Row, type History, type Part } from "./update-rows.ts"
+import { available, changed, formatRows, row, type Row, type History, type Part } from "./update-rows.ts"
 import { readPermissionRules } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { commitChanges, readSafe, type Change } from "./update-store.ts"
@@ -150,14 +150,18 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       const after = json.render(()=>true)
       parts.set(config,json)
       rows.push(...json.rows)
-      if (json.edited) conflicts.push(`${config}: ручные правки`)
+      if (json.edited) {
+        const reason = json.initial ? "первое добавление permissions; выберите все строки «Границы» вместе" :
+          json.rows.find(r=>r.conflict)?.conflict ?? "ручные правки"
+        const grant = json.rows.some(r=>r.label==="База * *" && r.after==="allow" && changed(r))
+        conflicts.push(`${config}: ${reason}${grant ? ". Внимание: общее разрешение * * → allow" : ""}`)
+      }
       compatible = json.compatible
       changes.push({path:config,before,after})
       diff.push(...json.diff)
       if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
     } catch {
-      if (active) block(config,"неизвестное происхождение или повреждён формат",
-        ruleRows(config,"База",[],readPermissionRules(supply.template) ?? []).rows)
+      if (active) block(config,"не удалось подтвердить границы или происхождение правил; файл сохранён")
     }
     for (const key of [...new Set([...supply.layers.keys(),...Object.keys(previous?.files ?? {})])].sort()) {
       const path = `${installedPolicyDir}/${key}.yaml`

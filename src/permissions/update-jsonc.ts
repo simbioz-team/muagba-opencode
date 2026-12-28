@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
-import { generated, permissionBlocks, permissionDocument, readPermissionRules } from "../permissions-config.ts"
+import { generated, permissionBlocks, permissionDocument, readPermissionRules, renderPermissions } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
-import { changed, ruleRows, type PickRows } from "./update-rows.ts"
+import { changed, ruleRows, SelectionError, type PickRows } from "./update-rows.ts"
 
 // 0.7.0: contents between the brackets, or the two emitted blocks joined by LF.
 const previous = "1b6d38e83c4ce5235e29e6cc8a455a4de37a73a79ea62766850959b91feb2675"
@@ -119,7 +119,17 @@ function plan(text: string, template: string, known?: string, inspectOnly=false)
   const compatible = !diff.length && JSON.stringify(current.rules) === JSON.stringify(updatedRules)
   const sections = [{start:start.index+start[0].length,end:cut,name:"База"},
     {start:tail.index+tail[0].length,end:line(last.index),name:"Границы"}]
-  return {sections,currentHash:hash(prior),installed:[...fragment(prefix),...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff}
+  // With no history, offer only additions to a canonical subset. Never infer
+  // ownership of extra rules, changed effects, comments or missing vetoes.
+  const defaults = fragment(prefix)
+  const expectedDefaults = fragment(next.prefix)
+  let cursor = 0
+  for (const rule of expectedDefaults)
+    if (JSON.stringify(rule) === JSON.stringify(defaults[cursor])) cursor++
+  const additionsOnly = !known && legacyHash(target.content) === original &&
+    suffix === next.suffix && defaults.length < expectedDefaults.length && cursor === defaults.length &&
+    prefix === permissionBlocks(defaults,[],[],eol).prefix
+  return {sections,currentHash:hash(prior),installed:[...defaults,...fragment(suffix)],text: updated, fingerprint: hash(managed), compatible, diff,additionsOnly}
 }
 
 // 0.7–0.8.0 omitted rules already provided by the project. Reconstruct the
@@ -150,13 +160,23 @@ function objects(body:string) {
 }
 
 export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[]) {
+  const document = permissionDocument(text)
+  // A layers-only update stores the fallback guard, not a JSONC baseline.
+  if (!known) baseline = undefined
+  const initial = !known && !document.array && !Object.hasOwn(document.value,"permission")
+  const source = text
+  if (initial) {
+    text = renderPermissions(source,[],[])
+    known = plan(text,template,undefined,true).currentHash
+    baseline = []
+  }
   const current = plan(text,template,known,true)
-  let edited = false
+  let edited = initial
   try { plan(text,template,known) } catch {
     // A previous revision can prove ownership of effect-only edits. An
     // unrecognised array, missing markers or changed subjects cannot.
-    if (!known || !baseline || baseline.length!==current.installed.length ||
-        baseline.some((r,i)=>r.action!==current.installed[i].action || r.resource!==current.installed[i].resource))
+    if (!current.additionsOnly && (!known || !baseline || baseline.length!==current.installed.length ||
+        baseline.some((r,i)=>r.action!==current.installed[i].action || r.resource!==current.installed[i].resource)))
       return conflict()
     edited = true
   }
@@ -201,21 +221,29 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     return {start,end,rows,render,approved}
   })
   const rows = sections.flatMap(s=>s.rows)
-  if (edited) for (const item of rows) if (changed(item)) item.conflict="в управляемом блоке есть ручные изменения"
+  if (edited) for (const item of rows) if (changed(item) && !initial) item.conflict=
+    current.additionsOnly ? "правило отсутствует в проекте; проверьте расширение прав" :
+    "в управляемом блоке есть ручные изменения"
   if (!rows.some(changed) && text!==current.text) {
     const format = {key:"json-format",path:"opencode.jsonc",label:"Оформление блока",before:"текущее",after:"из поставки",
       conflict:edited?"ручная правка оформления":undefined}
     rows.push(format)
   }
   function render(pick:PickRows) {
-    if (!edited && rows.filter(changed).every(pick)) return current.text
+    if (initial) {
+      if (!rows.some(pick)) return source
+      if (!sections[1].rows.every(pick))
+        throw new SelectionError("При первом добавлении permissions выберите все строки раздела «Границы».")
+      if (rows.every(pick)) return current.text
+    }
+    if ((!edited || current.additionsOnly) && rows.filter(changed).every(pick)) return current.text
     if (rows.some(r=>r.key==="json-format" && pick(r))) return current.text
     let result = text
     for (const section of sections.toReversed())
       result = result.slice(0,section.start)+section.render(pick)+result.slice(section.end)
     return result
   }
-  return {rows,render,edited,compatible:current.compatible && !edited,diff:current.diff,
+  return {rows,render,edited,initial,compatible:current.compatible && !edited,diff:current.diff,
     snapshot:(result:string,pick:PickRows)=>{
       const actual=plan(result,template,known,true)
       const rules=sections.flatMap(s=>s.approved(pick))

@@ -108,8 +108,12 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       const result = rollback ? p.apply() : p.commit(enable,selected)
       notice = ""
       record(source,decision==="reject"?"rejected":"applied",{...p,count:result.count})
-      await send(sessionID,[`${rollback ? "Откат выполнен" : decision==="reject"?"Все изменения отклонены":"Разрешения обновлены"}. Файлов: ${result.count}.`,
-        ...result.report,result.count?"Выполните /reload.":""].join("\n"))
+      const skipped = rows.filter(r=>r.blocked || (available(r) && !selected.has(r)))
+      const status = rollback ? "Откат выполнен" : decision==="reject" ? "Все изменения отклонены" :
+        skipped.length ? "Обновление применено частично" : "Разрешения обновлены"
+      await send(sessionID,[`${status}. Файлов: ${result.count}.`, ...result.report,
+        ...skipped.length ? ["Не применено:",...formatRows(skipped,rows).slice(1)] : [],
+        result.count?"Выполните /reload.":""].join("\n"))
     } catch (error) {
       if (error instanceof SelectionError) return await send(sessionID,`${error.message} Без записи. Повторите команду.`)
       if (!inspect) record(source,"error")
