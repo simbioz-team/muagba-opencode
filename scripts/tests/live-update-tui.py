@@ -59,7 +59,11 @@ def check(home):
         wait_for(lambda screen: "План обновления ·" in screen and "Предыдущее решение" in screen
                  and "[+] 1." in screen and "[=]" not in screen)
         first = int(re.search(r"\[\+\] (\d+)\. .*permissions/base.yaml", tm("capture-pane", "-p"))[1])
-        for _ in range(24):
+        day = None
+        for _ in range(60):
+            match = re.search(r"\[\+\] (\d+)\. .*permissions/day.yaml", tm("capture-pane", "-p"))
+            if match:
+                day = int(match[1])
             if "reviewer-deep.yaml" in tm("capture-pane", "-p"):
                 break
             tm("send-keys", "Down", "Down", "Down")
@@ -76,7 +80,8 @@ def check(home):
         assert not base.exists()
         open_form()
         tm("send-keys", "Down", "Down", "Down", "Down", "Enter")
-        tm("send-keys", "-l", f"{first}-{first+1}, {reviewer}")
+        assert day and day > first
+        tm("send-keys", "-l", f"{first}-{day}, {reviewer}")
         tm("send-keys", "Enter", "Enter")
         role = base.parent / "roles/reviewer-deep.yaml"
         wait_for(lambda screen: "Обновление применено частично" in screen)

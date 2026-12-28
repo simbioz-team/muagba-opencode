@@ -391,21 +391,21 @@ test("accepting the only change preserves manual YAML comments across repeat",t=
 test("partial JSONC approval never imports an unapproved relaxation into mandatory rules",t=>{
   const {root,supply,write}=fixture(t)
   updatePlan(root,supply).apply()
-  const tag='"resource": "git tag *", "effect": "deny"'
+  const tag='"resource": "git push --no-verify*", "effect": "deny"'
   write("opencode.jsonc",supply.template.replace(tag,tag.replace("deny","allow")))
-  supply.template=supply.template.replace('"pwd"', '"pwd2"')
+  supply.template=supply.template.replace('"pwd *"', '"pwd2"')
   const p=updatePlan(root,supply)
   p.commit(false,new Set(p.display().filter(r=>r.label.endsWith(" pwd2"))))
-  const guard=()=>activeTemplate(root,supply.template).find(r=>r.resource==="git tag *").effect
+  const guard=()=>activeTemplate(root,supply.template).find(r=>r.resource==="git push --no-verify*").effect
   assert.equal(guard(),"deny")
-  assert.match(readSafe(root,"opencode.jsonc"),/git tag \*", "effect": "allow"/)
+  assert.match(readSafe(root,"opencode.jsonc"),/git push --no-verify\*", "effect": "allow"/)
   const replay=updatePlan(root,supply)
-  const fix=replay.display().find(r=>r.label.endsWith(" git tag *"))
+  const fix=replay.display().find(r=>r.label.endsWith(" git push --no-verify*"))
   assert.ok(fix.conflict)
   assert.equal(fix.previous,"Отклонено")
   replay.commit(false,new Set([fix]))
   assert.equal(guard(),"deny")
-  assert.doesNotMatch(readSafe(root,"opencode.jsonc"),/git tag \*", "effect": "allow"/)
+  assert.doesNotMatch(readSafe(root,"opencode.jsonc"),/git push --no-verify\*", "effect": "allow"/)
 })
 
 test("MCP fallback and first or last group cannot be accepted independently",t=>{
@@ -438,13 +438,15 @@ test("partial owner selection preserves rejected rules, records history and roll
   const manual="version: 1\nallow:\n  - edit: mine # keep\n  # keep too\n  - edit: second\n  - read: shared\n"
   write(path,manual)
   supply.layers.set("base","version: 1\ndeny: [{read: shared}, {edit: new}]\n")
-  supply.template=supply.template.replace('"pwd"', '"pwd -P"').replace('"ls *"', '"ls new"')
+  supply.template=supply.template.replace('"pwd *"', '"pwd -P"').replace('"ls *"', '"ls new"')
   const p=updatePlan(root,supply)
   const rows=p.display(true)
   const num=label=>rows.findIndex(r=>r.label.trim()===label)+1
   assert.ok(rows[num("read shared")-1].conflict)
   assert.match(formatRows(rows).join("\n"),/Предыдущее решение/)
-  for (const bad of ["","0","2-1","1.2","999999999999","2,","1"]) assert.throws(()=>selectNumbers(bad,rows))
+  const unavailable=rows.findIndex(r=>!available(r))+1
+  assert.ok(unavailable)
+  for (const bad of ["","0","2-1","1.2","999999999999","2,",String(unavailable)]) assert.throws(()=>selectNumbers(bad,rows))
   const a=num("read shared"), b=num("edit new")
   const choice=selectNumbers(`${a}, ${a}-${b}, ${num("База shell pwd -P")}`,rows)
   assert.equal(choice.size,3)
@@ -454,7 +456,7 @@ test("partial owner selection preserves rejected rules, records history and roll
   assert.match(readSafe(root,path),/edit: mine # keep/)
   assert.match(readSafe(root,path),/# keep too/)
   const installed=activeTemplate(root,supply.template)
-  for (const name of ["pwd","pwd -P","ls *"]) assert.ok(installed.some(r=>r.resource===name),name)
+  for (const name of ["pwd *","pwd -P","ls *"]) assert.ok(installed.some(r=>r.resource===name),name)
   assert.ok(!installed.some(r=>r.resource==="ls new"))
   const replay=updatePlan(root,supply)
   assert.equal(replay.auto,false)
@@ -468,14 +470,14 @@ test("partial owner selection preserves rejected rules, records history and roll
 
 test("first update compares generated defaults with local overrides and a missing wildcard",t=>{
   const {root,supply,write}=fixture(t)
-  const project='{"permissions":[{"action":"shell","resource":"pwd","effect":"ask"}], "agents":{}}'
+  const project='{"permissions":[{"action":"shell","resource":"pwd *","effect":"ask"}], "agents":{}}'
   const base=readPermissionRules(supply.template)
   const old=renderPermissions(project,base.slice(1),[])
   write("opencode.jsonc",old)
   const p=updatePlan(root,supply)
   const rows=p.display().filter(r=>r.path==="opencode.jsonc")
-  assert.deepEqual(rows.filter(available).map(r=>[r.label,r.before,r.after]),[["База * *","—","allow"],["Проект shell pwd","ask","allow"]])
-  assert.match(rows.find(r=>r.label==="Проект shell pwd").conflict,/пользовательского/)
+  assert.deepEqual(rows.filter(available).map(r=>[r.label,r.before,r.after]),[["База * *","—","allow"],["Проект shell pwd *","ask","allow"]])
+  assert.match(rows.find(r=>r.label==="Проект shell pwd *").conflict,/пользовательского/)
   assert.match(p.conflicts.join(" "),/\* \* → allow/)
   assert.equal(p.compatible,false)
   p.commit(false,new Set(p.display().filter(r=>available(r)&&r.path!=="opencode.jsonc")))
@@ -519,7 +521,7 @@ test("missing top-level array: preserve agent rules, require boundaries, restore
 
 test("blocked sources leave independent rows and enable available; rejecting changes writes history only",t=>{
   const {root,supply,write}=fixture(t)
-  write("opencode.jsonc",supply.template.replace('"pwd"','"private-secret"').replace('"permissions": [','"permissions": [ // muagba:broken\n'))
+  write("opencode.jsonc",supply.template.replace('"pwd *"','"private-secret"').replace('"permissions": [','"permissions": [ // muagba:broken\n'))
   const p=updatePlan(root,supply)
   const rows=p.display(true)
   assert.ok(rows.some(r=>r.blocked))
@@ -558,8 +560,8 @@ function fixture(t) {
 test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{
   const {root,supply,write} = fixture(t)
   const next = structuredClone(supply)
-  next.template = next.template.replace('"resource": "pwd", "effect": "allow"','"resource": "pwd", "effect": "deny"')
-  const pwd = ()=>activeTemplate(root,next.template).find(r=>r.resource==="pwd").effect
+  next.template = next.template.replace('"resource": "pwd *", "effect": "allow"','"resource": "pwd *", "effect": "deny"')
+  const pwd = ()=>activeTemplate(root,next.template).find(r=>r.resource==="pwd *").effect
   next.layers.set("roles/reviewer","version: 1\ndeny: [{edit: code}]")
   next.layers.set("night","version: 1\ndeny: [{edit: night}]")
   assert.equal(pwd(),"allow")
@@ -575,7 +577,7 @@ test("installed boundaries, both modes, role, personal override, rollback and pa
     assert.equal(decision.source,".muagba/local/permissions.yaml")
     assert.equal(policy.decide("edit","other","reviewer").effect,"deny")
     assert.equal(policy.decide("edit","code","reviewer").effect,"deny")
-    assert.equal(policy.decide("edit","night","build").effect,mode==="night"?"deny":"ask")
+    assert.equal(policy.decide("edit","night","build").effect,mode==="night"?"deny":"allow")
   }
   assert.equal(updatePlan(root,next).pending,false)
   updatePlan(root,next,true).apply()
@@ -648,11 +650,11 @@ test("manual conflict preserves previously accepted mandatory guard",t=>{
   const {root,write,supply} = fixture(t)
   updatePlan(root,supply).apply(true)
   write("opencode.jsonc",supply.template.replace('"resource": "ls *"','"resource": "ls local"'))
-  supply.template = supply.template.replace('"resource": "pwd", "effect": "allow"','"resource": "pwd", "effect": "deny"')
+  supply.template = supply.template.replace('"resource": "pwd *", "effect": "allow"','"resource": "pwd *", "effect": "deny"')
   const p = updatePlan(root,supply)
   assert.ok(p.conflicts.length)
   assert.throws(()=>p.apply(),/Конфликт/)
-  assert.equal(activeTemplate(root,supply.template).find(r=>r.resource==="pwd").effect,"allow")
+  assert.equal(activeTemplate(root,supply.template).find(r=>r.resource==="pwd *").effect,"allow")
 })
 
 test("read-only inspection, owner refusal, stale form, child and sibling, no secret in journal",async t=>{

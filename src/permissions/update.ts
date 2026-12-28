@@ -76,6 +76,14 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
     }
   }
   for (const key of ["base","day","night"]) layers.set(key,source(key,"layer"))
+  const roleDir=join(plugin,directory,"roles")
+  if (lstatSync(roleDir,{throwIfNoEntry:false})) {
+    for (const file of readdirSync(roleDir).sort()) {
+      if (!/^[\w-]+\.yaml$/.test(file)) continue
+      const key=`roles/${file.slice(0,-5)}`
+      layers.set(key,source(key,"layer"))
+    }
+  }
   for (const {kind,name,fallback,canAllow,projectMode} of inventory) {
     if (!/^[\w-][\w.-]*$/.test(name)) continue
     const key = `${kind === "mcp" ? "mcp" : "plugins"}/${name}`

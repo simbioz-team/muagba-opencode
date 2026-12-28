@@ -1,7 +1,9 @@
 import { guardsOff } from "./config.ts"
+import { fallbackConsent, unlisted } from "./permissions/unlisted.ts"
+import { savedByService } from "./permissions/live-saved.ts"
 import { policyHook } from "./permissions/guard-control.ts"
 import { join } from "node:path"
-import { evaluateBranchPolicy, mentionsPublication, shellParts, timeoutCommand } from "./policy.ts"
+import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
@@ -47,6 +49,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   policy: ProjectPolicy
   checks?: ReturnType<typeof operationChecks>
   nativeShellAssertion?: boolean
+  template?: readonly import("./permissions.ts").Rule[]
   night: IsNight
   profile?: ProfileEffect
   connection?: ResolveConnection
@@ -188,19 +191,20 @@ export async function registerProjectPermissions(ctx: any, options: {
       }
     }
     const resource = command ?? tool
+    let fallbackApproved = false
     const target = command ?? input.path ?? input.filePath ?? input.name ?? tool
     const grant = roleFallback(event.agent,tools.writes.includes(tool) ? "edit" : tool,[target],isNight,cwd)
-    if (grant === "deny") return deny("действие запрещено для роли")
+    if (grant === "deny") return deny(`действие запрещено для роли ${event.agent}: роль работает только на чтение. Передайте изменение исполнителю через координатора.`)
     const base = baseEffect(tool,[resource],isNight,grant,layer)
     const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight)
     let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
-    if (effect === "deny") deny(`запрещено проектным правилом для ${tool}`)
+    if (effect === "deny") deny(`запрещено проектным правилом для ${tool}. Проверьте /muagba-base/permission-explain и передайте владельцу запрос на изменение правила.`)
     if (command !== undefined && cwd !== undefined && mentionsPublication(command)) {
       // Check the whole shell input before the call can be prompted or admitted.
       // Combine restrictions before prompting; checker allow cannot grant access.
       const branch = await evaluateBranchPolicy(branchChecker, [command], { cwd, command })
       if (branch?.decision === "deny") deny(`branch_policy: ${branch.reason}`)
-      if (branch?.decision === "ask") effect = "ask"
+      if (branch?.decision === "ask" || (!branch && /^git\s+push\b/.test(command))) effect = "ask"
     }
     const bashQuestion = command && cwd && await options.checks?.shell(command,cwd,
       async () => !!(await ctx.session.get({sessionID})).parentID)
@@ -211,11 +215,27 @@ export async function registerProjectPermissions(ctx: any, options: {
         deny(`действие ${tool} отложено до утра`)
       }
       // OpenCode supplies its own save patterns for the native shell assertion.
-      // Only a simple YAML question may wait for that assertion.
-      if (options.nativeShellAssertion && command && !bashQuestion && layer?.effect === "ask" &&
+      // Only simple YAML or template questions may wait for that assertion.
+      const nativeAsk = command && options.template && shellRule(command,[...options.template])?.effect === "ask"
+      if (options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
           !mentionsPublication(command) && shellParts(command)?.length === 1 &&
           await resolveShell(tool,[command],"allow",false) === "allow") return
-      if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
+      const consent = options.template && !bashQuestion && !layer && !original && !grant &&
+        !tools.reads.includes(tool) && !tools.writes.includes(tool) &&
+        !(command && mentionsPublication(command)) &&
+        (await resolveEffect(tool,[resource],"allow",false)).effect === "allow"
+        ? fallbackConsent(tool,command,options.template) : undefined
+      if (consent) {
+        const refresh = () => savedByService(ctx.location.project?.id, unlisted, [consent.resource])
+        if (!await refresh()) {
+          await ctx.permission.assert({
+            sessionID, agent:event.agent, source:{type:"tool",id:event.id,messageID:event.messageID},
+            action:unlisted, resources:[consent.resource], save:[consent.pattern],
+          })
+          await refresh()
+        }
+        fallbackApproved = true
+      } else if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
         action: bashQuestion ? bashApproval : approval, resources: [resource], save: [],
         ...(bashQuestion ? {metadata:{required:true,cwd,reason:bashQuestion}} : {}),
@@ -234,7 +254,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     if (event.id && event.messageID) {
       const call = toolKey(sessionID, event, tool)
-      if (effect === "ask" && external(tool)) approved?.(original?.identity)
+      if (effect === "ask" && external(tool) && !fallbackApproved) approved?.(original?.identity)
       else if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
     }
@@ -250,8 +270,9 @@ export async function registerProjectPermissions(ctx: any, options: {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
-    if (event.action === approval || event.action === bashApproval) {
+    if (event.action === approval || event.action === bashApproval || event.action === unlisted) {
       event.effect = isNight ? "deny" : "ask"
+      if (event.action === unlisted) event.message = "Новая операция. «Всегда» разрешит показанный шаблон в этом проекте."
       if (event.action === bashApproval) event.message = `${event.metadata?.reason}\n${event.metadata?.cwd}`
       return
     }
@@ -265,6 +286,9 @@ export async function registerProjectPermissions(ctx: any, options: {
     const grant = roleFallback(event.agent,event.action,resources,isNight)
     if (grant === "deny" || (event.action === "read" && resources.some(path => secretRead(path.replaceAll("\\","/"))))) {
       event.effect = "deny"
+      event.message = grant === "deny"
+        ? `MUAGBA: роль ${event.agent} работает на чтение. Передайте изменение исполнителю через координатора.`
+        : "MUAGBA: защита секретов. Используйте образец без значений или запросите имена переменных."
       return
     }
     const base = baseEffect(event.action,resources,isNight,grant,layer)
@@ -276,13 +300,16 @@ export async function registerProjectPermissions(ctx: any, options: {
         event.message = `branch_policy: ${branch.reason}`
         return
       }
-      if (branch?.decision === "ask" && !approvedHere("shell")) event.effect = "ask"
+      if ((branch?.decision === "ask" || (!branch && resources.some(cmd=>/^git\s+push\b/.test(cmd)))) &&
+          !approvedHere("shell")) event.effect = "ask"
     }
-    const approved = external(event.action) ? confirmed?.(binding?.identity) :
+    const approved = external(event.action) ? confirmed?.(binding?.identity) ||
+      (!binding && !layer && !profile?.(event.action,resources) && !projectRuleEffect(policy,event.action) &&
+        resources.length === 1 && resources[0] === "*" && approvedHere(event.action)) :
       approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
     if (decision === "deny") {
       event.effect = "deny"
-      event.message = `MUAGBA: запрещено для ${event.action} политикой проекта или запуска`
+      event.message = `MUAGBA: запрещено для ${event.action} политикой проекта или запуска. Проверьте /muagba-base/permission-explain и обратитесь к владельцу.`
       return
     }
     // OpenCode's hook does not expose native-rule provenance. Never treat its

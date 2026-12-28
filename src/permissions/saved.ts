@@ -6,10 +6,12 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { OpenCodeClient, PermissionSavedInfo } from "@opencode/client"
 import type { usePlugin } from "@opencode/plugin/tui"
 import { withOrchestrationLock } from "../shared/runtime-lock.ts"
+import { portableConsent, unlisted } from "./unlisted.ts"
 
 // Only retain known portable patterns. Even a shell prefix can contain a
 // credential, an absolute working directory or a literal command argument.
 function personalRule({id, action, resource}: PermissionSavedInfo) {
+  if (action === unlisted && portableConsent(resource)) return {id, action, resource}
   if (action === "shell" && /^(?:git (?:status|diff|log|show)|npm|npm (?:test|run)|ls|pwd) \*$/.test(resource))
     return {id, action, resource}
   if (resource === "*" && /^(read|edit|grep|glob|shell|skill|subagent)$/.test(action))
@@ -18,6 +20,14 @@ function personalRule({id, action, resource}: PermissionSavedInfo) {
 }
 
 export async function syncSavedPermissions(client: Pick<OpenCodeClient, "permission"> | null, projectID: string,
+  state = process.env.XDG_STATE_HOME || join(homedir(), ".local/state")) {
+  return syncProjectRules(projectID, async () => {
+    if (!client) throw new Error("Disconnected")
+    return client.permission.saved.list({projectID}, {signal: AbortSignal.timeout(5000)})
+  }, state)
+}
+
+export async function syncProjectRules(projectID:string, list:()=>Promise<readonly PermissionSavedInfo[]>,
   state = process.env.XDG_STATE_HOME || join(homedir(), ".local/state")) {
   if (!isAbsolute(state) || !/^[a-zA-Z0-9_-]+$/.test(projectID)) return
   const root = join(state, "muagba")
@@ -35,8 +45,7 @@ export async function syncSavedPermissions(client: Pick<OpenCodeClient, "permiss
     const before = version()
     let snapshot
     try {
-      if (!client) throw new Error("Disconnected")
-      const saved = await client.permission.saved.list({projectID}, {signal: AbortSignal.timeout(5000)})
+      const saved = await list()
       const rules = new Map(saved.filter(rule => rule.projectID === projectID)
         .map(rule => [rule.id, personalRule(rule)]))
       snapshot = {projectID, stale: false, rules: [...rules.values()]}
@@ -51,7 +60,7 @@ export async function syncSavedPermissions(client: Pick<OpenCodeClient, "permiss
         writeFileSync(draft, text, {mode: 0o600, flag: "wx"})
         renameSync(draft, file)
         return true
-      })) return
+      })) return snapshot.rules
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
       await delay(50 * (attempt + 1))

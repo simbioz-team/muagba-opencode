@@ -1,0 +1,76 @@
+"""Verify project-scoped fallback approvals through the OpenCode permission API."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+repo = Path(__file__).resolve().parents[2]
+live = runpy.run_path(str(Path(__file__).with_name("live-connection-permissions.py")))
+
+
+def check(action, resource, reply=None):
+    endpoint = f"session/{sid}/permission"
+    with ThreadPoolExecutor() as pool:
+        call = pool.submit(api, "POST", f"session/{sid}/command", {
+            "name": "probe-permission", "text": json.dumps({
+                "action": action, "resource": resource, "label": action, "admission": True})})
+        pending = live["wait"](lambda: api("GET", endpoint) or call.done(), action)
+        if reply:
+            assert isinstance(pending, list) and len(pending) == 1, pending
+            q = pending[0]
+            assert q["action"] == "muagba_unlisted", q
+            api("POST", f"{endpoint}/{q['id']}/reply", {"decision": reply})
+        else:
+            assert pending is True, pending
+        call.result()
+    result = json.loads((project / "probe.log").read_text().splitlines()[-1])
+    assert result["effect"] == ("deny" if reply == "reject" else "allow"), result
+    print("PASS", action, resource, reply or "saved")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    project = root / "project"
+    subprocess.run(["git", "init", "-q", project], check=True)
+    plugin = root / "plugin"
+    plugin.mkdir()
+    (plugin / "package.json").write_text('{"name":"probe","type":"module","exports":"./server.mjs"}')
+    probe = live["PROBE"].replace("__BASE_SERVER__", json.dumps((repo / "src/server.ts").as_uri()))
+    probe = probe.replace('"python3 probe.py"].includes', '"fixturecli inspect", "fixturecli list"].includes')
+    # Use a harmless real executable with a new name, entirely inside the fixture.
+    binary = project / "fixturecli"
+    binary.write_text("#!/bin/sh\necho ran >> runs\n")
+    binary.chmod(0o700)
+    probe = probe.replace('tool:"shell",\n            id:"admission-call"', 'tool:action,\n            id:"admission-call"')
+    assert "tool:action,\n            id:" in probe
+    probe = probe.replace('input:{command:resource}})', '''input:{command:resource}})
+          await ctx.permission.assert({sessionID, agent:"build", action, resources:["*"], save:[],
+            source:{type:"tool",id:"admission-call",messageID:"admission-message"}})''')
+    (plugin / "server.mjs").write_text(probe)
+    (project / "opencode.jsonc").write_text(json.dumps({"plugins": [str(plugin)]}))
+    for run in range(2):
+        with live["serve"](project, root / str(run), "day", register=True, bin_dir=project) as api:
+            session = api("POST", "session", {"location": {"directory": str(project)}})
+            sid = session["id"]
+            path = f"permission/saved?projectID={session['projectID']}"
+            if not run:
+                for answer in ("reject", "once", "always"):
+                    check("shell", "fixturecli inspect", answer)
+                    check("fixture_inspect", "*", answer)
+                    if answer != "always":
+                        assert not api("GET", path)
+            assert {r["resource"] for r in api("GET", path)} == {"tool:fixture_inspect", "shell:fixturecli *"}
+            check("shell", "fixturecli list")
+            check("fixture_inspect", "*")
+            check("shell", "fixturecli2 list", "reject")
+            config = root / str(run) / "state/muagba" / session["projectID"] / "permissions.local.json"
+            assert {r["resource"] for r in json.loads(config.read_text())["rules"]} == {
+                "tool:fixture_inspect", "shell:fixturecli *"}
+            assert (project / "runs").read_text() == "ran\n" * (3 + run)
+            if run:
+                for rule in api("GET", path):
+                    api("DELETE", "permission/saved/" + rule["id"])
+                check("shell", "fixturecli list", "reject")
+                assert not json.loads(config.read_text())["rules"]

@@ -63,7 +63,7 @@ def packages(root, env):
         run(stage, "tar", "-xzf", packed["filename"])
         package = stage / "package"
         if version == PATCH:
-            with (package / "src/permissions/defaults/layer.yaml").open("a") as out:
+            with (package / "src/permissions/defaults/base.yaml").open("a") as out:
                 out.write("\n# compatible update\n")
         manifest = package / "package.json"
         metadata = json.loads(manifest.read_text())
