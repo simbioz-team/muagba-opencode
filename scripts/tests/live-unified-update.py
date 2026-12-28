@@ -164,7 +164,8 @@ def late_connection(root):
             "answer": {"decision": "reject_except", "numbers": number},
         })
         ticket.result()
-        assert "identity: sha256:" in (project / profile).read_text()
+        installed = (project / profile).read_text()
+        assert "version: 1" in installed and "identity:" not in installed
 
 
 def main():

@@ -283,7 +283,7 @@ def project_lock(root: Path):
 
 
 def _guard(root: Path) -> list[str]:
-    if is_base_repo(root) or window(root) or ("frame" in POLICY["skipWhenOff"] and guards_is_off(root)):
+    if is_base_repo(root) or window(root) or guards_is_off(root):
         return []
     st = load(root / STATE)
     written, held = st.get("written") or {}, st.get("held") or {}

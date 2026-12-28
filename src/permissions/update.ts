@@ -71,12 +71,12 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
     }
   }
   for (const key of ["base","day","night"]) layers.set(key,source(key,"layer"))
-  for (const {kind,name,identity,fallback,canAllow,projectMode} of inventory) {
-    if (!identity || !/^[\w-][\w.-]*$/.test(name)) continue
+  for (const {kind,name,fallback,canAllow,projectMode} of inventory) {
+    if (!/^[\w-][\w.-]*$/.test(name)) continue
     const key = `${kind === "mcp" ? "mcp" : "plugins"}/${name}`
     if (fallback) fallbacks.set(key,fallback)
     if (projectMode) modes.set(key,projectMode)
-    layers.set(key,`${source(key,kind === "mcp" && canAllow ? "mcp" : "connection").trimEnd()}\nidentity: ${identity}\n`)
+    layers.set(key,`${source(key,kind === "mcp" && canAllow ? "mcp" : "connection").trimEnd()}\n`)
   }
   return {version,template,layers,fallbacks,modes}
 }
@@ -102,7 +102,7 @@ function layer(text:string, path:string) {
   const value = parseConfiguration(text,path)
   const connection = /\/(mcp|plugins)\//.test(path)
   validateConfiguration(value,connection ? connectionSchema : layerSchema,path)
-  if (connection && (!value.identity || value.allow ||
+  if (connection && (value.allow ||
       (Array.isArray(value.rules) && value.rules.some(rule =>
         typeof rule === "object" && rule && "effect" in rule && rule.effect === "allow"))))
     throw new Error("Доверие требует проектного правила")
@@ -144,11 +144,6 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         const expectedMode = item.after === null ? undefined : item.targetMode ?? item.expectedMode
         if (current.text !== item.after || (expectedMode !== undefined && current.mode !== expectedMode))
           conflicts.push(`${item.path}: изменилось содержимое или режим доступа`)
-        if (/\/(mcp|plugins)\//.test(item.path) && item.after !== null) {
-          const current = supply.layers.get(item.path.slice(installedPolicyDir.length+1,-5))
-          if (!current || layer(current,item.path).identity !== layer(item.after,item.path).identity)
-            conflicts.push(`${item.path}: изменилось подключение`)
-        }
         changes.push({
           path:item.path,before:item.after,after:item.before,
           expectedMode,
@@ -234,10 +229,6 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         key.startsWith("plugins/") ? "Плагин: без выдачи доверия; действуют только ограничения." :
         inert(old) && inert(value) ? "Решения без изменений." : "Слой до проектных переопределений (allow → ask → deny)."
       if (current!==desired) diff.push(`${path}: ${old ? JSON.stringify(old) : "∅"} → ${value ? JSON.stringify(value) : "∅"}. ${effect}`)
-      if (value?.identity && ((old && old.identity!==value.identity) || (edited && !old))) {
-        block(path,"изменилась или утрачена идентичность подключения",yamlRows(path,null,desired,null,value).rows)
-        continue
-      }
       const part = yamlRows(path,current,desired,old,value,key.startsWith("mcp/") ?
         [fallback ?? "?",current===desired ? fallback ?? "?" : target] : undefined,edited)
       if (edited) {

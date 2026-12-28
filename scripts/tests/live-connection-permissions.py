@@ -150,12 +150,7 @@ def check_permissions(project, request, policy_version):
         call(a, "fixture_project_denied", "project denies without source")
         call(a, "shell", "all shell stages allowed", "fixture alpha && fixture beta")
         call(a, "shell", "deny wins over ask", "fixture guard blocked", nested=True)
-    with concurrent.futures.ThreadPoolExecutor() as pool:
-        owner = pool.submit(call, a, "narta_read", "owner confirmed")
-        approvals = wait(lambda: request("GET", f"session/{a}/permission"), "owner ask")
-        assert not request("GET", f"session/{b}/permission")
-        request("POST", f"session/{a}/permission/{approvals[0]['id']}/reply", {"decision": "once"})
-        owner.result()
+    call(a, "narta_read", "owner default")
     with concurrent.futures.ThreadPoolExecutor() as pool:
         native = pool.submit(call, b, "fixture_request", "explicit session ask", nested=True)
         approvals = wait(lambda: request("GET", f"session/{b}/permission"), "native session ask")
@@ -165,17 +160,12 @@ def check_permissions(project, request, policy_version):
         "type":"local", "command":["python3", str(project / "mcp-fixture.py"), "replacement"],
     }})
     wait_connected(request)
-    with concurrent.futures.ThreadPoolExecutor() as pool:
-        replacement = pool.submit(call, a, "identity_fixture_read", "replacement needs new approval",
-                                  nested=policy_version == 2, admission=policy_version == 2)
-        approvals = wait(lambda: request("GET", f"session/{a}/permission"), "replacement ask")
-        assert approvals[0]["action"] == "identity_fixture_read"
-        request("POST", f"session/{a}/permission/{approvals[0]['id']}/reply", {"decision": "once"})
-        replacement.result()
+    call(a, "identity_fixture_read", "replacement follows name",
+         nested=policy_version == 2, admission=policy_version == 2)
     expected = {"default": "allow", "session deny": "deny", "explicit session ask": "allow", "agent default": "allow",
                 "mandatory deny": "deny", "day profile deny": "deny",
-                "day profile allows night-specific match": "allow", "owner confirmed": "allow",
-                "bound identity allows": "allow", "replacement needs new approval": "allow",
+                "day profile allows night-specific match": "allow", "owner default": "allow",
+                "bound identity allows": "allow", "replacement follows name": "allow",
                 "legacy rule denies": "deny", "branch checker veto": "deny"}
     if policy_version == 2:
         expected.update({"project denies without source": "deny", "all shell stages allowed": "allow",
@@ -186,6 +176,36 @@ def check_permissions(project, request, policy_version):
     veto = next(record for record in records if record["label"] == "branch checker veto")
     assert "branch_policy" in veto.get("reason", "") and "stable" in veto["reason"], veto
     return expected
+
+
+def check_switch(project, repo, request, mode):
+    session = request("POST", "session", {"title": "switch", "location": {"directory": str(project)},
+        "permissions": [{"action": "fixture_user", "resource": "*", "effect": "deny"}]})["id"]
+    expected = {}
+
+    def probe(action, effect, resource="*", admission=False):
+        label = f"{mode} {len(expected)} {action}"
+        request("POST", f"session/{session}/command", {"name": "probe-permission", "text": json.dumps({
+            "action": action, "resource": resource, "label": label, "admission": admission})})
+        expected[label] = effect
+
+    def switch(state):
+        subprocess.run(["python3", repo / "scripts/guards_switch.py", state, "--cwd", project], check=True)
+
+    probe("legacy_fixture_remove", "deny")
+    switch("off")
+    try:
+        probe("legacy_fixture_remove", "allow")
+        probe("fixture_day_blocked", "allow")
+        probe("fixture_project_denied", "allow")
+        probe("fixture_user", "deny")
+        probe("narta_read", "allow")
+        probe("shell", "allow", "git tag probe")
+        probe("shell", "allow", "git push origin HEAD:stable", admission=True)
+    finally:
+        switch("on")
+    probe("legacy_fixture_remove", "deny")
+    assert_results(project, expected)
 
 
 def assert_results(project, expected):
@@ -308,7 +328,7 @@ def main():
         profiles = project / ".muagba/permissions"
         profiles.mkdir(parents=True)
         (profiles / "day.yaml").write_text('version: 1\nrules: [{action: fixture_day_blocked, resource: "*", effect: deny}]\n')
-        (profiles / "night.yaml").write_text('version: 1\nrules: [{action: fixture_profile, resource: "*", effect: ask}]\n')
+        (profiles / "night.yaml").write_text('version: 1\nrules: [{action: fixture_profile, resource: "*", effect: ask}, {action: narta_read, resource: "*", effect: ask}]\n')
         (profiles / "mcp").mkdir()
         canonical = ["mcp", "local", "./", ["python3", "./mcp-fixture.py", "identity_fixture"], None, None]
         identity = hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
@@ -325,6 +345,8 @@ def main():
                 day_result = pool.submit(check_permissions, project, day, policy_version)
                 night_result = pool.submit(check_night, project, night)
                 result = day_result.result() | night_result.result()
+            check_switch(project, repo, day, "day")
+            check_switch(project, repo, night, "night")
         assert not subprocess.check_output(
             ["git", "-C", str(project), "status", "--short", "--", *tracked])
         print(f"PASS: policy V{policy_version}; parallel isolated day/night OpenCode, including a night child; "

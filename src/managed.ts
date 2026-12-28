@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
-import { planDispatch } from "./branches.ts"
+import { dispatchForLocation } from "./branches.ts"
 import { workerPermissions } from "./permissions/delegation.ts"
 import { preflightLocation, prepareLocation } from "./location-policy.ts"
 import { orchestration, type GateOutcome } from "./orchestration.ts"
@@ -161,11 +161,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (!target || !run.ready.includes(target.id)) throw new Error("Step is not ready")
     const choice = route(selected.policy, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect",
       undefined, configured?.roles)
-    const plan = planDispatch({branch: input.branch, agent: choice.agent, projectDir: root,
+    const plan = dispatchForLocation({branch: input.branch, agent: choice.agent, projectDir: root,
       now: Date.now() * 1000 + randomInt(1000)})
     const { branch } = plan
     if (choice.writer && !branch) throw new Error("Writer requires an isolated branch")
-    if (branch && (!choice.writer || plan.rules.rules.protected.includes(branch)))
+    if (branch && plan.rules && (!choice.writer || plan.rules.rules.protected.includes(branch)))
       throw new Error("Expected an unprotected writer branch")
     if (plan.base && !plan.taskParent) throw new Error("Writer requires a configured task branch")
     const baseRef = input.base ?? plan.base

@@ -223,7 +223,7 @@ function permissions({ root, evidence }: Context): Probe[] {
   const file = join(main, permissionsFile);
   const repair =
     "Исправьте политику в её источнике; не меняйте полномочия для обхода отказа.";
-  const disabled = guardsOff(root) || guardsOff(main);
+  const disabled = guardsOff(root);
   const checks: Probe[] = disabled
     ? [
         probe(

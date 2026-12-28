@@ -4,7 +4,7 @@ import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {test} from "node:test"
-import {PLUGIN_ROOT} from "../../src/config.ts"
+import {PLUGIN_ROOT,whenGuarded} from "../../src/config.ts"
 import {runScript} from "../../src/adapter.ts"
 import {createPermissionHooks} from "../../src/permission-hooks.ts"
 import {createMonitor} from "../../src/permissions/monitor.ts"
@@ -34,19 +34,19 @@ function fixture(t, night = false) {
     compiledPermissions:()=>false, invalidPolicy:()=>false, nightMode:()=>night,
     sessionAgent:()=>"build", noteMorning:(...args)=>deferred.push(args), logEvent:()=>{}}
   const hooks = createPermissionHooks(ctx,options)
-  const evaluate = monitor.evaluate(hooks.evaluate)
-  return {root, requests, deferred, ctx, options, evaluate, before:monitor.before(hooks.before), observe:monitor.observe}
+  const evaluate = whenGuarded(root,monitor.evaluate(hooks.evaluate))
+  return {root, requests, deferred, ctx, options, evaluate, before:whenGuarded(root,monitor.before(hooks.before)), observe:monitor.observe}
 }
 
-test("off skips only configured checks, not mandatory shell checks", async t => {
+test("off skips the complete permission chain, including shell and secret checks", async t => {
   const {root, before, evaluate} = fixture(t)
   writeFileSync(join(root,".git/muagba-guards-off"),"")
   await before({...event,input:{command:"git reset --hard"}})
   for (const command of ["rm -rf /usr", "python frame_lock.py unlock", "./.opencode/guards off"])
-    await assert.rejects(before({...event,input:{command}}), /Запрещено/)
+    await assert.doesNotReject(before({...event,input:{command}}))
   const secret = {action:"read", resources:[join(root,".env")], sessionID:"s", effect:"allow"}
   await evaluate(secret)
-  assert.equal(secret.effect,"deny")
+  assert.equal(secret.effect,"allow")
 })
 
 test("V1 checks actual targets of linked permission files", async t => {

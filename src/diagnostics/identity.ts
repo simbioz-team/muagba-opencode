@@ -300,8 +300,8 @@ export function identify(project: string, options: Options = {}) {
     for (const name of nativeDirectories) settings.add(join(dir, name));
   }
   for (const dir of settings) tree(dir, (file, bytes) => hash.add(file, bytes));
-  for (const name of ["muagba-guards-off", "config"])
-    tree(join(git.common, name), (file, bytes) => hash.add(file, bytes));
+  tree(join(git.directory, "muagba-guards-off"), (file, bytes) => hash.add(file, bytes));
+  tree(join(git.common, "config"), (file, bytes) => hash.add(file, bytes));
   for (const key of [
     "MUAGBA_MODE",
     "OPENCODE_DISABLE_PROJECT_CONFIG",

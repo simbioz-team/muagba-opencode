@@ -48,10 +48,9 @@ for line in sys.stdin:
     template = (ROOT / "template/opencode.jsonc").read_text()
     (main / "opencode.jsonc").write_text(template.replace("{", '{"mcp":' + json.dumps(server(launcher)) + ",", 1))
     run("node", "--input-type=module", "-e", """
-import {mcpIdentity} from './src/permissions/connection-rules.ts'
 import {permissionSupply,updatePlan} from './src/permissions/update.ts'
-const root=process.argv[1],identity=mcpIdentity(root,JSON.parse(process.argv[2]))
-updatePlan(root,permissionSupply(process.cwd(),[{name:'demo',kind:'mcp',canAllow:true,fallback:'allow',identity}])).apply()
+const root=process.argv[1]
+updatePlan(root,permissionSupply(process.cwd(),[{name:'demo',kind:'mcp',canAllow:true,fallback:'allow'}])).apply()
 """, main, json.dumps(server(launcher)["servers"]["demo"]))
     with live["serve"](tree, env) as api:
         session = api("session", {"title": "test", "location": {"directory": str(tree)},

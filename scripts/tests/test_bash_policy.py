@@ -88,6 +88,8 @@ def test_off_stops_at_project_boundary(install, command):
     config = json.loads(install[2].read_text())
     config["skipWhenOff"].remove("delete" if command == "rm" else "write")
     install[2].write_text(json.dumps(config))
+    hook(install, f"{command} private", 0)
+    (project / ".git/muagba-guards-off").unlink()
     hook(install, f"{command} private", 2)
 
 
@@ -188,6 +190,9 @@ def test_source_identity_and_missing_document(install):
     config["skipWhenOff"].remove("frame")
     policy.write_text(json.dumps(config))
     run("frame_lock.py", "guard")
+    assert managed.read_text() == "off"
+    (project / ".git/muagba-guards-off").unlink()
+    run("frame_lock.py", "guard")
     assert managed.read_bytes() == original
 
 
@@ -221,6 +226,8 @@ def test_off_branch_policy(install):
     config = json.loads(policy.read_text())
     config["skipWhenOff"].remove("branch")
     policy.write_text(json.dumps(config))
+    assert check() == 0
+    (project / ".git/muagba-guards-off").unlink()
     assert check() == 2
 
 
@@ -303,17 +310,17 @@ def test_distribution_schema(install):
         hook(install, "echo safe", 2)
 
 
-def test_off_and_non_optional_checks(install):
+def test_off_disables_all_command_checks_until_on(install):
     _, project, path = install
     (project / ".git/muagba-guards-off").touch()
     (project / ".opencode").mkdir()
     (project / ".opencode/heavy-commands").write_text("jest\n")
     hook(install, "git reset --hard", 0)
-    hook(install, "rm -rf /usr", 2)
-    hook(install, "python frame_lock.py unlock", 2)
-    hook(install, "./.opencode/guards off", 2)
-    hook(install, "node -e \"require('jest')\"", 2)
-    hook(install, "npx jest", 2)
+    hook(install, "rm -rf /usr", 0)
+    hook(install, "python frame_lock.py unlock", 0)
+    hook(install, "./.opencode/guards off", 0)
+    hook(install, "node -e \"require('jest')\"", 0)
+    hook(install, "npx jest", 0)
     hook(install, "cat jest", 0)
     hook(install, "rm -rf /tmp/build", 0)
     config = json.loads(path.read_text())
@@ -323,6 +330,8 @@ def test_off_and_non_optional_checks(install):
     config["machine"]["executables"].append("other-node")
     config["locks"]["frame-unlock"][0] = "frame"
     path.write_text(json.dumps(config))
+    hook(install, "git reset --hard", 0)
+    (project / ".git/muagba-guards-off").unlink()
     for cmd in ("git reset --hard", "cat jest", "rm -rf /tmp/build",
                 "other-node -e \"require('jest')\"", "frame unlock"):
         hook(install, cmd, 2)
