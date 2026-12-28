@@ -66,6 +66,24 @@ test ! -f bad
         rules.write_text(json.dumps(data))
         self.cmd("git", "push", "origin", "refs/tags/v1.0.0")
 
+    def test_land_checks_even_with_a_legacy_quick_marker(self):
+        task = self.task(1, "bad")
+        previous = self.cmd("git", "rev-parse", "HEAD")
+        store = self.path / ".git/muagba-delivery/quick"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / task.split("@")[1]).write_text("SubagentStop\n")
+        self.cmd("./.opencode/land", self.target, task, fail=True)
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD"), previous)
+
+    def test_land_cannot_credit_unconfigured_yaml(self):
+        check = self.path / ".opencode/check.sh"
+        check.write_text("#!/bin/sh\nprintf '%s\\n' 'Нет настроенных проверок.'\n")
+        self.cmd("git", "add", ".opencode/check.sh")
+        self.cmd("git", "commit", "-qm", "empty checks profile")
+        previous = self.cmd("git", "rev-parse", "HEAD")
+        self.cmd("./.opencode/land", self.target, self.task(1), fail=True)
+        self.assertEqual(self.cmd("git", "rev-parse", "HEAD"), previous)
+
     def custom_plugin(self):
         plugin = self.path.parent / "plugin"
         shutil.copytree(ROOT / "scripts", plugin / "scripts")

@@ -8,5 +8,9 @@
 #   scope: affected
 #
 
+manual:
+  group: full
+  scope: all
+
 merge_to_main:
   group: release

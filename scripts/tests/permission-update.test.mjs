@@ -5,12 +5,243 @@ import {join,resolve} from "node:path"
 import test from "node:test"
 import {activeTemplate,permissionSupply,updatePlan} from "../../src/permissions/update.ts"
 import {registerPermissionUpdate} from "../../src/permissions/update-command.ts"
+import {readPermissionRules,renderPermissions} from "../../src/permissions-config.ts"
 import {connectionPermissions} from "../../src/permissions/connection-rules.ts"
-import {readSafe} from "../../src/permissions/update-store.ts"
+import {readSafe} from "../../src/configuration/update-store.ts"
+import {initializeProjectConfiguration,readProjectManifest} from "../../src/configuration/index.ts"
+import {planFrame} from "../../src/updates/frame.ts"
+import {projectConfigurationProposal} from "../../src/updates/project-configuration.ts"
+import {generalConfiguration,mechanisms} from "../../src/configuration/general.ts"
+import {readOrchestrationSettings} from "../../src/orchestration/configuration.ts"
+import {checksConfigurationDefinitions} from "../../src/checks/setup.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
-import {available,selectNumbers,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
+import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
 
 const pluginRoot = resolve(import.meta.dirname,"../..")
+
+test("the four choices operate on the exact numbered set of selectable rows",()=>{
+  const {rows} = ruleRows("opencode.jsonc","База",[],["one","two","three","blocked"].map(resource=>
+    ({action:"shell",resource,effect:"ask"})))
+  rows[3].blocked = "неизвестное происхождение"
+  const indices = (decision,numbers) => [...selectPermissionChanges(decision,numbers,rows)].map(row=>rows.indexOf(row)+1)
+  assert.deepEqual(indices("apply"),[1,2,3])
+  assert.deepEqual(indices("apply_except","1, 3"),[2])
+  assert.deepEqual(indices("reject"),[])
+  assert.deepEqual(indices("reject_except","2–3"),[2,3])
+  assert.throws(()=>indices("apply_except","4"),/недоступна/)
+  assert.throws(()=>indices("reject_except",""),/номера/)
+  assert.throws(()=>indices("apply","2"),/только в вариантах/)
+  assert.match(formatRows(rows)[1],/добавлено поставкой/)
+})
+
+test("the project configuration and its manifest update and roll back as a unit",t=>{
+  const {root,write,supply} = fixture(t)
+  const definition = (path,limit) => ({
+    path,description:"Test profile",example:`limit: ${limit}`,
+    defaults:`limit: ${limit}\n`,schemaVersion:1,
+    schema:{type:"object",properties:{limit:{type:"integer"}},required:["limit"],additionalProperties:false},
+  })
+  const main = "orchestration/config.yaml"
+  const retired = "orchestration/retired.yaml"
+  const added = "orchestration/parallelism.yaml"
+  initializeProjectConfiguration(root,supply.version,[definition(main,10),definition(retired,3)])
+  write(`.muagba/${main}`,"# keep this comment\nlimit: 20\n")
+  write(`.muagba/${retired}`,"limit: 8\n")
+  const manifest = readSafe(root,".muagba/manifest.json")
+  const old = () => readSafe(root,`.muagba/defaults/${retired}`)
+
+  const next = {...supply,configuration:{definitions:[definition(main,15),definition(added,4)]}}
+  const planned = updatePlan(root,next)
+  const rows = planned.display().filter(r=>r.label==="Конфигурация MUAGBA")
+  assert.ok(rows.some(r=>r.path===`.muagba/defaults/${retired}` && r.after==="—"))
+  assert.ok(rows.some(r=>r.path===`.muagba/${added}` && r.before==="—"))
+  assert.throws(()=>planned.commit(false,new Set(rows.slice(0,1))),/манифест.*вместе/)
+  assert.equal(old(),"limit: 3\n")
+
+  planned.commit(false,new Set(rows))
+  const saved = readProjectManifest(root)
+  assert.equal(saved.schemaVersions[added],1)
+  assert.equal(Object.hasOwn(saved.schemaVersions,retired),false)
+  assert.equal(old(),null)
+  assert.equal(readSafe(root,`.muagba/defaults/${main}`),"limit: 15\n")
+  assert.equal(readSafe(root,`.muagba/${main}`),"# keep this comment\nlimit: 20\n")
+  assert.equal(readSafe(root,`.muagba/${retired}`),"limit: 8\n")
+  assert.equal(updatePlan(root,next).display().some(r=>r.label==="Конфигурация MUAGBA"),false)
+
+  updatePlan(root,next,true).apply()
+  assert.equal(old(),"limit: 3\n")
+  assert.equal(readSafe(root,`.muagba/${added}`),null)
+  assert.equal(readSafe(root,".muagba/manifest.json"),manifest)
+})
+
+test("the frame and permission plan share one rollback and preserve project text",async t=>{
+  const {root,write,supply} = fixture(t)
+  fs.mkdirSync(join(root,".opencode"))
+  write("AGENTS.md","# Project\r\n\r\nPrivate project rule.\r\n")
+  write(".opencode/check-frames.py","# project-specific version\n")
+
+  const frame = await planFrame(root,pluginRoot)
+  const file = ".opencode/guards"
+  assert.ok(frame.conflicts.some(item=>item.path===".opencode/check-frames.py"))
+  assert.ok(frame.changes.some(change=>change.path===file && change.targetMode===0o755))
+  assert.equal(readSafe(root,file),null)
+  const offer = updatePlan(root,{...supply,frame})
+  const approved = new Set(offer.display().filter(r=>r.label==="Каркас MUAGBA"))
+  offer.commit(false,approved)
+  assert.equal(fs.statSync(join(root,file)).mode & 0o777,0o755)
+  assert.match(readSafe(root,"AGENTS.md"),/^# Project\r\n\r\nPrivate project rule.\r\n/)
+  assert.equal(readSafe(root,".opencode/check-frames.py"),"# project-specific version\n")
+  assert.equal(readSafe(root,".muagba/defaults/permissions/base.yaml"),null)
+  assert.deepEqual((await planFrame(root,pluginRoot)).changes,[])
+
+  const rollback = updatePlan(root,{...supply,frame:await planFrame(root,pluginRoot)},true)
+  fs.chmodSync(join(root,file),0o700)
+  assert.throws(()=>rollback.apply(),/изменён/)
+  fs.chmodSync(join(root,file),0o755)
+  rollback.apply()
+  assert.equal(readSafe(root,"AGENTS.md"),"# Project\r\n\r\nPrivate project rule.\r\n")
+  assert.equal(readSafe(root,file),null)
+  assert.equal(readSafe(root,".opencode/muagba-sync.json"),null)
+})
+
+test("compatible choices move into the common config without approving unrelated changes",t=>{
+  const {root,write,supply} = fixture(t)
+  fs.mkdirSync(join(root,".muagba/orchestration"))
+  fs.mkdirSync(join(root,".opencode"))
+  write(".muagba/orchestration/config.yaml","# Owner choice\nmanaged: false\n")
+  write(".opencode/check.sh","#!/bin/bash\n# Project check\n")
+  const configuration = projectConfigurationProposal(root,[])
+  assert.deepEqual(configuration.mechanisms,{orchestration:"native",permissions:"layered"})
+  assert.ok(configuration.missing.some(item=>item.path===".opencode/check.sh"))
+  assert.equal(configuration.entryPoints,undefined)
+  const plan = updatePlan(root,{...supply,configuration})
+  assert.ok(plan.automaticRows.length)
+  plan.commit(false,new Set(plan.automaticRows),true)
+  assert.deepEqual(mechanisms(root),configuration.mechanisms)
+  assert.equal(readOrchestrationSettings(root).managed,false)
+  assert.equal(readSafe(root,".muagba/orchestration/config.yaml"),"# Owner choice\nmanaged: false\n")
+  assert.equal(readSafe(root,".opencode/check.sh"),"#!/bin/bash\n# Project check\n")
+  assert.equal(readSafe(root,".muagba/defaults/permissions/base.yaml"),null)
+  assert.equal(updatePlan(root,{...supply,configuration:projectConfigurationProposal(root,[])}).paused,false)
+})
+
+test("unregistered managed mode with no eligible route cannot activate automatically",async t=>{
+  const {root,write} = fixture(t)
+  const source = "mechanisms:\n  orchestration: managed\nupdates:\n  autoApplyCompatible: false\n"
+  write(".muagba/config.yaml",source)
+  assert.equal(mechanisms(root),undefined)
+  const messages = []
+  const ctx = {
+    command:{transform:cb=>cb({add:()=>{}})},
+    session:{
+      synthetic:async x=>messages.push(x.text),
+      get:async()=>({location:{directory:root}}),
+      form:{
+        create:async()=>({id:"form"}),
+        get:async()=>({state:{status:"answered",answer:{decision:"cancel"}}}),
+      },
+    },
+  }
+  const notify = await registerPermissionUpdate(ctx,{
+    root,main:root,inventory:async()=>[],pluginRoot,log:()=>{},signal:new AbortController().signal,night:()=>false,
+    configuration:()=>projectConfigurationProposal(root,[]),
+  })
+  await notify("session")
+  assert.match(messages.join("\n"),/managed требует подтверждённой маршрутизации/)
+  assert.equal(readSafe(root,".muagba/manifest.json"),null)
+  assert.equal(readSafe(root,".muagba/config.yaml"),source)
+  assert.equal(mechanisms(root),undefined)
+})
+
+test("registered managed mode without a project profile is not activated by a blind install",t=>{
+  const {root,write,supply} = fixture(t)
+  initializeProjectConfiguration(root,supply.version,[generalConfiguration])
+  write(".muagba/config.yaml","mechanisms:\n  orchestration: managed\n")
+  assert.equal(readOrchestrationSettings(root),undefined)
+  const configuration = projectConfigurationProposal(root,[])
+  const plan = updatePlan(root,{...supply,configuration})
+  assert.ok(plan.conflicts.some(reason=>reason.includes("маршрутизации")))
+  assert.ok(!plan.display().some(row=>available(row)&&row.path.includes("orchestration/")))
+})
+
+test("review and form include concrete configuration effects without private command text",async t=>{
+  const {root,supply} = fixture(t)
+  const definitions = (limit,severity,secret)=>[
+    {path:"orchestration/config.yaml",schemaVersion:1,schema:{type:"object"},
+      defaults:`maxPlanSteps: ${limit}\n`,description:"Test",example:"{}"},
+    ...checksConfigurationDefinitions().map(definition=>definition.path === "checks/checks.yaml" ? {
+      ...definition,
+      defaults:["unit","command"].map(name=>
+        `${name}:\n  command: [${secret}]\n  timeout: 30\n  severity: ${severity}\n`).join(""),
+    } : definition),
+  ]
+  initializeProjectConfiguration(root,supply.version,definitions(300,"warning","old-private-command"))
+  let execute, form
+  const messages = []
+  const ctx = {
+    command:{transform:cb=>cb({add:def=>{execute=text=>def.execute({sessionID:"session",prompt:{text}})}})},
+    session:{
+      synthetic:async x=>messages.push(x.text),
+      get:async()=>({location:{directory:root}}),
+      form:{
+        create:async x=>{ form=x.metadata.muagbaPermissionPlan; return {id:"form"} },
+        get:async()=>({state:{status:"answered",answer:{decision:"cancel"}}}),
+      },
+    },
+  }
+  await registerPermissionUpdate(ctx,{
+    root,main:root,inventory:async()=>[],pluginRoot,log:()=>{},signal:new AbortController().signal,night:()=>false,
+    configuration:()=>({definitions:definitions(301,"blocking","new-private-command")}),
+  })
+  await execute("diff")
+  const difference = messages.at(-1)
+  await execute("")
+  for (const output of [difference,form]) {
+    assert.match(output,/maxPlanSteps: 300 → 301/)
+    assert.match(output,/unit\.severity: warning → blocking/)
+    assert.match(output,/command\.severity: warning → blocking/)
+    assert.match(output,/unit\.command: изменилось; содержимое скрыто/)
+    assert.match(output,/command\.command: изменилось; содержимое скрыто/)
+    assert.doesNotMatch(output,/private-command|private-secret/)
+  }
+})
+
+test("first registration shows a blocking check even when its shipped file is already present",t=>{
+  const {root,write,supply} = fixture(t)
+  const definitions = checksConfigurationDefinitions().map(definition=>definition.path === "checks/checks.yaml" ? {
+    ...definition,
+    defaults:"unit:\n  command: [fixture-private-command]\n  timeout: 30\n  severity: blocking\n",
+  } : definition)
+  fs.mkdirSync(join(root,".muagba/defaults/checks"),{recursive:true})
+  for (const definition of definitions) write(`.muagba/defaults/${definition.path}`,definition.defaults)
+  const plan = updatePlan(root,{...supply,configuration:{definitions}})
+  assert.equal(plan.compatible,false)
+  const details = plan.details().join("\n")
+  assert.match(details,/unit\.severity: — → blocking/)
+  assert.match(details,/unit\.command: изменилось; содержимое скрыто/)
+  assert.doesNotMatch(details,/fixture-private-command/)
+})
+
+test("removing a managed permission layer checks its mode and rollback restores it",t=>{
+  const {root,supply} = fixture(t)
+  const file = ".muagba/defaults/permissions/roles/retired-role.yaml"
+  const text = "version: 1\nask: [{edit: fixture.txt}]\n"
+  supply.layers.set("roles/retired-role",text)
+  updatePlan(root,supply).apply()
+  fs.chmodSync(join(root,file),0o640)
+  supply.layers.delete("roles/retired-role")
+  const before = updatePlan(root,supply)
+  fs.chmodSync(join(root,file),0o660)
+  assert.notEqual(updatePlan(root,supply).id,before.id)
+  assert.throws(()=>before.apply(),/изменён/)
+  assert.equal(readSafe(root,file),text)
+  fs.chmodSync(join(root,file),0o640)
+  updatePlan(root,supply).apply()
+  assert.equal(readSafe(root,file),null)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,file),text)
+  assert.equal(fs.statSync(join(root,file)).mode & 0o777,0o640)
+})
 
 test("accepting one new MCP restriction retains comments between unchanged tools",t=>{
   const {root,write}=fixture(t)
@@ -122,6 +353,55 @@ test("partial owner selection preserves rejected rules, records history and roll
   assert.equal(replay.display().find(r=>r.label.trim()==="read shared").previous,"Принято")
   updatePlan(root,supply,true).apply()
   assert.equal(readSafe(root,path),manual)
+})
+
+test("first update compares generated defaults with local overrides and a missing wildcard",t=>{
+  const {root,supply,write}=fixture(t)
+  const project='{"permissions":[{"action":"shell","resource":"pwd","effect":"ask"}], "agents":{}}'
+  const base=readPermissionRules(supply.template)
+  const old=renderPermissions(project,base.slice(1),[])
+  write("opencode.jsonc",old)
+  const p=updatePlan(root,supply)
+  const rows=p.display().filter(r=>r.path==="opencode.jsonc")
+  assert.deepEqual(rows.filter(available).map(r=>[r.label,r.before,r.after]),[["База * *","—","allow"]])
+  assert.match(p.conflicts.join(" "),/\* \* → allow/)
+  assert.equal(p.compatible,false)
+  p.commit(false,new Set(p.display().filter(r=>available(r)&&r.path!=="opencode.jsonc")))
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
+  const retry=updatePlan(root,supply)
+  const grant=retry.display().find(r=>r.label==="База * *")
+  assert.equal(grant.previous,"Отклонено")
+  retry.commit(false,new Set([grant]))
+  assert.equal(readSafe(root,"opencode.jsonc"),renderPermissions(project,base,[]))
+  assert.equal(updatePlan(root,supply).pending,false)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
+  for (const edited of [old.replace('"ls *"','"extra"'),old.replace('"deny"','"allow"')]) {
+    write("opencode.jsonc",edited)
+    assert.equal(updatePlan(root,supply).display().filter(r=>r.blocked).length,1)
+  }
+})
+
+test("missing top-level array: preserve agent rules, require boundaries, restore exact bytes",t=>{
+  const {root,supply,write}=fixture(t)
+  const old='{"agents":{"x":{"permissions":[]}}, // keep\r\n}'
+  write("opencode.jsonc",old)
+  const p=updatePlan(root,supply)
+  const rows=p.display().filter(r=>r.path==="opencode.jsonc")
+  assert.ok(rows.length>100 && rows.every(r=>available(r)&&r.before==="—"))
+  assert.throws(()=>p.commit(false,new Set([rows[0]])),/Границы/)
+  assert.equal(readSafe(root,"@state"),null)
+  p.commit(false,new Set())
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
+  const retry=updatePlan(root,supply)
+  retry.commit(false,new Set(retry.display().filter(r=>r.label.startsWith("Границы "))))
+  const text=readSafe(root,"opencode.jsonc")
+  assert.ok(text.startsWith(old.slice(0,-1)))
+  assert.ok(readPermissionRules(text).some(r=>r.effect==="deny"))
+  assert.ok(!readPermissionRules(text).some(r=>r.action==="*"))
+  assert.equal(updatePlan(root,supply).conflicts.length,0)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,"opencode.jsonc"),old)
 })
 
 test("blocked sources leave independent rows and enable available; rejecting changes writes history only",t=>{
@@ -287,10 +567,18 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   const opts = {root,main:root,inventory:async()=>[],pluginRoot,log:(_,data)=>events.push(data),
     signal:new AbortController().signal,night:()=>false}
   const notify = await registerPermissionUpdate(ctx,opts)
-  await notify("session")
   await execute("check")
   await execute("diff")
   assert.equal(forms,0)
+  parentID = "parent"
+  await notify("session")
+  assert.equal(forms,0)
+  parentID = undefined
+  await execute("offer")
+  await notify("session")
+  assert.equal(forms,1,"offer in an existing chat is shown once for the exact plan")
+  assert.equal(events.at(-1).result,"cancelled")
+  assert.match(messages.at(-2),/Предыдущее решение/)
   await execute("")
   assert.equal(events.at(-1).result,"cancelled")
   reply = "stale"
@@ -299,11 +587,21 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   parentID = "parent"
   await execute("")
   assert.equal(events.at(-1).result,"deferred")
-  assert.equal(forms,2)
+  assert.equal(forms,3)
   assert.equal(readSafe(root,"@state"),null)
-  await registerPermissionUpdate(ctx,{...opts,root:join(root,"sibling")})
+  parentID=undefined
+  reply="apply"
+  write("opencode.jsonc",'{"permissions":[]}')
+  await execute("")
+  assert.match(messages.at(-1),/применено частично[\s\S]*Не применено:[\s\S]*БЛОК.*opencode.jsonc/)
+  assert.equal(readSafe(root,"opencode.jsonc"),'{"permissions":[]}')
+  let siblingInventoryCalls = 0
+  const siblingNotify = await registerPermissionUpdate(ctx,{...opts,root:join(root,"sibling"),
+    inventory:async()=>{ siblingInventoryCalls++; return [{kind:"mcp",name:"sibling",identity:"fixture"}] }})
   await execute("diff")
-  assert.match(messages.at(-1),/roles\/reviewer/)
+  assert.match(messages.at(-1),/нужны подключения основного дерева/)
+  await siblingNotify("session")
+  assert.equal(siblingInventoryCalls,0)
   await execute("")
   assert.match(messages.at(-1),/основном дереве/)
   assert.doesNotMatch(JSON.stringify([events,messages]),/private-secret/)

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
+import { serviceQuery } from "../routine-shell.ts"
 import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
@@ -218,6 +219,10 @@ export function createMonitor(options: Options) {
         })
         if (original === "deny" || proposed === "deny") event.effect = "deny"
         else if (!options.projectMode && result?.effect === "ask" && event.effect === "allow") event.effect = "ask"
+        if (event.action === "shell" && event.effect === "allow" && resources.some(cmd=>serviceQuery(cmd) === false)) {
+          event.effect = unattended ? "deny" : "ask"
+          event.message = "MUAGBA: проверьте параметры systemctl и запрошенные свойства службы"
+        }
         if (proposed !== event.effect) source = "guard"
         if (unattended && event.effect === "ask" && layers) {
           options.defer(event.action, resources, event.sessionID, event.agent)

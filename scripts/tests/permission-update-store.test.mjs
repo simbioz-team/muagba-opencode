@@ -4,7 +4,7 @@ import fs from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { commitChanges, readSafe, recoverChanges } from "../../src/permissions/update-store.ts"
+import { commitChanges, readSafe, recoverChanges } from "../../src/configuration/update-store.ts"
 
 const config = "opencode.jsonc"
 const rule = ".muagba/defaults/permissions/roles/test-role.yaml"
@@ -92,7 +92,7 @@ test("exclusive lock and immediate rollback including state on write failure", t
 })
 
 function interrupt(root) {
-  const module = new URL("../../src/permissions/update-store.ts", import.meta.url)
+  const module = new URL("../../src/configuration/update-store.ts", import.meta.url)
   const child = spawnSync(process.execPath, ["--input-type=module"], {
     input: `
       import fs from "node:fs"

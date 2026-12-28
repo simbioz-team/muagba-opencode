@@ -1,8 +1,15 @@
-import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync,
+} from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import type { AnySchema } from "ajv/dist/2020.js"
-import { parseConfiguration, resolveConfiguration, validateConfiguration } from "./reader.ts"
+import compatibility from "./compatibility.json" with { type: "json" }
+import { parseConfiguration, resolveConfiguration, validateConfiguration, writeOverrideValue } from "./reader.ts"
+import { readSafe, readSafeImage, type Change } from "./update-store.ts"
+import type { Mechanisms } from "./general.ts"
+import { effectiveChanges } from "./update-details.ts"
 
 export type ConfigurationDefinition = {
   path: string
@@ -11,6 +18,19 @@ export type ConfigurationDefinition = {
   defaults: string
   schemaVersion: number
   schema: AnySchema
+  redactDetails?: (path: readonly string[]) => boolean
+}
+
+export type ConfigurationEntryPoint = { path: string; text: string; mode: number }
+export type ConfigurationProposal = {
+  definitions: readonly ConfigurationDefinition[]
+  entryPoints?: readonly ConfigurationEntryPoint[]
+  mechanisms?: Mechanisms
+  equivalentMechanisms?: (keyof Mechanisms)[]
+  activatingOrchestration?: boolean
+  routingEvidence?: unknown
+  permissionBase?: string
+  missing?: { path:string; reason:string }[]
 }
 
 type Manifest = {
@@ -46,9 +66,18 @@ function directoryPath(root: string, name: string) {
   return path
 }
 
-function writeNewFile(file: string, content: string) {
+function writeNewFile(file: string, content: string, mode?: number) {
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, content, { flag: "wx" })
+  const draft = join(dirname(file), `.muagba-install-${randomUUID()}.tmp`)
+  const fd = openSync(draft, "wx", mode)
+  try {
+    writeFileSync(fd, content)
+    fsyncSync(fd)
+    linkSync(draft, file)
+  } finally {
+    closeSync(fd)
+    unlinkSync(draft)
+  }
 }
 
 function hasRequiredIgnoreRules(text: string) {
@@ -108,6 +137,7 @@ export function initializeProjectConfiguration(
   project: string,
   muagbaVersion: string,
   definitions: readonly ConfigurationDefinition[],
+  entryPoints: readonly ConfigurationEntryPoint[] = [],
 ) {
   const root = resolve(project)
   const manifestPath = directoryPath(root, `.muagba/${manifestName}`)
@@ -150,15 +180,23 @@ export function initializeProjectConfiguration(
     schemaVersions: Object.fromEntries(definitions.map(entry => [entry.path, entry.schemaVersion])),
     managedFiles: Object.fromEntries(defaults.map(entry => [entry.defaultName, checksum(entry.definition.defaults)])),
   }
-  const pending = defaults.flatMap(entry => [
+  const pending: {file: string; text: string; mode?: number}[] = []
+  for (const { path, text, mode } of entryPoints) {
+    const file = directoryPath(root, path)
+    if (!existsSync(file)) pending.push({ file, text, mode })
+    else if (readFileSync(file, "utf8") !== text || !(lstatSync(file).mode & 0o100)) {
+      throw new Error(`${file}: существующая точка входа; требуется явный переход`)
+    }
+  }
+  pending.push(...defaults.flatMap(entry => [
     { file: entry.file, text: entry.definition.defaults },
     { file: entry.user, text: userFile(entry.definition) },
-  ]).filter(entry => !existsSync(entry.file))
+  ]).filter(entry => !existsSync(entry.file)))
   if (!ignoreExists) pending.unshift({ file: ignorePath, text: projectIgnore })
   const created: typeof pending = []
   try {
     for (const entry of pending) {
-      writeNewFile(entry.file, entry.text)
+      writeNewFile(entry.file, entry.text, entry.mode)
       created.push(entry)
     }
     writeNewFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n")
@@ -176,17 +214,174 @@ export function initializeProjectConfiguration(
   return manifest
 }
 
+export function planConfigurationUpdate(
+  root: string, version: string, proposal: ConfigurationProposal,
+) {
+  const { definitions, mechanisms, equivalentMechanisms = [], permissionBase, entryPoints = [] } = proposal
+  const manifestPath = `.muagba/${manifestName}`
+  const initialManifest = readSafe(root, manifestPath)
+  const current = readProjectManifest(root)
+  if (initialManifest !== readSafe(root, manifestPath)) throw new Error("Манифест изменился при чтении")
+  if (current && current.muagbaVersion !== version) {
+    const installed = parseVersion(version)
+    const configured = parseVersion(current.muagbaVersion)
+    if (!installed || !configured || installed[0] !== configured[0] ||
+        installed[1] < configured[1] || (installed[1] === configured[1] && installed[2] < configured[2]))
+      throw new Error("Поставленная версия несовместима с манифестом; используйте штатный откат или миграцию")
+  }
+  const next: Manifest = {
+    muagbaVersion: version,
+    schemaVersions: { ...current?.schemaVersions },
+    managedFiles: { ...current?.managedFiles },
+  }
+  const changes = new Map<string, Change>()
+  const details = new Map<string, string[]>()
+  const activationDetails: string[] = []
+  let compatible = !proposal.activatingOrchestration
+  function stage(path: string, after: string | null, before = readSafe(root, path)) {
+    const image = readSafeImage(root,path)
+    if (image.text !== before) throw new Error(`${path}: файл изменился при сверке`)
+    changes.set(path, {
+      path, before, after, expectedMode:before === null ? undefined : image.mode,
+      targetMode:before === null && after !== null ? 0o644 : undefined,
+    })
+  }
+  const layer = (file: string, text: string) => ({ file, values: parseConfiguration(text, file) })
+  const supplied = new Set(definitions.map(d => d.path))
+  const installingChecks = definitions.some(d=>d.path.startsWith("checks/") &&
+    !Object.hasOwn(current?.schemaVersions ?? {},d.path))
+  for (const { path, text, mode } of entryPoints) {
+    const {text:before,mode:actualMode} = readSafeImage(root,path)
+    if (before !== null && before !== text) throw new Error(`${path}: существующая точка входа`)
+    if (before === null) {
+      changes.set(path,{path,before,after:text,targetMode:mode})
+      details.set(path,[`Штатная точка входа; режим ${mode.toString(8)}`])
+      compatible = false
+    } else {
+      if (!(actualMode & 0o100)) throw new Error(`${path}: нужна исполняемая точка входа`)
+      stage(path,before,before)
+    }
+  }
+  for (const definition of definitions) {
+    const {path, defaults, schema, schemaVersion} = definition
+    const baseName = `defaults/${path}`
+    const basePath = `.muagba/${baseName}`
+    const userPath = `.muagba/${path}`
+    const previous = readSafe(root, basePath)
+    if (Object.hasOwn(next.managedFiles, baseName)) {
+      if (previous === null || checksum(previous) !== next.managedFiles[baseName])
+        throw new Error(`${basePath}: управляемая база изменилась после проверки`)
+      if (next.schemaVersions[path] !== schemaVersion)
+        throw new Error(`${basePath}: для смены версии схемы нужна отдельная миграция`)
+    } else if (previous !== null && previous !== defaults) {
+      throw new Error(`${basePath}: происхождение существующей базы не подтверждено`)
+    }
+    const user = readSafe(root, userPath)
+    const override = layer(userPath, user ?? "")
+    const registeringGeneral = path === "config.yaml" && !Object.hasOwn(current?.schemaVersions ?? {},path)
+    let updatedUser = user ?? userFile(definition)
+    if (path === "config.yaml" && mechanisms) {
+      const currentModes = override.values.mechanisms as Mechanisms | undefined
+      for (const [key,value] of Object.entries(mechanisms)) {
+        if (currentModes?.[key as keyof Mechanisms] === undefined)
+          updatedUser = writeOverrideValue(updatedUser,["mechanisms",key],value,userPath)
+      }
+    }
+    const future = resolveConfiguration(schema, layer(basePath, defaults), layer(userPath,updatedUser)).value
+    const registeringChecks = installingChecks && path.startsWith("checks/")
+    const before = registeringGeneral || registeringChecks ? {} :
+      resolveConfiguration(schema, layer(basePath, previous ?? defaults), override).value
+    if (path === "config.yaml" && mechanisms) {
+      const currentModes = {
+        ...Object.fromEntries(equivalentMechanisms.map(key=>[key,mechanisms[key]])),
+        ...before.mechanisms as Mechanisms | undefined,
+      }
+      if (Object.keys(currentModes).length) before.mechanisms = currentModes
+    }
+    if (path === "config.yaml") {
+      const currentModes = before.mechanisms as Mechanisms | undefined
+      const requested = future.mechanisms as Mechanisms | undefined
+      if (requested?.orchestration === "managed" && currentModes?.orchestration !== "managed" &&
+          mechanisms?.orchestration !== "managed")
+        throw new Error(`${userPath}: новый режим managed требует подтверждённой маршрутизации`)
+      if (requested?.permissions === "layered" && currentModes?.permissions !== "layered" && mechanisms?.permissions !== "layered")
+        throw new Error(`${userPath}: новый режим layered требует проверенной базы политики`)
+      if (requested?.checks === "planner" && currentModes?.checks !== "planner" && mechanisms?.checks !== "planner")
+        throw new Error(`${userPath}: новый режим planner требует проверенного профиля и лаунчера`)
+    }
+    if (!isDeepStrictEqual(before, future)) compatible = false
+    const effects = effectiveChanges(before,future,definition.redactDetails)
+    if (previous !== defaults)
+      details.set(basePath,effects.length ? effects : ["Базовый YAML обновляется; действующие значения сохраняются"])
+    else if (registeringChecks && effects.length)
+      activationDetails.push(`${basePath}:`,...effects)
+    if (path === "orchestration/config.yaml" && proposal.activatingOrchestration)
+      details.set(basePath,["Начнёт действовать управляемая оркестрация; делегирование пойдёт через muagba_run"])
+    if (user !== updatedUser)
+      details.set(userPath,path === "config.yaml" && effects.length ? effects :
+        ["Добавляется файл проектных переопределений с примерами; правила остаются в профиле"])
+    next.schemaVersions[path] = schemaVersion
+    next.managedFiles[baseName] = checksum(defaults)
+    stage(basePath, defaults, previous)
+    stage(userPath, updatedUser, user)
+  }
+  for (const [path, schemaVersion] of Object.entries(current?.schemaVersions ?? {})) {
+    if (supplied.has(path)) continue
+    const baseName = `defaults/${path}`
+    const basePath = `.muagba/${baseName}`
+    const previous = readSafe(root, basePath)
+    if (previous === null || checksum(previous) !== next.managedFiles[baseName])
+      throw new Error(`${basePath}: управляемая база изменилась после проверки`)
+    if (!path.startsWith("orchestration/")) {
+      // Another subsystem still owns this registered file.
+      requireConfigurationSchema(current!, path, version, [schemaVersion])
+      stage(basePath, previous, previous)
+      continue
+    }
+    compatible = false
+    stage(basePath, null, previous)
+    details.set(basePath,["Удаляется зарегистрированная устаревшая база. Проектный YAML сохраняется"])
+    delete next.managedFiles[baseName]
+    delete next.schemaVersions[path]
+  }
+  const ignorePath = ".muagba/.gitignore"
+  const ignore = readSafe(root, ignorePath)
+  if (ignore !== null && !hasRequiredIgnoreRules(ignore))
+    throw new Error(`${ignorePath}: добавьте /local/ и /runtime/ после исключений`)
+  stage(ignorePath, ignore ?? projectIgnore, ignore)
+  if (permissionBase !== undefined) {
+    const path = ".muagba/permissions/base.yaml"
+    const before = readSafe(root,path)
+    if (before === null) {
+      stage(path,permissionBase,null)
+      compatible = false
+      details.set(path,["Создаётся проектная база; начинают действовать многослойная политика и её правила по умолчанию"])
+    }
+  }
+  stage(manifestPath, isDeepStrictEqual(current, next) ? initialManifest : JSON.stringify(next, null, 2)+"\n", initialManifest)
+  if (!isDeepStrictEqual(current,next)) details.set(manifestPath,[
+    `Версия поставки: ${current?.muagbaVersion ?? "—"} → ${version}`,
+    ...effectiveChanges(current?.schemaVersions ?? {},next.schemaVersions),
+    ...activationDetails,
+  ])
+  return { changes: [...changes.values()], compatible, details }
+}
+
+const parseVersion = (text: string) => /^\d+\.\d+\.\d+$/.test(text) ? text.split(".").map(Number) : undefined
+
 export function requireConfigurationSchema(
   manifest: Manifest,
   file: string,
   installedVersion: string,
   supportedVersions: readonly number[],
 ) {
-  const parseVersion = (text: string) => /^\d+\.\d+\.\d+$/.test(text) ? text.split(".").map(Number) : undefined
   const current = parseVersion(installedVersion)
   const configured = parseVersion(manifest.muagbaVersion)
+  const matrix: Record<string,Record<string,Record<string,number>>> = compatibility
+  const supported = current && configured && matrix[current.slice(0,2).join(".")]?.[configured.slice(0,2).join(".")]?.[file]
+  const compatible = typeof supported === "number" && supported === manifest.schemaVersions[file]
   if (installedVersion !== manifest.muagbaVersion && (!current || !configured ||
-      current[0] !== configured[0] || (current[0] === 0 && current[1] !== configured[1]) ||
+      current[0] !== configured[0] || (current[0] === 0 && current[1] !== configured[1] && !compatible) ||
       current[1] < configured[1] || (current[1] === configured[1] && current[2] < configured[2]))) {
     throw new Error(`${file}: MUAGBA ${installedVersion} несовместима с конфигурацией ${manifest.muagbaVersion}`)
   }

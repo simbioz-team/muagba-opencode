@@ -6,3 +6,5 @@
 # Пример:
 # version: 1
 #
+
+comparisonBase: origin/develop

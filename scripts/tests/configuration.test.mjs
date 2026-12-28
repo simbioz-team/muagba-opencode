@@ -78,6 +78,12 @@ test("project defaults are stable and overrides link to their files", t => {
   requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.2", [1])
   assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", "99.0.0", [1]), /несовместима/)
   assert.throws(() => requireConfigurationSchema(manifest, "checks/workflow.yaml", "0.6.1", [2]), /версия схемы 1/)
+  const file = "orchestration/routing.yaml"
+  const old = {...manifest,muagbaVersion:"0.7.2",schemaVersions:{[file]:1,"checks/workflow.yaml":1}}
+  requireConfigurationSchema(old,file,"0.8.0",[1])
+  assert.throws(()=>requireConfigurationSchema(old,file,"0.8.0",[2]),/версия схемы/)
+  assert.throws(()=>requireConfigurationSchema(old,"checks/workflow.yaml","0.8.0",[1]),/несовместима/)
+  assert.throws(()=>requireConfigurationSchema(old,file,"0.9.0",[1]),/несовместима/)
   unlinkSync(paths.user)
   assert.deepEqual(readProjectConfiguration(project, "checks/workflow.yaml", "0.6.1", [1], fixture.schema), {
     value: { timeout: 30 },

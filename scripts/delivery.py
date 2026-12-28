@@ -31,7 +31,7 @@ def clean(path, sha):
 def check(path, sha, store, ready=False, base=None):
     clean(path, sha)
     env = os.environ.copy()
-    for key in ("MUAGBA_GATE_CHANGED", "MUAGBA_GATE_BASE", "MUAGBA_GATE_EVENT"):
+    for key in ("MUAGBA_GATE_CHANGED", "MUAGBA_GATE_BASE", "MUAGBA_GATE_EVENT", "MUAGBA_CHECK_RESUME"):
         env.pop(key, None)
     cmd = ["./.opencode/check.sh"]
     if ready:
@@ -45,7 +45,14 @@ def check(path, sha, store, ready=False, base=None):
             env.update(MUAGBA_GATE_CHANGED=changed.name, MUAGBA_GATE_BASE=base)
         with tempfile.NamedTemporaryFile(dir=store, prefix="gate-", delete=False) as log:
             result = subprocess.run(cmd, cwd=path, env=env, stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode:
+    with open(log.name, encoding="utf-8", errors="replace") as report:
+        skipped = any(
+            line.rstrip() == "Нет настроенных проверок."
+            or (line.startswith("check.sh: проверка кода ещё не настроена ") and line.rstrip().endswith("гейта нет."))
+            or (line.startswith("==> ") and line.rstrip().endswith("(пропущено: зелёное в прошлом прогоне)"))
+            for line in report
+        )
+    if result.returncode or skipped:
         print(Path(log.name).read_bytes()[-6000:].decode(errors="replace"), file=sys.stderr)
         raise RulesError(f"Проверка {sha} не прошла: {log.name}")
     Path(log.name).unlink()
@@ -88,7 +95,7 @@ def integrate(rules, target, branches, state, head, store, dry):
         previous = state["tasks"].get(branch)
         require(base == previous or base in git("rev-list", "--first-parent", head).splitlines(),
                 "чужая основа задачи")
-        if not (store / "quick" / sha).is_file() and not dry:
+        if not dry:
             verify_candidate(sha, store, base)
         tree = git("merge-tree", "--write-tree", candidate, sha)
         candidate = git("commit-tree", tree, "-p", candidate, "-p", sha,

@@ -2,6 +2,7 @@
 """Базовый список разрешений из реально копируемого каркаса."""
 
 import os
+import json
 import shutil
 import sys
 import tempfile
@@ -14,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 from preflight import bash_rules, by_rules  # noqa: E402
 from frame_lock import guard  # noqa: E402
 from setup_state import Ctx, pr_cycle_night  # noqa: E402
-from template_sync import sync  # noqa: E402
+from template_sync import DIR_FLAGS, plan, sha, sync  # noqa: E402
 
 
 class TemplatePermissionsTests(unittest.TestCase):
@@ -51,6 +52,20 @@ class TemplatePermissionsTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertEqual(by_rules(command, self.rules)[0], "allow")
+
+    def test_resource_and_service_diagnostics(self):
+        for cmd in ("df", "df -h .", "free -m", "uptime", "nproc --all",
+                    "git ls-tree -r HEAD", "git check-ignore -v docs/test.md"):
+            self.assertEqual(by_rules(cmd, self.rules)[0], "allow", cmd)
+        for prefix in ("systemctl ", "systemctl --user "):
+            for args in ("status", "status demo.service --no-pager", "list-timers",
+                         "is-active demo.service", "list-units --no-legend",
+                         "show demo.slice -p TasksCurrent -p MemoryCurrent"):
+                self.assertEqual(by_rules(prefix + args, self.rules)[0], "allow", args)
+            for args in ("stop demo", "restart demo", "set-property demo MemoryMax=1G",
+                         "show demo", "show-environment", "edit demo"):
+                self.assertEqual(by_rules(prefix + args, self.rules)[0], "ask", args)
+        self.assertEqual(by_rules("df -h", [*self.rules, ("df *", "deny")])[0], "deny")
 
     def test_repository_and_docker_diagnostics(self):
         for command in (
@@ -131,6 +146,77 @@ class TemplatePermissionsTests(unittest.TestCase):
             _updated, conflicts = sync(root, "fixture-v2")
             self.assertTrue(any(".opencode/protected-paths.txt" in msg for msg in conflicts))
             self.assertEqual(protected.read_text(), custom)
+
+    def test_retired_file_requires_both_receipt_and_shipped_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            project = root / "project"
+            frame = root / "sync"
+            frame.mkdir()
+            (project / ".opencode").mkdir(parents=True)
+            confirmed = ".opencode/retired"
+            edited = ".opencode/retired-edited"
+            unknown = ".opencode/retired-unknown"
+            mode_changed = ".opencode/retired-mode"
+            old = b"old"
+            for path, data in ((confirmed, old), (edited, b"custom"), (unknown, old), (mode_changed, old)):
+                (project / path).write_bytes(data)
+                (project / path).chmod(0o644)
+            (project / mode_changed).chmod(0o600)
+            receipt = project / ".opencode/muagba-sync.json"
+            receipt.write_text(json.dumps({
+                "version": "old", "written": {p: sha(old) for p in (confirmed, edited, mode_changed)},
+            }))
+            retired = (confirmed, edited, unknown, mode_changed)
+            (frame / "manifest.json").write_text(json.dumps({
+                "files": [], "retiredFiles": [{"path": p} for p in retired],
+            }))
+            (frame / "history.json").write_text(json.dumps({p: [sha(old)] for p in retired}))
+
+            with patch("template_sync.SYNC", frame):
+                fd = os.open(project, DIR_FLAGS)
+                try:
+                    changes, conflicts = plan(project, fd, "new")
+                finally:
+                    os.close(fd)
+                self.assertEqual(changes[confirmed][0].data, old)
+                self.assertIsNone(changes[confirmed][1])
+                self.assertEqual((project / confirmed).read_bytes(), old)
+                self.assertEqual(len(conflicts), 3)
+                self.assertEqual(sync(project, "new")[0], [confirmed])
+                self.assertEqual(sync(project, "new"), ([], []))
+            self.assertFalse((project / confirmed).exists())
+            self.assertEqual((project / edited).read_bytes(), b"custom")
+            self.assertEqual((project / unknown).read_bytes(), old)
+            self.assertEqual((project / mode_changed).stat().st_mode & 0o777, 0o600)
+
+    def test_preview_diff_contains_only_the_managed_fragment(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            project = root / "project"
+            frame = root / "sync"
+            (project / ".opencode").mkdir(parents=True)
+            (frame / "blocks").mkdir(parents=True)
+            path = project / "AGENTS.md"
+            path.write_text("# Private project\n<!-- muagba:begin base-rules -->\n"
+                            "Old instructions.\n<!-- muagba:end base-rules -->\nPrivate notes.\n")
+            (frame / "blocks/base-rules.md").write_text("New instructions.\n")
+            (frame / "manifest.json").write_text(json.dumps({
+                "files": [], "blocks": [{"id": "base-rules", "path": "AGENTS.md"}],
+            }))
+            (frame / "history.json").write_text(json.dumps({"block:base-rules": [sha(b"Old instructions.\n")]}))
+            details = {}
+            with patch("template_sync.SYNC", frame):
+                fd = os.open(project, DIR_FLAGS)
+                try:
+                    changes, conflicts = plan(project, fd, "new", details=details)
+                finally:
+                    os.close(fd)
+            self.assertFalse(conflicts)
+            self.assertIn("-Old instructions.", details["AGENTS.md"])
+            self.assertIn("+New instructions.", details["AGENTS.md"])
+            self.assertNotIn("Private", "\n".join(details["AGENTS.md"]))
+            self.assertIn(b"Private notes.\n", changes["AGENTS.md"][1].data)
 
 
 if __name__ == "__main__":

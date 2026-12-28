@@ -19,7 +19,23 @@ const compiled = renderPermissions(project, base, [
   {name: "Плагин PRIVATE", rules: [{...local, action: "docsys"}]},
 ])
 
-test("0.7.0 plain array and generated blocks: byte boundaries, minimal diff and replay", () => {
+test("0.8.0 with local overrides upgrades diagnostics without replacing project decisions",()=>{
+  const prior = base.filter(rule=>!/^(?:df |free |nproc |uptime |systemctl |git (?:ls-tree|check-ignore) )/.test(rule.resource))
+  const own = '{"permissions":[{"action":"shell","resource":"df *","effect":"ask"},{"action":"shell","resource":"pwd","effect":"allow"}]}'
+  const text = renderPermissions(own,prior,[])
+  for (const source of [text,text.replaceAll("\n","\r\n")]) {
+    const update=planJsonc(source,template)
+    assert.equal(update.compatible,false)
+    assert.ok(update.diff.some(line=>line.includes("systemctl --user status")))
+    assert.ok(update.diff.every(line=>line.startsWith("+")))
+    assert.equal(readPermissionRules(update.text).filter(r=>r.resource==="df *").at(-1).effect,"ask")
+    assert.deepEqual(readPermissionRules(update.text),readPermissionRules(renderPermissions(own,base,[])))
+    assert.deepEqual(planJsonc(update.text,template,update.fingerprint).diff,[])
+    assert.throws(()=>planJsonc(source.replace('"ls *"','"other"'),template))
+  }
+})
+
+test("plain array and generated blocks: byte boundaries, minimal diff and replay", () => {
   for (const original of [template.replace("{", '{ "token":"PRIVATE",'), compiled]) {
     for (const text of [original, original.replaceAll("\n", "\r\n")]) {
       const noop = planJsonc(text, template)

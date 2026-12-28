@@ -17,6 +17,17 @@ FIXTURE = json.loads((ROOT / "tests/fixtures/configuration/read.json").read_text
 FILE = ".muagba/example.yaml"
 
 
+def test_08_reads_only_compatible_07_schemas():
+    from src.configuration.manifest import require_configuration_schema
+    for file in ("config.yaml", "orchestration/routing.yaml"):
+        manifest = {"muagbaVersion": "0.7.2", "schemaVersions": {file: 1}}
+        require_configuration_schema(manifest, file, "0.8.0", [1])
+        with pytest.raises(ValueError, match="версия схемы"):
+            require_configuration_schema(manifest, file, "0.8.0", [2])
+        with pytest.raises(ValueError, match="несовместима"):
+            require_configuration_schema(manifest, file, "0.9.0", [1])
+
+
 @pytest.mark.parametrize("case", FIXTURE["valid"])
 def test_valid_yaml(case):
     value = reader.parse_configuration(case["yaml"], FILE)

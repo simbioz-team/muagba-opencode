@@ -3,7 +3,7 @@
 > **Главный инструмент навигации.** Читайте этот файл первым перед любой
 > работой с документами.
 >
-> Порядок: `AGENTS.md` в OpenCode или `CLAUDE.md` в Claude Code (всегда) → `INDEX.md` (по задаче) → конкретные файлы
+> Порядок: `AGENTS.md` (всегда) → `INDEX.md` (по задаче) → конкретные файлы
 > (только нужные).
 >
 > Собирается скриптом `rebuild_registries.py`. Руками не править.
@@ -12,14 +12,15 @@
 
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
-| (корень) | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
-| docs | 11 | 1 | 0 | 0 | 0 | 0 | 12 |
-| **Итого** | **15** | **1** | **0** | **0** | **0** | **0** | **16** |
+| (корень) | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
+| docs | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
+| **Итого** | **17** | **1** | **0** | **0** | **0** | **0** | **18** |
 
 ## Документы
 
 | Документ | Тип | Tier | Статус | Summary | Теги |
 |---|---|---|---|---|---|
+| [Единый механизм проверок MUAGBA](checks.md) | spec | feature | active | Выбор и запуск проверок, доказательства готовности, совместимость и обновление настроек. | #checks #configuration #ci |
 | [Конституция MUAGBA](constitution.md) | spec | foundation | active | Обязательные принципы продукта и разработки MUAGBA. | #foundation #architecture |
 | [ADR-0023. Границы настройки и управления мультиагентной разработкой](decisions/adr-0023-muagba-product-boundary.md) | adr | foundation | active | Разделение ответственности MUAGBA и подключённых систем. | #foundation #architecture |
 | [Критерии готовности MUAGBA](definition-of-done.md) | spec | foundation | active | Техническая готовность, подтверждающие результаты и сдача работы. | #foundation #checks |
@@ -27,6 +28,7 @@
 | [Обновление разрешений проекта MUAGBA](permissions-update.md) | spec | feature | active | Ручной и автоматический запуск, согласование изменений полномочий и безопасный откат. | #permissions #opencode |
 | [Разрешения MUAGBA](permissions.md) | spec | feature | active | Правила автономной работы, доступа агентов и проверки ночного режима. | #permissions #night #opencode |
 | [Конфигурация проекта MUAGBA](project-configuration.md) | spec | feature | active | Контракт загрузки, изменения, проверки и обновления проектных настроек MUAGBA. | #configuration #yaml #compatibility |
+| [Установка и обновление профиля проверок](reference/check-profile-install.md) | reference | feature-derived | active | Команды первого запуска, предпросмотра, применения, восстановления и отката. | #checks #setup #migration |
 | [Действующие технические ограничения MUAGBA](reference/current-implementation.md) | reference | foundation | active | Правила работы с текущими хуками, каркасом и выпуском. | #foundation #opencode |
 | [Переход с MUAGBA v0.6.1 на v0.7.0](reference/migrate-v0.6.1-to-t2610.md) | reference | feature-derived | active | Сравнение эффективных настроек, явная миграция и проверяемый Git-откат. | #diagnostics #migration #compatibility |
 | [Разрешения и разбор отказов](reference/permission-audit.md) | reference | feature-derived | active | Правила YAML, журнал разрешений, отчёты, перенос настроек и откат. | #permissions #night #opencode |

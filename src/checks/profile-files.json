@@ -1,0 +1,27 @@
+{
+  "config": {
+    "schemaVersion": 1,
+    "description": "Общие настройки планировщика проверок.",
+    "example": "comparisonBase: origin/develop"
+  },
+  "checks": {
+    "schemaVersion": 1,
+    "description": "Команды, зависимости и обязательность проверок проекта.",
+    "example": "unit:\n  command: [make, test]\n  kind: test\n  severity: blocking\n  timeout: 120\n  reuse: false"
+  },
+  "groups": {
+    "schemaVersion": 1,
+    "description": "Порядок проверок в группах; имена берутся из checks.yaml.",
+    "example": "quick: [unit]\nready: [unit]\nfull: [unit]"
+  },
+  "workflow": {
+    "schemaVersion": 1,
+    "description": "Группа и область проверки для каждого события.",
+    "example": "agent_turn_completed:\n  group: quick\n  scope: affected"
+  },
+  "readiness": {
+    "schemaVersion": 1,
+    "description": "Группы и дополнительные подтверждения для уровней готовности.",
+    "example": "review:\n  group: quick"
+  }
+}

@@ -3,28 +3,59 @@ import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { withGitUpdateLock } from "./git-update-lock.ts"
+import marker from "./update-marker.json" with { type: "json" }
 
-export type Change = { path: string; before: string | null; after: string | null }
+export type Change = { path: string; before: string | null; after: string | null; targetMode?: number; expectedMode?: number }
 type Entry = Change & { mode: number }
 type Journal = { version: 1; project: string; id: string; entries: Entry[] }
-type Store = { root: number; state: number; key: string }
+type Store = { root: number; state: number; key: string; markerOwner: string }
 const manifest = "@state"
 const defaults = /^\.muagba\/defaults\/permissions\/(?:base|day|night|(?:roles|mcp|plugins)\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)\.yaml$/
+const configuration = /^\.muagba\/(?:manifest\.json|\.gitignore|permissions\/base\.yaml|(?:defaults\/)?(?:config\.yaml|(?:orchestration|checks)\/[a-z][a-zA-Z0-9_-]*\.yaml))$/
+type FrameEntry = { path: string }
+type FrameManifest = { files: FrameEntry[]; retiredFiles?: FrameEntry[]; blocks: FrameEntry[] }
+let framePaths: Set<string> | undefined
 const { O_RDONLY, O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = fs.constants
 const dirFlags = O_RDONLY | O_NOFOLLOW | O_DIRECTORY
 const uid = process.getuid?.()
 const proc = (fd: number) => `/proc/self/fd/${fd}`
 
 function checkPath(path: string) {
-  if (typeof path !== "string" || !(path === manifest || path === "opencode.jsonc" || defaults.test(path)))
-    throw new Error("Недопустимый путь обновления разрешений")
+  if (typeof path !== "string" || path.split("/").some(part=>!part || part==="." || part==="..") ||
+      !([manifest,"opencode.jsonc",".opencode/check.sh"].includes(path) ||
+      defaults.test(path) || configuration.test(path) || isFramePath(path)))
+    throw new Error("Недопустимый путь обновления MUAGBA")
+}
+
+function isFramePath(path: string) {
+  if (!framePaths) {
+    framePaths = new Set([".opencode/muagba-sync.json"])
+    let text: string
+    try { text = fs.readFileSync(new URL("../../sync/manifest.json",import.meta.url),"utf8") }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return framePaths.has(path)
+      throw error
+    }
+    const registry = JSON.parse(text) as FrameManifest
+    for (const entry of [...registry.files,...registry.retiredFiles ?? [],...registry.blocks])
+      framePaths.add(entry.path)
+  }
+  return framePaths.has(path)
+}
+
+function validMode(mode:number|undefined) {
+  return mode === undefined || Number.isInteger(mode) && mode >= 0 && mode <= 0o777 && !(mode & 0o002)
 }
 
 function validate(changes: Change[]) {
   const seen = new Set<string>()
-  for (const { path, before, after } of changes) {
+  for (const { path, before, after, targetMode, expectedMode } of changes) {
     checkPath(path)
-    if (seen.has(path) || ![before, after].every(v => v === null || typeof v === "string" && Buffer.from(v).toString() === v))
+    if (seen.has(path) || ![before, after].every(v => v === null || typeof v === "string" && Buffer.from(v).toString() === v) ||
+        !validMode(targetMode) || !validMode(expectedMode) ||
+        (targetMode !== undefined && (after === null || path === manifest)))
       throw new Error(`Некорректное изменение: ${path}`)
     seen.add(path)
   }
@@ -86,12 +117,13 @@ function openStore(root: number, path: string, create: boolean): Store | null {
     if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return null
     throw error
   }
-  const permissions = fs.fstatSync(state)
-  if (permissions.uid !== uid || (permissions.mode & 0o777) !== 0o700) {
+  const infoState = fs.fstatSync(state, {bigint:true})
+  if (Number(infoState.uid) !== uid || (Number(infoState.mode) & 0o777) !== 0o700) {
     fs.closeSync(state)
     throw new Error("Журнал обновления не защищён")
   }
-  return { root, state, key }
+  const markerOwner = createHash("sha256").update(`${key}:${infoState.dev}:${infoState.ino}:${infoState.birthtimeNs}`).digest("hex")
+  return { root, state, key, markerOwner }
 }
 
 function parent(store: Store, path: string, create: boolean) {
@@ -134,13 +166,17 @@ function inspect(store: Store, path: string) {
 }
 
 export function readSafe(root: string, path: string): string | null {
+  return readSafeImage(root,path).text
+}
+
+export function readSafeImage(root: string, path: string) {
   checkPath(path)
   const fd = openRoot(root)
   try {
-    if (path !== manifest) return snapshotProject(fd, path).text
+    if (path !== manifest) return snapshotProject(fd, path)
     const store = openStore(fd, resolve(root), false)
-    if (!store) return null
-    try { return inspect(store, path).text }
+    if (!store) return { text:null, mode:0o600 }
+    try { return inspect(store, path) }
     finally { fs.closeSync(store.state) }
   }
   finally { fs.closeSync(fd) }
@@ -161,6 +197,7 @@ function conflict(path: string): never {
 
 function apply(root: Store, entry: Entry, id: string, undo: boolean) {
   const { path, mode } = entry
+  const afterMode = entry.targetMode ?? mode
   const expected = undo ? entry.after : entry.before
   const target = undo ? entry.before : entry.after
   const dir = parent(root, path, target !== null)
@@ -168,9 +205,9 @@ function apply(root: Store, entry: Entry, id: string, undo: boolean) {
   const draft = `${file}.${id}.tmp`
   try {
     if (undo) fs.rmSync(draft, { force: true })
-    if (target !== null) writeDraft(draft, target, mode)
+    if (target !== null) writeDraft(draft, target, undo ? mode : afterMode)
     const current = snapshot(file, path === manifest)
-    if (current.text !== expected || (expected !== null && current.mode !== mode)) conflict(path)
+    if (current.text !== expected || (expected !== null && current.mode !== (undo ? afterMode : mode))) conflict(path)
     if (target === null) fs.unlinkSync(file)
     else fs.renameSync(draft, file)
     fs.fsyncSync(dir)
@@ -193,18 +230,18 @@ function restore(root: Store, file: string) {
   validate(journal.entries)
   // Check the whole set before undoing anything. A second interruption is safe:
   // entries already restored match their before image.
-  const pending = journal.entries.filter(({ path, before, after, mode }) => {
+  const pending = journal.entries.filter(({ path, before, after, mode, targetMode }) => {
     if (!Number.isInteger(mode) || mode < 0 || mode > 0o777 || mode & 0o002 || (path === manifest && mode !== 0o600))
       throw new Error("Недостоверные права в журнале")
     const current = inspect(root, path)
-    if (current.text !== null && current.mode !== mode) conflict(path)
-    if (current.text === before) return false
-    if (current.text !== after) conflict(path)
+    if (current.text === before && (before === null || current.mode === mode)) return false
+    if (current.text !== after || (after !== null && current.mode !== (targetMode ?? mode))) conflict(path)
     return true
   })
   for (const entry of pending.reverse()) apply(root, entry, journal.id, true)
-  for (const { path, before } of journal.entries) {
-    if (inspect(root, path).text !== before) conflict(path)
+  for (const { path, before, mode } of journal.entries) {
+    const restored = inspect(root, path)
+    if (restored.text !== before || (before !== null && restored.mode !== mode)) conflict(path)
     let dir: number
     try { dir = parent(root, path, false) } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
@@ -216,7 +253,46 @@ function restore(root: Store, file: string) {
   removeJournal(root.state, file)
 }
 
-function transaction(root: Store, changes: Change[]) {
+function pendingMarker(store: Store, create: boolean) {
+  const {markerOwner} = store
+  let fd: number
+  try { fd = parent(store,marker.path,create) }
+  catch (error) {
+    if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  const file = join(proc(fd),basename(marker.path))
+  try {
+    const text = snapshot(file,true).text
+    if (text !== null && text !== markerOwner) throw new Error(marker.message)
+    return {
+      present:text !== null,
+      publish() {
+        const draft = `${file}.tmp`
+        fs.rmSync(draft,{force:true})
+        writeDraft(draft,markerOwner,0o600)
+        fs.renameSync(draft,file)
+        fs.fsyncSync(fd)
+      },
+      finish() { removeJournal(fd,file) },
+      close() { fs.closeSync(fd) },
+    }
+  } catch (error) {
+    fs.closeSync(fd)
+    throw error
+  }
+}
+
+function transaction(root: Store, changes: Change[], checkLock = false) {
+  const pending = checkLock ? pendingMarker(root,false) : undefined
+  try {
+    if (pending?.present && changes.length) throw new Error(marker.message)
+    applyTransaction(root,changes)
+    if (pending?.present) pending.finish()
+  } finally { pending?.close() }
+}
+
+function applyTransaction(root: Store, changes: Change[]) {
   const { state, key } = root
   const file = join(proc(state), `${key}.json`)
   const draft = `${file}.tmp`
@@ -225,22 +301,55 @@ function transaction(root: Store, changes: Change[]) {
   validate(changes)
   const entries = changes.map(change => {
     const { text, mode } = inspect(root, change.path)
-    if (text !== change.before) conflict(change.path)
+    if (text !== change.before || (change.expectedMode !== undefined && change.expectedMode !== mode)) conflict(change.path)
     return { ...change, mode }
-  }).filter(c => c.before !== c.after)
+  }).filter(c => changeWrites(c))
   if (!entries.length) return
   const journal: Journal = { version: 1, project: key, id: randomUUID(), entries }
-  writeDraft(draft, JSON.stringify(journal), 0o600)
-  fs.renameSync(draft, file)
-  fs.fsyncSync(state)
+  const pending = entries.some(entry=>needsCheckLock(entry.path)) ? pendingMarker(root,true) : undefined
   try {
-    for (const entry of entries) apply(root, entry, journal.id, false)
-    for (const { path, after } of changes) if (inspect(root, path).text !== after) conflict(path)
-    removeJournal(state, file)
+    pending?.publish()
+    writeDraft(draft, JSON.stringify(journal), 0o600)
+    fs.renameSync(draft, file)
+    fs.fsyncSync(state)
   } catch (error) {
-    restore(root, file)
+    pending?.close()
     throw error
   }
+  try {
+    for (const entry of entries) apply(root, entry, journal.id, false)
+    for (const { path, after, mode, targetMode } of entries) {
+      const current = inspect(root, path)
+      if (current.text !== after || (after !== null && current.mode !== (targetMode ?? mode))) conflict(path)
+    }
+    for (const change of changes.filter(c=>!changeWrites(c))) {
+      const current = inspect(root, change.path)
+      if (current.text !== change.after || (change.expectedMode !== undefined && current.mode !== change.expectedMode)) conflict(change.path)
+    }
+  } catch (error) {
+    try {
+      restore(root,file)
+      pending?.finish()
+    } finally { pending?.close() }
+    throw error
+  }
+  // If interrupted here, recovery sees a committed transaction once the
+  // private journal is gone. Readers remain fenced until marker removal.
+  try {
+    removeJournal(state,file)
+    pending?.finish()
+  } finally { pending?.close() }
+}
+
+export function changeWrites(change: Change) {
+  return change.before !== change.after ||
+    (change.targetMode !== undefined && change.targetMode !== change.expectedMode)
+}
+
+function needsCheckLock(path: string) {
+  return [".muagba/manifest.json",".muagba/config.yaml",".muagba/defaults/config.yaml",
+    ".opencode/check.sh",".opencode/plugin-root"].includes(path) ||
+    /^\.muagba\/(?:defaults\/)?checks\//.test(path)
 }
 
 export function commitChanges(root: string, changes: Change[]): void {
@@ -252,9 +361,21 @@ export function commitChanges(root: string, changes: Change[]): void {
     const lock = spawnSync("/usr/bin/python3", ["-IS", "-c", "import fcntl; fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)"],
       { stdio: ["ignore", "ignore", "ignore", fd], timeout: 5000 })
     if (lock.error) throw lock.error
-    if (lock.status !== 0) throw new Error("Не удалось заблокировать проект для обновления разрешений")
+    if (lock.status !== 0) throw new Error("Не удалось заблокировать проект для обновления MUAGBA")
+    if (changes.some(change=>isFramePath(change.path))) {
+      const script = fileURLToPath(new URL("../../scripts/template_sync.py",import.meta.url))
+      const window = spawnSync("/usr/bin/python3",["-I",script,"--window-closed",path],{timeout:5000})
+      if (window.error) throw window.error
+      if (window.status !== 0) throw new Error("Закройте окно правки каркаса и повторите обновление")
+    }
     const store = openStore(fd, path, true)!
-    try { transaction(store, changes) }
+    try {
+      const recovery = fs.lstatSync(join(proc(store.state),`${store.key}.json`),{throwIfNoEntry:false})
+      if (recovery || changes.some(change=>needsCheckLock(change.path)) ||
+          fs.lstatSync(join(path,marker.path),{throwIfNoEntry:false}))
+        withGitUpdateLock(path,()=>transaction(store,changes,true),true)
+      else transaction(store,changes)
+    }
     finally { fs.closeSync(store.state) }
   } finally { fs.closeSync(fd) }
 }
@@ -262,12 +383,17 @@ export function commitChanges(root: string, changes: Change[]): void {
 export function recoverChanges(root: string): void {
   // An ordinary launch without a pending transaction needs neither a
   // writable state directory nor a lock. A commit rechecks under the lock.
-  const fd = openRoot(resolve(root))
+  const path = resolve(root)
+  const fd = openRoot(path)
   try {
-    const store = openStore(fd, resolve(root), false)
-    if (!store) return
+    const store = openStore(fd,path,false)
+    if (!store) {
+      if (fs.lstatSync(join(path,marker.path),{throwIfNoEntry:false})) throw new Error(marker.message)
+      return
+    }
     try {
-      if (!fs.lstatSync(join(proc(store.state), `${store.key}.json`), {throwIfNoEntry:false})) return
+      if (!fs.lstatSync(join(proc(store.state),`${store.key}.json`),{throwIfNoEntry:false}) &&
+          !fs.lstatSync(join(path,marker.path),{throwIfNoEntry:false})) return
     } finally { fs.closeSync(store.state) }
   } finally { fs.closeSync(fd) }
   commitChanges(root, [])

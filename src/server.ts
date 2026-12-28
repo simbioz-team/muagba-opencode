@@ -8,6 +8,9 @@ import { runtimePaths } from "./shared/runtime-paths.ts"
 import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
+import { projectConfigurationProposal } from "./updates/project-configuration.ts"
+import { planFrame } from "./updates/frame.ts"
+import { withChecksSetup } from "./checks/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
 import { projectRoot, loadPolicy } from "./permissions"
@@ -28,14 +31,11 @@ import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { readTaskProgress } from "./task-progress"
 import {
-  greenKeys,
   looksLikeQuestion,
-  markGreen,
   recordGateFailure,
   runGate,
   shouldGateSession,
   treeState,
-  unmarkGreen,
 } from "./gate"
 
 type SessionMeta = {
@@ -156,26 +156,6 @@ export default Plugin.define({
       if (versionWarning) logEvent("version_warning", { text: versionWarning })
     } catch {
       // Проверка версии — отчёт, а не гейт.
-    }
-
-    // Файлы каркаса в проекте обновляются сами (ADR-0017): лаунчер, land,
-    // правила базы в AGENTS.md. Без этого обновление плагина не доезжало до
-    // проекта — так у narta остался ручной night-switch и не появился
-    // plugin-root. Скрипт сам берёт окно блокировки и молчит, если версия та же.
-    let syncReport = ""
-    try {
-      if (root === main || (!permissions && !projectPermissions)) {
-        const sync = await runScript(join(pluginRoot, "scripts", "template_sync.py"), {
-          cwd: root,
-          input: JSON.stringify({ cwd: root }),
-          env: { MUAGBA_PLUGIN_ROOT: pluginRoot, MUAGBA_PROJECT_DIR: root },
-          timeoutMs: 30_000,
-        })
-        syncReport = sync.stdout.trim()
-        if (syncReport) logEvent("template_sync", { text: syncReport })
-      }
-    } catch {
-      // Синхронизация каркаса — отчёт; сессия не должна из-за неё падать.
     }
 
     // Project data lives in .opencode; scripts can still be called with this env.
@@ -322,7 +302,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.transform((editor: any) => {
-      editor.add(configurationSetupTool(root, orchestrationDefinitions))
+      editor.add(configurationSetupTool(root, orchestrationDefinitions, withChecksSetup))
       editor.add({
         name: "muagba_models",
         description:
@@ -551,7 +531,7 @@ export default Plugin.define({
     })
 
     const gateBlocks = new Map<string, number>()
-    const gateHead = new Map<string, { head: string; green: boolean }>()
+    const gateHead = new Map<string, string>()
     const shells = new Map<string, Map<string, number>>()
     const gateAlways = process.env.MUAGBA_GATE_ALWAYS === "1"
     const gateStop = process.env.MUAGBA_GATE_STOP || ""
@@ -594,7 +574,13 @@ export default Plugin.define({
     const controller = new AbortController()
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
+      configuration: async () => projectConfigurationProposal(main,await listModels()),
+      frame: () => planFrame(main,pluginRoot),
     })
+    const showPermissionUpdate = (sessionID:string) => {
+      void notifyUpdate(sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
+    }
+    await ctx.session.hook("prompt", ({sessionID}) => showPermissionUpdate(sessionID))
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {
@@ -624,10 +610,6 @@ export default Plugin.define({
       const state = treeState(location)
 
       if (!gateAlways) {
-        if (greenKeys(location)[state.key]) {
-          logEvent("gate", { session_id: sessionID, decision: "cached", key: state.key.slice(0, 12) })
-          return
-        }
         const active = [...(shells.get(sessionID)?.values() ?? [])]
         if (event === "Stop" && active.some((started) => Date.now() - started < gateDeferMax * 1000)) {
           logEvent("gate", { session_id: sessionID, decision: "deferred", shells: active.length })
@@ -635,20 +617,18 @@ export default Plugin.define({
         }
         if (gateStop === "commit" && !meta.parentID) {
           const known = gateHead.get(sessionID)
-          if (known && known.head === state.head) {
-            if (!state.dirty && known.green) {
-              logEvent("gate", { session_id: sessionID, decision: "skipped_head" })
-              return
-            }
-            if (state.dirty) {
-              logEvent("gate", { session_id: sessionID, decision: "skipped_midtask" })
-              return
-            }
+          if (known && known === state.head && state.dirty) {
+            logEvent("gate", { session_id: sessionID, decision: "skipped_midtask" })
+            return
           }
         }
       }
 
       const result = await runGate(location, event, gateTimeoutMs, projectRunner)
+      if (result.skipped) {
+        logEvent("gate", {session_id:sessionID,decision:"skipped",reason:result.output.slice(-400)})
+        return
+      }
       const failure = result.ok ? undefined : recordGateFailure(location, result, state.head)
       const diagnostic = failure ? {
         output_tail: failure.outputTail.slice(-400),
@@ -673,13 +653,8 @@ export default Plugin.define({
         ...diagnostic,
       }
       logEvent("gate", record)
-      if (result.ok) {
-        markGreen(location, state.key)
-        gateHead.set(sessionID, { head: state.head, green: true })
-        return
-      }
-      unmarkGreen(location, state.key)
-      gateHead.set(sessionID, { head: state.head, green: false })
+      gateHead.set(sessionID, state.head)
+      if (result.ok) return
 
       const text = await lastAssistantText(sessionID)
       if (looksLikeQuestion(text)) {
@@ -739,7 +714,7 @@ export default Plugin.define({
             }
             sessions.set(data.sessionID, meta)
             if (!data.parentID && meta.location === root)
-              void notifyUpdate(data.sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
+              showPermissionUpdate(data.sessionID)
             logEvent("agent_start", {
               cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
@@ -843,17 +818,6 @@ export default Plugin.define({
               }
             } catch {
               // Version warning is best-effort.
-            }
-            try {
-              if (syncReport) {
-                await ctx.session.instructions.entry.put({
-                  sessionID: data.sessionID,
-                  key: "muagba-sync",
-                  value: `Каркас muagba обновлён в проекте:\n${syncReport}`,
-                })
-              }
-            } catch {
-              // Sync report is best-effort.
             }
             continue
           }

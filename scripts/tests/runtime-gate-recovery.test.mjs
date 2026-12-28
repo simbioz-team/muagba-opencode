@@ -13,6 +13,7 @@ import {promisify} from "node:util"
 import {managed} from "../../src/managed.ts"
 import {orchestration} from "../../src/orchestration.ts"
 import {runtimePaths} from "../../src/shared/runtime-paths.ts"
+import {runGate} from "../../src/gate.ts"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], {encoding: "utf8"}).trim()
 const scope = {task: "T", assignment: "A", run: "gate-recovery"}
@@ -108,7 +109,77 @@ async function stoppedWriter(t, f, sessionID) {
   return {child, closed}
 }
 
-test("completed gate is recoverable after a live common lock outlasts publication retries", {timeout: 16_000}, async t => {
+test("managed writer without a check cannot advance to checking",async t=>{
+  const f = await fixture(t,()=>assert.fail("missing gate must not run"))
+  git(f.worker,"rm","-q",".opencode/check.sh")
+  git(f.worker,"-c","user.name=test","-c","user.email=t@example.org","commit","-qm","remove script")
+  const sessionID="missing-check"
+  await f.plugin.complete(sessionID,f.start(sessionID))
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(attempt.status,"blocked")
+  assert.equal(attempt.gate,"no-check")
+})
+
+test("managed readiness runs the ready checks even when the turn would pass",async t=>{
+  const f = await fixture(t,()=>assert.fail("the old fixture script must not run"))
+  put(join(f.worker,".opencode/check.sh"),`if [ "\${1:-}" = --ready ] && [ -z "$MUAGBA_GATE_EVENT" ]; then
+    exit 9
+  fi
+  exit 0
+`)
+  git(f.worker,"add",".opencode/check.sh")
+  git(f.worker,"-c","user.name=test","-c","user.email=t@example.org","commit","-qm","ready check")
+  assert.equal((await runGate(f.worker,"SubagentStop",5000)).ok,true)
+  const sessionID="ready-fails"
+  await f.plugin.complete(sessionID,f.start(sessionID))
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(attempt.status,"blocked")
+  assert.equal(attempt.gateFailure.code,9)
+})
+
+test("a successful command cannot advance a worker if an ignored input changes during it",async t=>{
+  let release
+  const started = new Promise(resolve=>{ release=resolve })
+  const f = await fixture(t,(_req,res)=>release(res))
+  const exclude = git(f.worker,"rev-parse","--path-format=absolute","--git-path","info/exclude")
+  fs.appendFileSync(exclude,"\n.local\n")
+  put(join(f.worker,".local"),"first")
+  const sessionID="changed-input"
+  const completion=f.plugin.complete(sessionID,f.start(sessionID))
+  const response=await Promise.race([started,completion.then(()=>assert.fail("gate never started"))])
+  put(join(f.worker,".local"),"second")
+  response.end("checked")
+  await completion
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(git(f.worker,"status","--porcelain"),"")
+  assert.equal(attempt.status,"blocked")
+  assert.equal(attempt.gate,"inputs-changed")
+})
+
+test("a venv alias and generated Python test caches allow a stable gate result",async t=>{
+  const f = await fixture(t,(_req,res)=>{
+    put(join(f.worker,".pytest_cache/v/cache/lastfailed"),"{}")
+    put(join(f.worker,"__pycache__/example.pyc"),"generated")
+    res.end("checked")
+  })
+  const exclude = git(f.worker,"rev-parse","--path-format=absolute","--git-path","info/exclude")
+  fs.appendFileSync(exclude,"\n.venv/\n.pytest_cache/\n__pycache__/\n")
+  put(join(f.worker,".venv/lib/installed"),"dependency")
+  fs.symlinkSync("lib",join(f.worker,".venv/lib64"))
+  const sessionID="python-caches"
+  await f.plugin.complete(sessionID,f.start(sessionID))
+  const attempt=f.engine.worker(sessionID).attempt
+  assert.equal(attempt.status,"checking")
+  assert.equal(attempt.gate,"pass")
+  put(join(f.worker,".venv/lib/installed"),"changed after check")
+  assert.throws(()=>f.engine.control(scope,coordinator,"accept",{
+    step:step.id,attempt:attempt.number,evidence:"ready",
+  }),/changed since gate/)
+})
+
+for (const edit of ["none","after command","restored before publish"]) test(
+  `recovery handles inputs ${edit} after lock contention`,
+  {timeout: 16_000}, async t => {
   let signalGate
   const gateStarted = new Promise(resolve => { signalGate = resolve })
   let count = 0
@@ -116,6 +187,9 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
     count++
     signalGate(res)
   })
+  const exclude = git(f.worker,"rev-parse","--path-format=absolute","--git-path","info/exclude")
+  fs.appendFileSync(exclude,"\n.local\n")
+  put(join(f.worker,".local"),"first")
   const sessionID = "contention-worker"
   const info = f.start(sessionID)
   const completion = f.plugin.complete(sessionID, info).catch(error => error)
@@ -123,6 +197,7 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
   const {child, closed} = await stoppedWriter(t, f)
   assert.ok(existsSync(f.locations.commonLock))
   const lockSince = Date.now()
+  if (edit === "restored before publish") git(f.worker,"config","muagba.fixtureInput","different")
   reply.end("checked")
   // Deliberately keep both locks longer than the old retry budget.
   await delay(1900)
@@ -135,6 +210,8 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
   assert.equal(facts.attempt, claimed.number)
   assert.deepEqual(facts.owner, claimed.gateClaim.owner)
   assert.equal(facts.head, git(f.worker, "rev-parse", "HEAD"))
+  if (edit === "after command") put(join(f.worker,".local"),"second")
+  if (edit === "restored before publish") git(f.worker,"config","--unset","muagba.fixtureInput")
   child.stdin.end("continue")
   assert.deepEqual(await closed, [0, null])
   assert.ok(Date.now() - lockSince >= 1800)
@@ -146,8 +223,8 @@ test("completed gate is recoverable after a live common lock outlasts publicatio
     plugin.register({add: tool => { if (tool.name === "muagba_run") command = tool.execute }});
     await command({...${JSON.stringify(scope)}, action: "resume"}, {sessionID: ${JSON.stringify(coordinator)}});
   `], {cwd: f.root, timeout: 5000})
-  assert.equal(f.engine.worker(sessionID).attempt.status, "checking")
-  assert.equal(f.engine.worker(sessionID).attempt.gate, "pass")
+  assert.equal(f.engine.worker(sessionID).attempt.status, edit === "none" ? "checking" : "blocked")
+  assert.equal(f.engine.worker(sessionID).attempt.gate, edit === "none" ? "pass" : "inputs-changed")
   assert.equal(existsSync(receipt), false)
   assert.equal(count, 1)
 })

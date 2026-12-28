@@ -73,7 +73,7 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
         const decision = policy.layers && await resolveOperation(policy.layers, action,
           [args.join(" ") || "*"], role, options.connection)
         const text = policy.invalid ? "Ошибка конфигурации разрешений" : !decision ?
-          "Старая политика: base.yaml отсутствует" : JSON.stringify({mode, ...decision}, null, 2)
+          "Старая политика: многослойная база не включена" : JSON.stringify({mode, ...decision}, null, 2)
         await ctx.session.synthetic({sessionID, text, description:"Правила MUAGBA до проверки среды", resume:false})
       },
     })

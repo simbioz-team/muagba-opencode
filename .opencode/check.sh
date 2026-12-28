@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# Проверки самой MUAGBA; в каркас проекта не входят.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-if [ "${1:-}" = --event ] || [ "${1:-}" = --level ]; then
-    exec .venv/bin/python -m src.checks.workflow "$@"
+if [ ! -x .venv/bin/python ]; then
+    echo "Проверки MUAGBA: подготовьте окружение командой make setup" >&2
+    exit 2
 fi
-if [ -n "${MUAGBA_GATE_EVENT:-}" ] && [ -x .venv/bin/python ]; then
-    changed=()
-    if [ -f "${MUAGBA_GATE_CHANGED:-}" ]; then
-        changed=(--changed "$MUAGBA_GATE_CHANGED")
-    elif base=$(git merge-base HEAD origin/develop 2>/dev/null); then
-        changed=(--base "$base")
+
+case "${1:-}" in
+    --event|--level|--entry) exec .venv/bin/python -m src.checks.workflow "$@" ;;
+    --ready) entry=ready; shift ;;
+    *) entry=manual ;;
+esac
+if [ "$entry" = manual ] && [[ "${MUAGBA_GATE_EVENT:-}" = Stop || "${MUAGBA_GATE_EVENT:-}" = SubagentStop ]]; then
+    entry=turn
+fi
+comparison=()
+if [ "$entry" != manual ]; then
+    if [ -n "${MUAGBA_GATE_BASE:-}" ]; then
+        comparison=(--base "$MUAGBA_GATE_BASE")
+    elif [ -n "${MUAGBA_GATE_CHANGED:-}" ]; then
+        comparison=(--changed "$MUAGBA_GATE_CHANGED")
     fi
-    exec .venv/bin/python -m src.checks.workflow --event agent_turn_completed "${changed[@]}"
 fi
-for file in scripts/*.sh; do bash -n "$file"; done
-python3 - <<'PY'
-import json, pathlib, subprocess
-for name in subprocess.check_output(["git", "ls-files", "-z", "*.json"]).decode().split("\0"):
-    if name:
-        json.loads(pathlib.Path(name).read_text(encoding="utf-8"))
-PY
-python3 scripts/template_sync.py --check
-exec bash scripts/tests/run.sh
+exec .venv/bin/python -m src.checks.workflow --entry "$entry" "${comparison[@]}" "$@"
