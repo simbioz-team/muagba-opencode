@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Run an opt-in project's shell inside the assigned directory."""
+"""Run the project's shell inside the assigned directory while guards are on."""
 
 import json
 import os

@@ -85,7 +85,9 @@ test("project ask overrides session allow; always answers subsequent shell calls
   git("add", ".gitignore")
   git("-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "fixture")
   writeFileSync(join(directory, "fixture.txt"), "untracked\n")
-  writeFileSync(join(directory, ".muagba/manifest.json"), "{}")
+  writeFileSync(join(directory, ".muagba/manifest.json"), JSON.stringify({
+    muagbaVersion:"0.8.0",schemaVersions:{},managedFiles:{},
+  }))
   writeFileSync(join(directory, ".muagba/permissions/base.yaml"), `version: 1
 allow:
   - shell: "${guarded}"

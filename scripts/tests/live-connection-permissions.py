@@ -49,6 +49,9 @@ export default { id: base.id, async setup(ctx) {
           const shell = (await ctx.tool.list()).find(item => item.id === "shell")
           const result = await shell.execute(input, {...call, progress:async()=>{}, signal:new AbortController().signal})
           if (result.metadata?.exit !== undefined && result.metadata.exit !== 0) throw Error(JSON.stringify(result))
+        } else if (admission && action === "edit") {
+          for (const hook of before) await hook({sessionID, agent:"build", tool:"edit",
+            id:"edit-call", messageID:"edit-message", input:{path:resource}})
         } else if (admission && nested) {
           await ctx.permission.assert({sessionID, agent:"build", action, resources:[resource], save:[], ...origin})
           for (const hook of before) await hook({sessionID, agent:"build", tool:action,
@@ -149,7 +152,8 @@ def check_permissions(project, request, policy_version):
     call(a, "narta-agent_read", "agent after update")
     call(a, "narta-agent_read", "agent repeated")
     call(a, "shell", "mandatory deny", "git tag probe")
-    call(a, "shell", "branch checker veto", "git push origin HEAD:stable", admission=policy_version == 2)
+    call(a, "shell", "branch checker veto", "git push origin HEAD:stable", admission=True)
+    call(a, "shell", "native branch veto", "git push origin HEAD:stable")
     call(a, "fixture_day_blocked", "day profile deny")
     call(a, "fixture_profile", "day profile allows night-specific match")
     call(a, "identity_fixture_read", "bound identity allows")
@@ -174,7 +178,7 @@ def check_permissions(project, request, policy_version):
                 "mandatory deny": "deny", "day profile deny": "deny",
                 "day profile allows night-specific match": "allow", "owner default": "allow",
                 "bound identity allows": "allow", "replacement follows name": "allow",
-                "legacy rule denies": "deny", "branch checker veto": "deny"}
+                "legacy rule denies": "deny", "branch checker veto": "deny", "native branch veto": "deny"}
     if policy_version == 2:
         expected.update({"project denies without source": "deny", "all shell stages allowed": "allow",
                          "deny wins over ask": "deny"})
@@ -188,7 +192,8 @@ def check_permissions(project, request, policy_version):
 
 def check_switch(project, request, mode):
     session = request("POST", "session", {"title": "switch", "location": {"directory": str(project)},
-        "permissions": [{"action": "fixture_user", "resource": "*", "effect": "deny"}]})["id"]
+        "permissions": [{"action": "fixture_user", "resource": "*", "effect": "deny"},
+                        {"action": "read", "resource": ".env", "effect": "allow"}]})["id"]
     expected = {}
 
     def probe(action, effect, resource="*", admission=False):
@@ -220,6 +225,8 @@ def check_switch(project, request, mode):
             (state == "off") if decision == "once" else (state == "on")), (label, (project / "probe.log").read_text()[-500:])
 
     probe("legacy_fixture_remove", "deny")
+    probe("read", "deny", ".env")
+    probe("edit", "deny", ".opencode/permissions.json", admission=True)
     probe("shell", "deny", "git tag probe")
     probe("shell", "deny", "git push origin HEAD:stable", admission=True)
     agent_switch("off", "reject")
@@ -234,11 +241,15 @@ def check_switch(project, request, mode):
         probe("fixture_day_blocked", "allow")
         probe("fixture_project_denied", "allow")
         probe("fixture_user", "deny")
+        probe("read", "allow", ".env")
+        probe("edit", "allow", ".opencode/permissions.json", admission=True)
         probe("narta_read", "allow")
         probe("shell", "allow", "git tag probe")
         probe("shell", "allow", "git push origin HEAD:stable", admission=True)
     finally:
         switch("on")
+    probe("read", "deny", ".env")
+    probe("edit", "deny", ".opencode/permissions.json", admission=True)
     probe("legacy_fixture_remove", "deny")
     probe("shell", "deny", "git tag probe")
     probe("shell", "deny", "git push origin HEAD:stable", admission=True)
@@ -324,7 +335,7 @@ def serve(project, root, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--policy-version", choices=["1", "2"], default="1")
+    parser.add_argument("--policy-version", choices=["1", "2"], default="2", help="Input format; runtime always V2")
     policy_version = int(parser.parse_args().policy_version)
     repo = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="muagba-live-permissions-") as directory:
@@ -388,7 +399,7 @@ def main():
             check_switch(project, night, "night")
         assert not subprocess.check_output(
             ["git", "-C", str(project), "status", "--short", "--", *tracked])
-        print(f"PASS: policy V{policy_version}; parallel isolated day/night OpenCode, including a night child; "
+        print(f"PASS: V2 runtime, input v{policy_version}; parallel isolated day/night OpenCode, including a night child; "
               f"{result}; tracked config unchanged")
 
 

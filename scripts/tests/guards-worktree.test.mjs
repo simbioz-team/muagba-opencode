@@ -42,7 +42,7 @@ test("guard switch requires a fresh owner decision, including while off", async 
   assert.equal(evaluate("guards on","ask"),"allow")
   assert.equal(evaluate("guards on"),"ask")
   assert.equal(count,2)
-  for (const command of ["./.opencode/guards on && pwd","python3 scripts/guards_switch.py on"]) {
+  for (const command of ["./.opencode/guards on && pwd","python3 scripts/guards_switch.py on","pwd && guards on"]) {
     assert.equal(evaluate(command),"ask")
     assert.equal(guardShell({command,cwd:root},root,repo),false)
   }

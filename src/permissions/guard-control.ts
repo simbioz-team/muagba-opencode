@@ -25,7 +25,7 @@ function requestsSwitch(event: any) {
   const command = event.tool === "shell" ? event.input?.command :
     event.action === "shell" && event.resources?.length === 1 ? event.resources[0] : undefined
   return typeof command === "string" && (guardCommand(command) ||
-    /(?:\.opencode\/guards|guards_switch\.py)["']?\s+["']?(?:on|off)\b/.test(command))
+    /(?:\bguards|guards_switch\.py)["']?\s+["']?(?:on|off)\b/.test(command))
 }
 
 export function policyHook(root: string, hook: (event: any) => unknown) {

@@ -4,7 +4,9 @@ import { createHash } from "node:crypto"
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gitDirectory, loadPolicy, projectPython, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
+import { gitDirectory, projectPython, roleRules, inspectionCommand, checkCommand, mergeRules, needsApproval, nightGrant, shellRecheck, verifyInvocation } from "../../src/permissions.ts"
+import {loadProjectPolicy} from "../../src/permissions/project-policy.ts"
+const loadPolicy = root => loadProjectPolicy(root).grants
 import { shellRule } from "../../src/policy.ts"
 import {runGate} from "../../src/gate.ts"
 

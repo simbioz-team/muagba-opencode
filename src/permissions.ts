@@ -69,7 +69,7 @@ type Profile = {
   docker?: string[]; readBranches?: string[]; chmod?: boolean; checkArgs?: boolean; tmpFiles?: boolean
 }
 export type Policy = {
-  version: 1; profiles: Profile[]; launchers?: Record<string,string>; auditShellRechecks?: boolean
+  profiles: Profile[]; launchers?: Record<string,string>; auditShellRechecks?: boolean
   worktreeCheckSha256?: string
 }
 
@@ -96,19 +96,15 @@ export function projectRoot(root: string) {
   } catch { return root }
 }
 
-// Only the canonical checkout supplies policy. A task branch cannot opt itself in.
-export function loadPolicy(main: string): Policy | undefined {
-  const file = join(main, ".opencode", "permissions.json")
-  if (!existsSync(file)) return
-  if (realpathSync(file) !== file) throw new Error("permissions.json: symlink")
-  const p = JSON.parse(readFileSync(file, "utf8"))
-  if (p.version !== 1 || !Array.isArray(p.profiles)) throw new Error("Expected permissions v1 profiles")
+export function validateProfiles(main: string, p: Policy): Policy {
+  if (!Array.isArray(p.profiles)) throw new Error("Expected permission profiles")
   if (p.worktreeCheckSha256 !== undefined && (typeof p.worktreeCheckSha256 !== "string" ||
       !/^[a-f0-9]{64}$/.test(p.worktreeCheckSha256)))
     throw new Error("worktreeCheckSha256: expected a lowercase SHA-256 digest")
   if (p.auditShellRechecks !== undefined && typeof p.auditShellRechecks !== "boolean")
     throw new Error("auditShellRechecks: expected boolean")
-  p.launchers = Object.create(null)
+  const launchers: Record<string,string> = Object.create(null)
+  p.launchers = launchers
   for (const profile of p.profiles) {
     if (profile.unittestRoots !== undefined && (!Array.isArray(profile.unittestRoots) ||
         profile.unittestRoots.some((s:unknown) => typeof s !== "string" ||
@@ -148,7 +144,7 @@ export function loadPolicy(main: string): Policy | undefined {
     for (const cmd of profile.checks ?? []) {
       if (cmd.startsWith("./")) {
         const executable = cmd.split(" ")[0]
-        p.launchers[executable] = digest(main,executable)
+        launchers[executable] = digest(main,executable) ?? ""
       } else if (!legacy.checks.includes(cmd)) {
         throw new Error("checks: use a project launcher starting with ./")
       }

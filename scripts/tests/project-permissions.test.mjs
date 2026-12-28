@@ -7,7 +7,7 @@ import { test } from "node:test"
 import { parse, stringify } from "yaml"
 import * as launch from "../../src/permissions/launch-profile.ts"
 import { PLUGIN_ROOT } from "../../src/config.ts"
-import { createPermissionHooks } from "../../src/permission-hooks.ts"
+import { createPermissionHooks } from "../../tests/fixtures/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
@@ -580,7 +580,8 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   config.tools.writes.push("fixture_write")
   config.deferAtNight.push("fixture_interactive")
   writeFileSync(file, stringify(config))
-  const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
+  cpSync(join(PLUGIN_ROOT,"tests/fixtures"),join(other,"tests/fixtures"),{recursive:true})
+  const {createPermissionHooks: create} = await import(join(other,"tests/fixtures/permission-hooks.ts"))
   const {loadLayers: copiedLayers} = await import(join(src,"permissions/layers.ts"))
   mkdirSync(join(other,".muagba/permissions"),{recursive:true})
   writeFileSync(join(other,".muagba/permissions/base.yaml"),"version: 1\n")
