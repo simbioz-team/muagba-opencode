@@ -18,6 +18,7 @@ import { permissionDocument, readPermissionRules, resetPermissionArrays } from "
 import type { Rule } from "../permissions.ts"
 import { changeWrites, commitChanges, isLegacyMcpPolicy, isPermissionLayer, readSafe, readSafeImage, type Change } from "../configuration/update-store.ts"
 import type { FramePlan } from "../updates/frame.ts"
+import { checkOrchestration } from "../orchestration/configuration.ts"
 
 export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean; projectMode?:ProfileMode}[]
 export type Supply = {
@@ -157,6 +158,7 @@ export function resetPlan(root:string,supply:Supply,linked=false) {
     fingerprint:hash(updated.slice(array.start,array.end))}
   stage(config,updated)
   if (!linked) {
+    checkOrchestration(root)
     const general=readGeneralConfiguration(root)
     if (general && (general.value.mechanisms as {permissions?:string}|undefined)?.permissions!=="layered")
       stage(generalConfig,writeOverrideValue(readSafe(root,generalConfig)??"",["mechanisms","permissions"],"layered",generalConfig))
@@ -356,8 +358,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       try {
         if (!proposal) throw new Error("Список файлов конфигурации недоступен")
         const project = planConfigurationUpdate(root,supply.version,proposal)
-        if (previous?.version !== supply.version || project.changes.some(changeWrites))
-          for (const item of proposal.missing ?? []) block(item.path,item.reason)
+        for (const item of proposal.missing ?? [])
+          if (previous?.version !== supply.version || project.changes.some(changeWrites) || item.path.startsWith(".muagba/orchestration/"))
+            block(item.path,item.reason)
         if (project.changes.some(changeWrites)) {
           for (const change of project.changes) {
             const existing = managed.get(change.path)

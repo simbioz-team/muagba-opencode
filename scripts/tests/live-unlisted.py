@@ -38,7 +38,9 @@ with tempfile.TemporaryDirectory() as tmp:
     plugin.mkdir()
     (plugin / "package.json").write_text('{"name":"probe","type":"module","exports":"./server.mjs"}')
     probe = live["PROBE"].replace("__BASE_SERVER__", json.dumps((repo / "src/server.ts").as_uri()))
-    probe = probe.replace('"python3 probe.py"].includes', '"fixturecli inspect", "fixturecli list"].includes')
+    probe = probe.replace('"python3 probe.py"].includes',
+                          '"fixturecli inspect", "fixturecli list", "rg version sample", "rg version sample | head -1"].includes')
+    (project / "sample").write_text("version: 1\n")
     # Use a harmless real executable with a new name, entirely inside the fixture.
     binary = project / "fixturecli"
     binary.write_text("#!/bin/sh\necho ran >> runs\n")
@@ -49,12 +51,16 @@ with tempfile.TemporaryDirectory() as tmp:
           await ctx.permission.assert({sessionID, agent:"build", action, resources:["*"], save:[],
             source:{type:"tool",id:"admission-call",messageID:"admission-message"}})''')
     (plugin / "server.mjs").write_text(probe)
-    (project / "opencode.jsonc").write_text(json.dumps({"plugins": [str(plugin)]}))
+    template = (repo / "template/opencode.jsonc").read_text()
+    (project / "opencode.jsonc").write_text(json.dumps({"plugins": [str(plugin)]})[:-1] + ",\n" +
+                                           template[template.index('"permissions"'):template.index('  ],')+3] + "}")
     for run in range(2):
         with live["serve"](project, root / str(run), "day", register=True, bin_dir=project) as api:
             session = api("POST", "session", {"location": {"directory": str(project)}})
             sid = session["id"]
             path = f"permission/saved?projectID={session['projectID']}"
+            check("shell", "rg version sample")
+            check("shell", "rg version sample | head -1")
             if not run:
                 for answer in ("reject", "once", "always"):
                     check("shell", "fixturecli inspect", answer)

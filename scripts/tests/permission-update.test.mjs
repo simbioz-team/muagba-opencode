@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import {tmpdir} from "node:os"
 import {join,resolve} from "node:path"
@@ -12,7 +13,7 @@ import {initializeProjectConfiguration,readProjectManifest} from "../../src/conf
 import {planFrame} from "../../src/updates/frame.ts"
 import {projectConfigurationProposal} from "../../src/updates/project-configuration.ts"
 import {generalConfiguration,mechanisms} from "../../src/configuration/general.ts"
-import {readOrchestrationSettings} from "../../src/orchestration/configuration.ts"
+import {checkOrchestration,orchestrationDefinitions,readOrchestrationSettings} from "../../src/orchestration/configuration.ts"
 import {checksConfigurationDefinitions} from "../../src/checks/setup.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
 import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
@@ -256,6 +257,51 @@ test("unregistered managed mode with no eligible route cannot activate automatic
   assert.equal(readSafe(root,".muagba/manifest.json"),null)
   assert.equal(readSafe(root,".muagba/config.yaml"),source)
   assert.equal(mechanisms(root),undefined)
+})
+
+test("pull restoring an old manifest: verify detached defaults, repair by consent and keep overrides",t=>{
+  const {root,write,supply} = fixture(t)
+  initializeProjectConfiguration(root,supply.version,[generalConfiguration])
+  const manifest = ".muagba/manifest.json"
+  const prior = readSafe(root,manifest)
+  const git = (cwd,...args)=>execFileSync("git",["-c","user.name=Test","-c","user.email=test@example.org",
+    "-c","commit.gpgSign=false",...args],{cwd})
+  const upstream = join(root,"../upstream")
+  git(root,"init","-q")
+  git(root,"commit","-qm","initial","--allow-empty")
+  git(root,"clone","-q",root,upstream)
+  fs.mkdirSync(join(upstream,".muagba"))
+  fs.writeFileSync(join(upstream,manifest),prior)
+  git(upstream,"add",manifest)
+  git(upstream,"commit","-qm","old manifest")
+  fs.unlinkSync(join(root,manifest))
+  for (const d of orchestrationDefinitions()) {
+    fs.mkdirSync(join(root,".muagba/defaults/orchestration"),{recursive:true})
+    write(".muagba/defaults/"+d.path,d.defaults)
+  }
+  git(root,"pull","-q","--ff-only",upstream,"HEAD")
+  fs.mkdirSync(join(root,".muagba/orchestration"),{recursive:true})
+  const owner = "managed: false\nmaxPlanSteps: 23\n"
+  write(".muagba/orchestration/config.yaml",owner)
+  assert.equal(readOrchestrationSettings(root).maxPlanSteps,23)
+  assert.throws(()=>checkOrchestration(root),/восстановите регистрацию/)
+  const configuration = projectConfigurationProposal(root,[])
+  const plan = updatePlan(root,{...supply,configuration})
+  assert.match(plan.details().join("\n"),/Восстановить регистрацию .*routing.yaml/)
+  assert.ok(!plan.automaticRows.some(r=>r.path===manifest))
+  const routing = ".muagba/defaults/orchestration/routing.yaml"
+  const original = readSafe(root,routing)
+  write(routing,original+"# changed\n")
+  assert.throws(()=>readOrchestrationSettings(root),/отличается от поставки/)
+  assert.throws(()=>projectConfigurationProposal(root,[]),/отличается от поставки/)
+  write(routing,original)
+  plan.commit(false,new Set(plan.display().filter(r=>r.label==="Конфигурация MUAGBA")))
+  checkOrchestration(root)
+  assert.equal(readSafe(root,".muagba/orchestration/config.yaml"),owner)
+  assert.equal(readProjectManifest(root).schemaVersions["orchestration/routing.yaml"],1)
+  write(".muagba/config.yaml","mechanisms:\n  orchestration: managed\n")
+  assert.throws(()=>checkOrchestration(root),/маршрутизация/)
+  assert.ok(projectConfigurationProposal(root,[]).missing.some(x=>x.path.endsWith("routing.yaml")))
 })
 
 test("registered managed mode without a project profile is not activated by a blind install",t=>{

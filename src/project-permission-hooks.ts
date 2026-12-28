@@ -57,6 +57,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
+  const shellTemplate = options.template?.filter(rule => rule.action === "shell")
   const branchChecker = join(pluginRoot, "scripts", "branch_policy.py")
   const admitted = new Map<string, true | ReadonlySet<string>>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
@@ -93,7 +94,7 @@ export async function registerProjectPermissions(ctx: any, options: {
         (integration?.effect === "ask" && integration.authoritative)) return "ask"
     return explicit ?? integration?.effect
   }
-  async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
+  async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string) {
     const projectRule = projectRuleEffect(policy, tool)
 
     const {subjects, stages, complete} = shellRequest(resources)
@@ -106,7 +107,15 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Rules for the unsplit command can restrict it, but only decisions for
     // individual, reliably identified stages can authorize the entire call.
     const bySubject = new Map(decisions)
-    return complete && stages.every(stage => (bySubject.get(stage) ?? fallback) === "allow") ? "allow" : "ask"
+    return complete && stages.every(stage => {
+      const decision = bySubject.get(stage)
+      if (decision) return decision === "allow"
+      if (fallback === "allow") return true
+      // Only a specific, installed shell grant can fill a daytime gap.
+      // The global OpenCode wildcard is not a grant for unknown programs.
+      const rule = agent === "build" && !isNight && !policy.grants && shellTemplate && shellRule(stage,shellTemplate)
+      return !!rule && rule.resource !== "*" && rule.effect === "allow"
+    }) ? "allow" : "ask"
   }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
@@ -114,8 +123,8 @@ export async function registerProjectPermissions(ctx: any, options: {
   // The guard can omit ordinary layer matches. Read the underlying connection
   // for consent, not the policy file name or the saved expected fingerprint.
   const resolveBinding = options.monitor?.connection ?? connection
-  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean) {
-    if (tool === "shell") return {effect:await resolveShell(tool,resources,fallback,isNight)}
+  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string) {
+    if (tool === "shell") return {effect:await resolveShell(tool,resources,fallback,isNight,agent)}
     const explicit = projectRuleEffect(policy,tool)
     if (explicit === "deny") return {effect:explicit}
     const guard = await connection?.(tool,resources)
@@ -196,7 +205,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     const grant = roleFallback(event.agent,tools.writes.includes(tool) ? "edit" : tool,[target],isNight,cwd)
     if (grant === "deny") return deny(`действие запрещено для роли ${event.agent}: роль работает только на чтение. Передайте изменение исполнителю через координатора.`)
     const base = baseEffect(tool,[resource],isNight,grant,layer)
-    const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight)
+    const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight,event.agent)
     let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}. Проверьте /muagba-base/permission-explain и передайте владельцу запрос на изменение правила.`)
     if (command !== undefined && cwd !== undefined && mentionsPublication(command)) {
@@ -292,7 +301,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       return
     }
     const base = baseEffect(event.action,resources,isNight,grant,layer)
-    const {effect:decision,binding} = await resolveEffect(event.action, resources, base, isNight)
+    const {effect:decision,binding} = await resolveEffect(event.action, resources, base, isNight,event.agent)
     if (event.action === "shell" && resources.some(mentionsPublication)) {
       const branch = await evaluateBranchPolicy(branchChecker, resources, {cwd:root})
       if (branch?.decision === "deny") {

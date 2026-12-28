@@ -477,6 +477,10 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     permission:{hook:(_name, fn) => {hooks.evaluate = fn}, assert:async event => prompts.push(event)},
   }, {
     root, main:root, pluginRoot:PLUGIN_ROOT, policy,
+    template:[{action:"*",resource:"*",effect:"allow"},
+      {action:"shell",resource:"rg *",effect:"allow"},
+      {action:"shell",resource:"rg *--pre*",effect:"ask"},
+      {action:"shell",resource:"head *",effect:"allow"}],
     night:id => id === "day-root" ? false : night.isNight(id),
     defer:(action, resources, sessionID) => deferred.push({action, resources, sessionID}),
   })
@@ -520,6 +524,14 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     hooks["execute.before"]({sessionID, tool:"shell", input:{command}, ...source})
   await before("day-root", "fixture alpha && fixture beta")
   assert.equal(prompts.length, 0)
+  const build = {agent:"build"}
+  assert.equal(await evaluate("day-root",["rg term src | head -1"],build),"allow")
+  assert.equal(await evaluate("day-root",["rg term src | fixture unknown"],build),"ask")
+  assert.equal(await evaluate("day-root",["rg --pre command src"],build),"ask")
+  assert.equal(await evaluate("day-root",["rg term src | fixture blocked"],build),"deny")
+  assert.equal(await evaluate("day-root",["rg term src"],build,"ask"),"ask")
+  assert.equal(await evaluate("day-root",["rg term src"],{agent:"researcher"}),"ask")
+  assert.equal(await evaluate("night-root",["rg term src"],build),"deny")
   await before("day-root", "fixture alpha && fixture unknown")
   assert.deepEqual(prompts.map(event => event.resources), [["fixture alpha && fixture unknown"]])
   assert.equal(await evaluate("day-root", ["fixture unknown"], {source}), "allow")
