@@ -197,12 +197,18 @@ def session(env, project, plugin, steps, phase, *, dismiss_update=False):
         # plugin source changes at upgrade, and Git restores it on rollback.
         if dismiss_update:
             with live_project(model_env, project, phase) as (api, sid):
+                # Settle the update notice before starting the fixture dialogue.
+                # A notice inserted during generation can restart the model turn.
                 with ThreadPoolExecutor() as pool:
-                    api("POST", f"session/{sid}/prompt", {"text": phase})
-                    pending = pool.submit(api, "POST", f"experimental/session/{sid}/wait")
+                    pending = pool.submit(api, "POST", f"session/{sid}/command",
+                                          {"name": UPDATE, "text": "offer"})
                     form = update_form(api, sid, "Обновить управляемые файлы проекта?")
                     answer_form(api, sid, form, "cancel")
                     pending.result()
+                WAIT(lambda: "Обновление не применено." in json.dumps(
+                    api("GET", f"session/{sid}/inbox"), ensure_ascii=False), "cancelled update notice")
+                api("POST", f"session/{sid}/prompt", {"text": phase})
+                api("POST", f"experimental/session/{sid}/wait")
         else:
             run(model_env, project, "opencode", "run", "--standalone", "--auto", phase, timeout=50)
     verify_plugin(runtime_root, plugin, phase)
