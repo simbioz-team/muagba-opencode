@@ -303,6 +303,23 @@ def touches_remote(seg: list[str]) -> bool:
         tool == "gh" and rest[:1] == ["pr"] and rest[1:2] in (["create"], ["merge"]))
 
 
+def is_plain_read(cmd: str) -> bool:
+    """Prove common reads are not publications without probing Git or GitHub."""
+    # Do not rely on shlex to classify dynamic arguments, shell code or wrappers.
+    if any(char in cmd for char in "$`\\#\r\n\0*?[]{}~"):
+        return False
+    try:
+        segs, ops = split(cmd)
+    except ValueError:
+        return False
+    if ops or len(segs) != 1:
+        return False
+    words = segs[0]
+    return (words[:3] == ["gh", "run", "list"] or words[0] == "cat"
+            or (words[0] == "rg" and all(not arg.startswith("-") or re.fullmatch(r"-[nilsvwxF]+", arg)
+                                        for arg in words[1:])))
+
+
 def legacy_push(segs: list[list[str]], cwd: str | None, absent_cwd: str | None) -> dict | None:
     # Only replace the removed native deny. Do not activate template branch
     # patterns, delivery rules or Git's push probe for an unconfigured project.
@@ -389,6 +406,9 @@ def judge(cmd: str, cwd: str | None) -> dict | None:
 def main() -> None:
     data = json.load(sys.stdin)
     cmd = (data.get("tool_input") or {}).get("command") or ""
+    if data.get("classify_read") is True:
+        print(json.dumps({"plain_read": is_plain_read(cmd)}))
+        return
     result = judge(cmd, data.get("cwd"))
     if result:
         print(json.dumps(result, ensure_ascii=False))

@@ -183,8 +183,18 @@ function runPolicy(script: string, input: string, cwd: string,
   })
 }
 
-export function isPublicationCommand(command: string): boolean {
+export function mentionsPublication(command: string): boolean {
   return rx.publication.test(command)
+}
+
+export async function requiresBranchPolicy(policy: string, command: string, cwd: string) {
+  if (!mentionsPublication(command)) return false
+  const result = await runPolicy(policy, JSON.stringify({
+    classify_read: true, tool_input: { command }, cwd,
+  }), cwd)
+  // An old, unavailable or inconclusive checker must keep the previous guard.
+  try { return result.code !== 0 || JSON.parse(result.stdout)?.plain_read !== true }
+  catch { return true }
 }
 
 // The live hook passes the whole shell command to the single validator.
@@ -197,7 +207,7 @@ export async function evaluateBranchPolicy(
   if (!existsSync(policy)) return null
   let best: PolicyDecision | null = null
   const parts = options.command === undefined ? resources.flatMap(r => shellParts(r) ?? [r]) : [options.command]
-  const publication = parts.some(isPublicationCommand)
+  const publication = parts.some(mentionsPublication)
   for (const resource of parts) {
     const command = options.command === undefined ? resource.replace(/ +2>&1$/, "") : resource
     const result = await runPolicy(
