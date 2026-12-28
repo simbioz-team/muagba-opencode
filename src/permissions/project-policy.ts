@@ -10,7 +10,7 @@ import { fallbackOffset, permissionMatches } from "../policy.ts"
 
 export type ProjectPolicy = ProjectPermissions & { grants?: Policy }
 
-// Profiles are an input format, never a choice of runtime or sandbox.
+// Profiles are an input format, never a choice of runtime.
 export function loadProjectPolicy(main: string): ProjectPolicy {
   const raw = readPolicyFile(join(main, permissionsFile))
   const empty: ProjectPermissions = {version:2, allow:[], ask:[], deny:[]}

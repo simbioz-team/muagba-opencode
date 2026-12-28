@@ -156,7 +156,7 @@ export default Plugin.define({
 
     // Project data lives in .opencode; scripts can still be called with this env.
     await ctx.shell.hook("create.before", (event: any) => {
-      if (!projectPermissions) guardShell(event, root, pluginRoot)
+      guardShell(event, root, pluginRoot)
       event.env.MUAGBA_PLUGIN_ROOT = pluginRoot
       event.env.MUAGBA_PROJECT_DIR = root
       event.env.MUAGBA_DIR = agentDir(root)
@@ -547,10 +547,9 @@ export default Plugin.define({
         )
       }).catch(() => undefined) // An audit write cannot affect authorization.
     }
-    let projectRunner: Awaited<ReturnType<typeof registerProjectPermissions>> | undefined
     if (projectPermissions) {
       try {
-        projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
+        await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
           checks: operationChecks(pluginRoot,root),
           nativeShellAssertion:true,
           night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
@@ -596,7 +595,7 @@ export default Plugin.define({
 
     const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
       if (guardsOff(location)) return
-      if (invalidPolicy || (projectPermissions && (!projectRunner || location !== root))) return
+      if (invalidPolicy || location !== root) return
       const event = meta.parentID ? "SubagentStop" : "Stop"
       const state = treeState(location)
 
@@ -615,7 +614,7 @@ export default Plugin.define({
         }
       }
 
-      const result = await runGate(location, event, gateTimeoutMs, projectRunner)
+      const result = await runGate(location, event, gateTimeoutMs)
       if (result.skipped) {
         logEvent("gate", {session_id:sessionID,decision:"skipped",reason:result.output.slice(-400)})
         return

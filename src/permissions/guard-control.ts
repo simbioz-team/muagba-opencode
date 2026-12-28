@@ -1,8 +1,7 @@
 import { join, resolve } from "node:path"
 import { whenGuarded } from "../config.ts"
 
-// Only a standalone switch may use the plugin's fixed entry point. Never run
-// checkout-provided shell code outside the project sandbox.
+// Only a standalone switch may use the plugin's fixed entry point.
 export function guardCommand(command: unknown) {
   return typeof command === "string" &&
     /^(?:(?:bash[ \t]+)?(?:\.\/)?\.opencode\/)?guards[ \t]+(?:off|on)$/.test(command.trim())

@@ -1,9 +1,6 @@
 import { guardsOff } from "./config.ts"
-import { guardShell, policyHook } from "./permissions/guard-control.ts"
-import { execFileSync } from "node:child_process"
-import { existsSync, realpathSync, statSync } from "node:fs"
-import { isAbsolute, join } from "node:path"
-import { runScript, type RunOptions } from "./adapter.ts"
+import { policyHook } from "./permissions/guard-control.ts"
+import { join } from "node:path"
 import { evaluateBranchPolicy, mentionsPublication, shellParts, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
@@ -61,10 +58,9 @@ export async function registerProjectPermissions(ctx: any, options: {
   const admitted = new Map<string, true | ReadonlySet<string>>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
-  const common = root === main ? undefined : join(main, ".git")
   // Policy inputs themselves are always owner-only, independent of additional managed paths.
   const settings = [permissionsFile, protectedPathFile, ...managed.files,
-    ...(common ? managed.linkedFiles : managed.mainFiles)].map(path => join(root, path))
+    ...(root !== main ? managed.linkedFiles : managed.mainFiles)].map(path => join(root, path))
   const settingsDirs = [connectionPolicyDir, legacyMcpPolicyDir, installedPolicyDir,
     ...managed.directories].map(path => join(root, path))
   const managedSettings = (path: string) => settings.includes(path) || settingsDirs.some(dir => isInside(dir, path))
@@ -128,13 +124,6 @@ export async function registerProjectPermissions(ctx: any, options: {
     const identity = "identity" in current && typeof current.identity === "string" ? current.identity : undefined
     return {effect, binding:{identity, source:current.source, effect:current.effect}}
   }
-  // Extra runtimes are provisioned by the OpenCode service owner, never by
-  // a task checkout. This is for installed tools and dependencies, not credentials.
-  const runtimePaths: unknown = JSON.parse(process.env.MUAGBA_SANDBOX_READONLY ?? "[]")
-  if (!Array.isArray(runtimePaths) || runtimePaths.some(path => typeof path !== "string" ||
-      !isAbsolute(path) || realpathSync(path) !== path || !statSync(path).isDirectory() ||
-      isInside(path, root) || isInside(path, main) || isInside(root, path)))
-    deny("проверьте MUAGBA_SANDBOX_READONLY в окружении сервиса")
 
   await ctx.session.hook("prompt", async (event: any) => {
     if (guardsOff(root)) return
@@ -307,33 +296,4 @@ export async function registerProjectPermissions(ctx: any, options: {
     return !!approved
   }
   await ctx.permission.hook("evaluate", policyHook(root, options.monitor?.evaluate(evaluate) ?? evaluate))
-
-  const launcher = join(pluginRoot, "scripts", "project-sandbox.py")
-  const sandboxEnvironment = (directory: string, shell: string) => {
-    const cwd = scopedPath(root, directory)
-    if (realpathSync(cwd) !== cwd) deny("невозможно подтвердить рабочий каталог")
-    if (common) {
-      const detected = execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        { encoding: "utf8", timeout: 3000 }).trimEnd()
-      if (detected !== common) deny("Git-дерево изменилось")
-    }
-    return {
-      MUAGBA_SANDBOX_ROOT: root,
-      MUAGBA_SANDBOX_SHELL: shell,
-      MUAGBA_SANDBOX_READONLY: JSON.stringify(runtimePaths),
-      MUAGBA_SANDBOX_RUNTIME_PATHS: JSON.stringify(settingsDirs.filter(existsSync)),
-      MUAGBA_SANDBOX_PROTECTED: JSON.stringify([...new Set([...protectedFiles, ...settings.filter(existsSync)])]),
-      MUAGBA_SANDBOX_GIT_COMMON: common,
-    }
-  }
-  await ctx.shell.hook("create.before", (event: any) => {
-    if (guardShell(event, root, pluginRoot)) return
-    if (guardsOff(root)) return
-    Object.assign(event.env, sandboxEnvironment(event.cwd, event.shell))
-    event.shell = launcher
-  })
-  return (script: string, options: RunOptions) => guardsOff(root) ? runScript(script, options) : runScript(launcher, {
-    ...options, args: [script, ...(options.args ?? [])],
-    env: { ...options.env, ...sandboxEnvironment(options.cwd, "/bin/bash") },
-  })
 }

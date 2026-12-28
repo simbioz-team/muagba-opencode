@@ -71,7 +71,7 @@ def test_legacy_hook_and_setup_registry_are_checked_for_the_files_they_consume()
     assert {"documentation", "question-bank"} <= set(
         select_checks(configuration, "merge_to_develop", ["scripts/setup_state.py"]),
     )
-    for path in ("night/base.json", "template/.opencode/opencode-night", "scripts/project-sandbox.py"):
+    for path in ("night/base.json", "template/.opencode/opencode-night", "scripts/guards_switch.py"):
         assert "node-tests" in select_checks(configuration, "merge_to_develop", [path])
     assert "python-tests" in select_checks(configuration, "merge_to_develop", ["template/.opencode/land"])
     assert "shell-and-hooks" in select_checks(configuration, "merge_to_develop", ["package.json"])

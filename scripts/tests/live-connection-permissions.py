@@ -42,9 +42,10 @@ export default { id: base.id, async setup(ctx) {
       try {
         const origin = nested ? {source:{type:"tool",id:"probe-call",messageID:"probe-message"},
                                  metadata:{input:{label}}} : {}
-        if (admission && ["guards off", "guards on", "./.opencode/guards off", "./.opencode/guards on"].includes(resource)) {
+        if (admission && ["guards off", "guards on", "./.opencode/guards off", "./.opencode/guards on",
+                          "python3 probe.py"].includes(resource)) {
           const input = {command:resource}
-          const call = {sessionID, agent:"build", tool:"shell", id:"switch-call", messageID:"switch-message", input}
+          const call = {sessionID, agent:"build", tool:"shell", id:crypto.randomUUID(), messageID:"probe-message", input}
           for (const hook of before) await hook(call)
           const shell = (await ctx.tool.list()).find(item => item.id === "shell")
           const result = await shell.execute(input, {...call, progress:async()=>{}, signal:new AbortController().signal})
