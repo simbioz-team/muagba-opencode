@@ -1,8 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { Configuration, ConfigurationValue } from "./reader.ts"
 
-const privateFields = new Set(["command","env","input","inputs","secret","secrets","token","credentials","cwd"])
-
 function mapping(value:ConfigurationValue|undefined): Configuration|undefined {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) return value
 }
@@ -19,12 +17,13 @@ function shown(value:ConfigurationValue|undefined): string {
   return "значение скрыто"
 }
 
-export function effectiveChanges(before: Configuration, after: Configuration) {
+export function effectiveChanges(before: Configuration, after: Configuration,
+  redact?: (path: readonly string[]) => boolean) {
   const lines: string[] = []
   function compare(a: ConfigurationValue|undefined,b: ConfigurationValue|undefined,path: string[]) {
     if (isDeepStrictEqual(a,b)) return
     const name = path.join(".")
-    if (path.some(part=>privateFields.has(part))) {
+    if (redact?.(path)) {
       lines.push(`${name}: изменилось; содержимое скрыто`)
       return
     }

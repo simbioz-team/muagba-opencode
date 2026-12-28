@@ -16,6 +16,9 @@ export function checksConfigurationDefinitions(): ConfigurationDefinition[] {
     path: `checks/${name}.yaml`,
     defaults: read(`./defaults/${name}.yaml`),
     schema: schema.$defs[name],
+    ...(name === "checks" ? {
+      redactDetails: (path: readonly string[]) => path.length === 2 && ["command","inputs"].includes(path[1]),
+    } : {}),
   }))
 }
 

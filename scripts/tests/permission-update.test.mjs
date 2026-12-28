@@ -13,6 +13,7 @@ import {planFrame} from "../../src/updates/frame.ts"
 import {projectConfigurationProposal} from "../../src/updates/project-configuration.ts"
 import {generalConfiguration,mechanisms} from "../../src/configuration/general.ts"
 import {readOrchestrationSettings} from "../../src/orchestration/configuration.ts"
+import {checksConfigurationDefinitions} from "../../src/checks/setup.ts"
 import {loadLayers} from "../../src/permissions/layers.ts"
 import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} from "../../src/permissions/update-rows.ts"
 
@@ -168,8 +169,11 @@ test("review and form include concrete configuration effects without private com
   const definitions = (limit,severity,secret)=>[
     {path:"orchestration/config.yaml",schemaVersion:1,schema:{type:"object"},
       defaults:`maxPlanSteps: ${limit}\n`,description:"Test",example:"{}"},
-    {path:"checks/checks.yaml",schemaVersion:1,schema:{type:"object"},
-      defaults:`unit:\n  command: [${secret}]\n  severity: ${severity}\n`,description:"Test",example:"{}"},
+    ...checksConfigurationDefinitions().map(definition=>definition.path === "checks/checks.yaml" ? {
+      ...definition,
+      defaults:["unit","command"].map(name=>
+        `${name}:\n  command: [${secret}]\n  timeout: 30\n  severity: ${severity}\n`).join(""),
+    } : definition),
   ]
   initializeProjectConfiguration(root,supply.version,definitions(300,"warning","old-private-command"))
   let execute, form
@@ -195,9 +199,27 @@ test("review and form include concrete configuration effects without private com
   for (const output of [difference,form]) {
     assert.match(output,/maxPlanSteps: 300 → 301/)
     assert.match(output,/unit\.severity: warning → blocking/)
+    assert.match(output,/command\.severity: warning → blocking/)
     assert.match(output,/unit\.command: изменилось; содержимое скрыто/)
+    assert.match(output,/command\.command: изменилось; содержимое скрыто/)
     assert.doesNotMatch(output,/private-command|private-secret/)
   }
+})
+
+test("first registration shows a blocking check even when its shipped file is already present",t=>{
+  const {root,write,supply} = fixture(t)
+  const definitions = checksConfigurationDefinitions().map(definition=>definition.path === "checks/checks.yaml" ? {
+    ...definition,
+    defaults:"unit:\n  command: [fixture-private-command]\n  timeout: 30\n  severity: blocking\n",
+  } : definition)
+  fs.mkdirSync(join(root,".muagba/defaults/checks"),{recursive:true})
+  for (const definition of definitions) write(`.muagba/defaults/${definition.path}`,definition.defaults)
+  const plan = updatePlan(root,{...supply,configuration:{definitions}})
+  assert.equal(plan.compatible,false)
+  const details = plan.details().join("\n")
+  assert.match(details,/unit\.severity: — → blocking/)
+  assert.match(details,/unit\.command: изменилось; содержимое скрыто/)
+  assert.doesNotMatch(details,/fixture-private-command/)
 })
 
 test("removing a managed permission layer checks its mode and rollback restores it",t=>{

@@ -18,6 +18,7 @@ export type ConfigurationDefinition = {
   defaults: string
   schemaVersion: number
   schema: AnySchema
+  redactDetails?: (path: readonly string[]) => boolean
 }
 
 export type ConfigurationEntryPoint = { path: string; text: string; mode: number }
@@ -235,6 +236,7 @@ export function planConfigurationUpdate(
   }
   const changes = new Map<string, Change>()
   const details = new Map<string, string[]>()
+  const activationDetails: string[] = []
   let compatible = !proposal.activatingOrchestration
   function stage(path: string, after: string | null, before = readSafe(root, path)) {
     const image = readSafeImage(root,path)
@@ -246,6 +248,8 @@ export function planConfigurationUpdate(
   }
   const layer = (file: string, text: string) => ({ file, values: parseConfiguration(text, file) })
   const supplied = new Set(definitions.map(d => d.path))
+  const installingChecks = definitions.some(d=>d.path.startsWith("checks/") &&
+    !Object.hasOwn(current?.schemaVersions ?? {},d.path))
   for (const { path, text, mode } of entryPoints) {
     const {text:before,mode:actualMode} = readSafeImage(root,path)
     if (before !== null && before !== text) throw new Error(`${path}: существующая точка входа`)
@@ -284,7 +288,8 @@ export function planConfigurationUpdate(
       }
     }
     const future = resolveConfiguration(schema, layer(basePath, defaults), layer(userPath,updatedUser)).value
-    const before = registeringGeneral ? {} :
+    const registeringChecks = installingChecks && path.startsWith("checks/")
+    const before = registeringGeneral || registeringChecks ? {} :
       resolveConfiguration(schema, layer(basePath, previous ?? defaults), override).value
     if (path === "config.yaml" && mechanisms) {
       const currentModes = {
@@ -305,9 +310,11 @@ export function planConfigurationUpdate(
         throw new Error(`${userPath}: новый режим planner требует проверенного профиля и лаунчера`)
     }
     if (!isDeepStrictEqual(before, future)) compatible = false
-    const effects = effectiveChanges(before,future)
+    const effects = effectiveChanges(before,future,definition.redactDetails)
     if (previous !== defaults)
       details.set(basePath,effects.length ? effects : ["Базовый YAML обновляется; действующие значения сохраняются"])
+    else if (registeringChecks && effects.length)
+      activationDetails.push(`${basePath}:`,...effects)
     if (path === "orchestration/config.yaml" && proposal.activatingOrchestration)
       details.set(basePath,["Начнёт действовать управляемая оркестрация; делегирование пойдёт через muagba_run"])
     if (user !== updatedUser)
@@ -355,6 +362,7 @@ export function planConfigurationUpdate(
   if (!isDeepStrictEqual(current,next)) details.set(manifestPath,[
     `Версия поставки: ${current?.muagbaVersion ?? "—"} → ${version}`,
     ...effectiveChanges(current?.schemaVersions ?? {},next.schemaVersions),
+    ...activationDetails,
   ])
   return { changes: [...changes.values()], compatible, details }
 }
