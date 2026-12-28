@@ -1,4 +1,13 @@
 import type { usePlugin } from "@opencode/plugin/tui"
+import { TextAttributes } from "@opentui/core"
+
+function planLine(line:string) {
+  const removed=line.startsWith("[−]") && line.match(/^(.*?)~~(.*)~~( \| .*)$/)
+  const color=line.includes("🟣")?"#c18bff":line.startsWith("[+]")?"#57ca83":line.startsWith("[−]")?"#ff6868":
+    line.startsWith("[~]")?"#f5cb5c":line.startsWith("[=]")?"#939393":undefined
+  if (!removed) return <text wrapMode="word" fg={color}>{line}</text>
+  return <text wrapMode="word" fg={color}>{removed[1]}<span style={{fg:"#ff6868",attributes:TextAttributes.STRIKETHROUGH}}>{removed[2]}</span>{removed[3]}</text>
+}
 
 // OpenCode 2.6.7 may not refresh a running tab after a plugin creates a
 // session form. The inbox notice is queued only after the form exists.
@@ -31,9 +40,7 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
           <box padding={1} gap={1}>
             <text>План обновления · ↑↓ прокрутка · Esc к решению</text>
             <scrollbox focused height={12}>
-              {text.split("\n").map(line=>
-                <text wrapMode="word" fg={line.startsWith("[+]")?"#57ca83":line.startsWith("[−]")?"#ff6868":
-                  line.startsWith("[~]")?"#f5cb5c":undefined}>{line}</text>)}
+              {text.split("\n").map(planLine)}
             </scrollbox>
           </box>
         ))

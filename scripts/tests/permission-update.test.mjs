@@ -19,6 +19,110 @@ import {available,selectNumbers,selectPermissionChanges,formatRows,ruleRows} fro
 
 const pluginRoot = resolve(import.meta.dirname,"../..")
 
+test("legacy MCP and imported project grants: explicit removal preserves unrelated settings",t=>{
+  const {root,write,supply}=fixture(t)
+  const path=".opencode/mcp-permissions/doc_server/opencode.jsonc"
+  fs.mkdirSync(join(root,".opencode/mcp-permissions/doc_server"),{recursive:true})
+  const original='{"permissions":[{"action":"doc_server_get","resource":"*","effect":"deny"}], "//":"keep"}'
+  write(path,original)
+  const profile=".opencode/permissions.json"
+  const policy={version:1,profiles:[{roles:["build"],tools:["doc_server_get","doc_server_list"]}]}
+  write(profile,JSON.stringify(policy))
+  supply.remove=[{doc_server_get:"*"},{tool:"doc_server_get"}]
+  const p=updatePlan(root,supply)
+  const selected=p.display().filter(r=>r.after==="—")
+  assert.equal(selected.length,2)
+  p.commit(false,new Set(selected))
+  assert.deepEqual(JSON.parse(readSafe(root,path)),{permissions:[],"//":"keep"})
+  assert.deepEqual(JSON.parse(readSafe(root,profile)),{version:1,profiles:[{roles:["build"],tools:["doc_server_list"]}]})
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,path),original)
+  assert.equal(readSafe(root,profile),JSON.stringify(policy))
+})
+
+test("changing deny to ask across a generated boundary replaces one rule without remove",t=>{
+  const {root,write,supply}=fixture(t)
+  write("opencode.jsonc",'{"permissions":[]}')
+  const rules=[{action:"shell",resource:"fixture",effect:"deny"}]
+  supply.template=JSON.stringify({permissions:rules})
+  const first=updatePlan(root,supply)
+  first.commit(false,new Set(first.display().filter(available)))
+  rules[0].effect="ask"
+  supply.template=JSON.stringify({permissions:rules})
+  const plan=updatePlan(root,supply)
+  assert.deepEqual(plan.display().filter(available).map(r=>[r.before,r.after]),[["deny","ask"]])
+  plan.apply()
+  assert.deepEqual(readPermissionRules(readSafe(root,"opencode.jsonc")),rules)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
+test("accepting the first duplicate removal preserves rejection of the remaining occurrence",t=>{
+  const {root,write,supply}=fixture(t)
+  const path=".muagba/permissions/base.yaml"
+  write(path,"version: 1\ndeny: [{edit: duplicate}, {edit: duplicate}]\n")
+  supply.remove=[{edit:"duplicate"}]
+  const plan=updatePlan(root,supply)
+  const removed=plan.display().filter(r=>r.path===path)
+  plan.commit(false,new Set([removed[0]]))
+  assert.equal(readSafe(root,path).match(/duplicate/g).length,1)
+  assert.equal(updatePlan(root,supply).pending,false)
+  supply.remove=[{edit:"duplicate",effect:"allow"}]
+  assert.throws(()=>updatePlan(root,supply),/remove/)
+})
+
+test("remove is exact, covers duplicate user rules, computes remaining effects and restores bytes",t=>{
+  const {root,write,supply}=fixture(t)
+  const project=".muagba/permissions/base.yaml", personal=".muagba/local/permissions.yaml"
+  const json=".opencode/permissions.json"
+  fs.mkdirSync(join(root,".opencode"))
+  write(json,JSON.stringify({version:2,allow:["docker *"],ask:[],deny:["docker logs *","shell:docker logs *"]}))
+  write(project,'version: 1\nask: [{shell: "docker *"}]\ndeny: [{shell: "docker logs *"}, {shell: "docker logs a"}]\n')
+  write(personal,'version: 1\nallow: [{shell: "docker logs *"}, {shell: "docker logs *"}]\n')
+  const custom={action:"shell",resource:"docker logs *",effect:"deny"}
+  write("opencode.jsonc",renderPermissions(JSON.stringify({permissions:[custom,custom]}),readPermissionRules(supply.template),[]))
+  const originals=[project,personal,json,"opencode.jsonc"].map(path=>[path,readSafe(root,path)])
+  supply.remove=[{shell:"docker logs *"},{shell:"absent"}]
+  const plan=updatePlan(root,supply)
+  const removed=plan.display().filter(r=>r.after==="—")
+  assert.equal(removed.length,8)
+  assert.equal(new Set(removed.map(r=>r.key)).size,8)
+  assert.ok(removed.every(r=>r.outcome && (r.conflict || r.label.startsWith("База"))))
+  assert.match(formatRows(removed).join("\n"),/🟣 ~~shell docker logs \*~~.*итог: ask.*расширение/)
+  for (const [file,original] of originals) assert.equal(readSafe(root,file),original)
+  plan.commit(false,new Set(removed))
+  for (const [file] of originals) assert.doesNotMatch(readSafe(root,file),/docker logs \*/)
+  assert.equal(loadLayers(root,"day").decide("shell","docker logs a").effect,"deny")
+  assert.equal(loadLayers(root,"night").decide("shell","docker logs b").effect,"ask")
+  assert.equal(updatePlan(root,supply).pending,false)
+  updatePlan(root,supply,true).apply()
+  for (const [file,original] of originals) assert.equal(readSafe(root,file),original)
+})
+
+test("declines belong to individual delivered rules, not to the package version",t=>{
+  const {root,supply}=fixture(t)
+  const file=".muagba/defaults/permissions/base.yaml"
+  supply.layers.set("base","version: 1\nask: [{shell: test}]\n")
+  const p=updatePlan(root,supply)
+  assert.throws(()=>p.apply(true,true),/подтверждения/)
+  p.commit(false,new Set())
+  supply.version="9.0.0"
+  assert.equal(updatePlan(root,supply).pending,false)
+  supply.layers.set("base","version: 1\nask: [{shell: test}, {shell: other}]\n")
+  const next=updatePlan(root,supply)
+  const fresh=next.display().filter(r=>available(r)&&!r.declined)
+  assert.deepEqual(fresh.map(r=>r.label),["shell other"])
+  next.commit(false,new Set(fresh))
+  assert.doesNotMatch(readSafe(root,file),/test/)
+  assert.equal(updatePlan(root,supply).pending,false)
+  supply.layers.set("base","version: 1\ndeny: [{shell: test}]\n")
+  const revised=updatePlan(root,supply)
+  assert.ok(revised.pending)
+  revised.commit(false,new Set(revised.display().filter(r=>available(r)&&!r.declined)))
+  assert.match(readSafe(root,file),/other/)
+  assert.match(readSafe(root,file),/test/)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
 test("the four choices operate on the exact numbered set of selectable rows",()=>{
   const {rows} = ruleRows("opencode.jsonc","База",[],["one","two","three","blocked"].map(resource=>
     ({action:"shell",resource,effect:"ask"})))
@@ -115,8 +219,9 @@ test("compatible choices move into the common config without approving unrelated
   assert.ok(configuration.missing.some(item=>item.path===".opencode/check.sh"))
   assert.equal(configuration.entryPoints,undefined)
   const plan = updatePlan(root,{...supply,configuration})
-  assert.ok(plan.automaticRows.length)
-  plan.commit(false,new Set(plan.automaticRows),true)
+  assert.equal(plan.automaticRows.length,0)
+  assert.equal(mechanisms(root),undefined)
+  plan.commit(false,new Set(plan.display().filter(r=>r.label==="Конфигурация MUAGBA")))
   assert.deepEqual(mechanisms(root),configuration.mechanisms)
   assert.equal(readOrchestrationSettings(root).managed,false)
   assert.equal(readSafe(root,".muagba/orchestration/config.yaml"),"# Owner choice\nmanaged: false\n")
@@ -230,6 +335,8 @@ test("removing a managed permission layer checks its mode and rollback restores 
   updatePlan(root,supply).apply()
   fs.chmodSync(join(root,file),0o640)
   supply.layers.delete("roles/retired-role")
+  assert.equal(updatePlan(root,supply).pending,false)
+  supply.remove=[{edit:"fixture.txt"}]
   const before = updatePlan(root,supply)
   fs.chmodSync(join(root,file),0o660)
   assert.notEqual(updatePlan(root,supply).id,before.id)
@@ -310,7 +417,10 @@ test("MCP fallback and first or last group cannot be accepted independently",t=>
   supply.layers.set("mcp/abc",pin+"deny: [{tool: abc}]\n")
   for (const fallback of ["allow","ask"]) {
     supply.fallbacks.set("mcp/abc",fallback)
-    if (fallback==="ask") supply.layers.set("mcp/abc",pin)
+    if (fallback==="ask") {
+      supply.layers.set("mcp/abc",pin)
+      supply.remove=[{tool:"abc"}]
+    }
     const p=updatePlan(root,supply)
     const rows=p.display().filter(available)
     assert.equal(rows.length,2)
@@ -349,7 +459,8 @@ test("partial owner selection preserves rejected rules, records history and roll
   const replay=updatePlan(root,supply)
   assert.equal(replay.auto,false)
   assert.equal(replay.display(true).at(-1).previous,"Отклонено")
-  assert.equal(replay.display().find(r=>r.label.trim()==="edit mine").previous,"Отклонено")
+  assert.equal(replay.display().find(r=>r.label.trim()==="edit mine").previous,undefined)
+  assert.equal(replay.display().find(r=>r.label.endsWith(" ls new")).previous,"Отклонено")
   assert.equal(replay.display().find(r=>r.label.trim()==="read shared").previous,"Принято")
   updatePlan(root,supply,true).apply()
   assert.equal(readSafe(root,path),manual)
@@ -363,7 +474,8 @@ test("first update compares generated defaults with local overrides and a missin
   write("opencode.jsonc",old)
   const p=updatePlan(root,supply)
   const rows=p.display().filter(r=>r.path==="opencode.jsonc")
-  assert.deepEqual(rows.filter(available).map(r=>[r.label,r.before,r.after]),[["База * *","—","allow"]])
+  assert.deepEqual(rows.filter(available).map(r=>[r.label,r.before,r.after]),[["База * *","—","allow"],["Проект shell pwd","ask","allow"]])
+  assert.match(rows.find(r=>r.label==="Проект shell pwd").conflict,/пользовательского/)
   assert.match(p.conflicts.join(" "),/\* \* → allow/)
   assert.equal(p.compatible,false)
   p.commit(false,new Set(p.display().filter(r=>available(r)&&r.path!=="opencode.jsonc")))
@@ -372,13 +484,14 @@ test("first update compares generated defaults with local overrides and a missin
   const grant=retry.display().find(r=>r.label==="База * *")
   assert.equal(grant.previous,"Отклонено")
   retry.commit(false,new Set([grant]))
-  assert.equal(readSafe(root,"opencode.jsonc"),renderPermissions(project,base,[]))
+  assert.deepEqual(readPermissionRules(readSafe(root,"opencode.jsonc")),readPermissionRules(renderPermissions(project,base,[])))
   assert.equal(updatePlan(root,supply).pending,false)
   updatePlan(root,supply,true).apply()
   assert.equal(readSafe(root,"opencode.jsonc"),old)
   for (const edited of [old.replace('"ls *"','"extra"'),old.replace('"deny"','"allow"')]) {
     write("opencode.jsonc",edited)
-    assert.equal(updatePlan(root,supply).display().filter(r=>r.blocked).length,1)
+    assert.ok(updatePlan(root,supply).display().some(r=>r.conflict))
+    assert.equal(readSafe(root,"opencode.jsonc"),edited)
   }
 })
 
@@ -406,7 +519,7 @@ test("missing top-level array: preserve agent rules, require boundaries, restore
 
 test("blocked sources leave independent rows and enable available; rejecting changes writes history only",t=>{
   const {root,supply,write}=fixture(t)
-  write("opencode.jsonc",supply.template.replace('"pwd"','"private-secret"'))
+  write("opencode.jsonc",supply.template.replace('"pwd"','"private-secret"').replace('"permissions": [','"permissions": [ // muagba:broken\n'))
   const p=updatePlan(root,supply)
   const rows=p.display(true)
   assert.ok(rows.some(r=>r.blocked))
@@ -587,10 +700,10 @@ test("read-only inspection, owner refusal, stale form, child and sibling, no sec
   assert.equal(readSafe(root,"@state"),null)
   parentID=undefined
   reply="apply"
-  write("opencode.jsonc",'{"permissions":[]}')
+  write("opencode.jsonc",'{"permissions":[],"permissions":[]}')
   await execute("")
   assert.match(messages.at(-1),/применено частично[\s\S]*Не применено:[\s\S]*БЛОК.*opencode.jsonc/)
-  assert.equal(readSafe(root,"opencode.jsonc"),'{"permissions":[]}')
+  assert.equal(readSafe(root,"opencode.jsonc"),'{"permissions":[],"permissions":[]}')
   let siblingInventoryCalls = 0
   const siblingNotify = await registerPermissionUpdate(ctx,{...opts,root:join(root,"sibling"),
     inventory:async()=>{ siblingInventoryCalls++; return [{kind:"mcp",name:"sibling",identity:"fixture"}] }})
