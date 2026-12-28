@@ -28,7 +28,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "muagba-opencode"
 COMMAND = "muagba-base/permissions-update"
-DESCRIPTION = "Обновление разрешений MUAGBA"
+DESCRIPTION = "Обновление MUAGBA"
 OLD, NEW, PATCH = "0.7.0", "0.8.0", "0.8.1"
 
 
@@ -168,6 +168,13 @@ def serve(project, env):
          "--log-level", "warn", "--print-logs"], cwd=project, env=env | {"OPENCODE_PASSWORD": password})
     try:
         eventually(lambda: api("info"), "OpenCode API")
+        # Standalone serve does not publish the desktop service registration.
+        # Exercise the same authenticated saved-permission lookup as the client.
+        registration = Path(env["XDG_STATE_HOME"]) / "opencode/service.json"
+        registration.parent.mkdir(parents=True, exist_ok=True)
+        with registration.open("x") as stream:
+            registration.chmod(0o600)
+            json.dump({"pid": process.pid, "password": password, "url": f"http://127.0.0.1:{port}"}, stream)
         yield api
     finally:
         process.terminate()
@@ -230,11 +237,6 @@ def exercise(project, api, offer, auto):
             forms = eventually(lambda: api(f"session/{sid}/form") or (future.done() and "finished"), "owner form")
             require(forms != "finished", [x.get("payload", {}).get("text") for x in api(inbox)][-2:])
             require(len(forms) == 1, "expected a single approval")
-            if decision == "base":
-                lines = forms[0]["metadata"]["muagbaPermissionPlan"].splitlines()
-                line, = [line for line in lines if ".muagba/defaults/permissions/base.yaml" in line]
-                require("Отклонено" in line and "Автоприменение" in lines[-1], line)
-                decision = line.split()[1].rstrip(".")
             api(f"session/{sid}/form/{forms[0]['id']}/reply", {"answer": {"decision": decision}})
             future.result()
 
@@ -242,19 +244,17 @@ def exercise(project, api, offer, auto):
     child = api("session", {"title": "Child", "parentID": sid, "location": {"directory": str(project)}})
     api(f"session/{child['id']}/command", {"name": COMMAND, "text": "enable"})
     require(not api(f"session/{child['id']}/form") and not base.exists(), "child approval")
-    confirm("enable", "reject")
-    require(not base.exists(), "rejection changed defaults")
-    confirm("enable", "base")
-    require(base.exists() and not (base.parent / "day.yaml").exists(), "partial update failed")
+    confirm("enable", "cancel")
+    require(not base.exists() and config.read_bytes() == original, "cancel changed defaults")
     confirm("enable" if auto else "")
-    require(base.exists() and config.read_bytes() == original, "manual update failed")
+    require(base.exists() and (base.parent / "day.yaml").exists(), "manual update failed")
+    installed = config.read_bytes()
     prior = base.read_bytes()
     offer(PATCH)
     api("plugin/update", {"targets": [PACKAGE]})
     eventually(lambda: active(PATCH), PATCH)
-    if not auto:
-        require(base.read_bytes() == prior, "applied without opt-in")
-        confirm("")
+    require(base.read_bytes() == prior, "applied without owner confirmation")
+    confirm("")
     eventually(lambda: b"compatible update" in base.read_bytes(), "updated permissions")
     require(api(saved) == approved, "saved permissions changed after update")
     permissions = {str(f.relative_to(project)): f.read_bytes() for f in base.parent.rglob("*.yaml")}
@@ -262,8 +262,10 @@ def exercise(project, api, offer, auto):
     api(f"session/{sid}/command", {"name": COMMAND, "text": ""})
     require(base.stat().st_mtime_ns == stamp, "repeated update rewrote defaults")
     confirm("rollback")
-    require(base.read_bytes() == prior and config.read_bytes() == original, "rollback failed")
-    require(api(saved) == approved and api(endpoint, request)["effect"] == "allow", "lost saved permission")
+    require(base.read_bytes() == prior and config.read_bytes() == installed, "rollback failed")
+    require(api(saved) == approved, "lost saved permission")
+    result = api(endpoint, request)
+    require(result["effect"] == "allow", result)
     print("PASS owner form, repeat, rollback, always; auto =", auto)
     return permissions
 
