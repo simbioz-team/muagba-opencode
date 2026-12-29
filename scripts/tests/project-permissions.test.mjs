@@ -548,7 +548,7 @@ test("first setup and local diagnostics need no extra approval, native restricti
   await registerProjectPermissions({
     session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:req=>prompts.push(req.action)},
   },{root,main:root,pluginRoot:PLUGIN_ROOT,
-    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]}),night:()=>false})
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]}),night:id=>id==="night",defer:()=>{}})
   for (const action of ["muagba_setup_configuration","muagba_cost","muagba_criteria","muagba_route"]) {
     await hooks["execute.before"]({tool:action,agent:"build",sessionID:"day",input:{}})
     for (const effect of ["allow","ask","deny"]) {
@@ -560,6 +560,38 @@ test("first setup and local diagnostics need no extra approval, native restricti
   assert.deepEqual(prompts,[])
   await hooks["execute.before"]({tool:"muagba_unknown",agent:"build",sessionID:"day",input:{}})
   assert.deepEqual(prompts,["muagba_project_operation"])
+  const tool="muagba_setup_configuration"
+  for (const agent of ["reviewer-deep","build"]) {
+    await assert.rejects(hooks["execute.before"]({tool,agent,sessionID:"night"}), /до утра/)
+    const event={action:tool,resources:["*"],agent,sessionID:"night",effect:"allow"}
+    await hooks.evaluate(event)
+    assert.equal(event.effect,"deny")
+  }
+  await hooks["execute.before"]({tool,agent:"reviewer-deep",sessionID:"day"})
+  assert.equal(prompts.length,2)
+})
+
+test("external reads require an explicit role grant and preserve path and write restrictions",async t=>{
+  const {root,other}=fixture(t)
+  const dir=join(root,".muagba/permissions")
+  mkdirSync(join(dir,"roles"),{recursive:true})
+  writeFileSync(join(dir,"base.yaml"),"version: 1\n")
+  writeFileSync(join(dir,"roles/build.yaml"),"version: 1\nallow: [{external_directory: '*'}]\n")
+  const hooks={}, hook=(name,fn)=>{hooks[name]=fn}
+  const options={root,main:root,mode:"day",night:id=>id==="night",projectMode:true,
+    ...launchPolicy(root,"day"),metadata:()=>({}),write:()=>{},defer:()=>{},
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]})}
+  await registerProjectPermissions({session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:()=>assert.fail()}},
+    {...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options)})
+  const run=(tool,path,agent="build",sessionID="day")=>hooks["execute.before"]({tool,agent,sessionID,input:{path}})
+  for (const tool of ["read","glob","grep"]) {
+    await run(tool,other)
+    await assert.rejects(run(tool,other,"reviewer-deep"),/outside/)
+    await assert.rejects(run(tool,other,"build","night"),/outside/)
+    await assert.rejects(run(tool,"link/marker"),/outside/)
+    await assert.rejects(run(tool,join(other,".env")),/секрет/)
+  }
+  await assert.rejects(run("write",join(other,"marker")),/outside/)
 })
 
 test("native fallback keeps independent decisions, night rules and project restrictions",async t=>{

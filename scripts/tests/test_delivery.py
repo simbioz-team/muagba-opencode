@@ -213,6 +213,18 @@ test ! -f bad
         self.assertEqual(guarded("git switch -c feature/ok"), 0)
         self.assertEqual(guarded("git switch -c unsupported"), 2)
         self.assertEqual(guarded("git push origin feature/demo"), 2)
+        config = self.path / ".opencode/branch-rules.json"
+        data = json.loads(config.read_text())
+        data["delivery"]["allowUnprotected"] = True
+        data["protected"].append("stable")
+        config.write_text(json.dumps(data))
+        for name in ("feature/demo", "misc/topic", "main", "master", "develop", "stable"):
+            blocked = name not in ("feature/demo", "misc/topic")
+            spec = "HEAD:refs/heads/" + name
+            self.assertEqual(guarded("git push origin " + spec), 2 if blocked else 0, name)
+            self.cmd("git", "push", "origin", spec, fail=blocked)
+        self.assertEqual(guarded("git update-ref refs/heads/feature/demo HEAD"), 2)
+        self.assertEqual(guarded("git push origin feature/demo && git switch -c unsupported"), 2)
         (self.path / ".opencode/branch-rules.json").unlink()
         self.assertEqual(guarded("git switch -c unsupported"), 0)
         standalone = self.path / "pb"

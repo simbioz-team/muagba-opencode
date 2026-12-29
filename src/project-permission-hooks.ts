@@ -2,7 +2,7 @@ import { guardsOff } from "./config.ts"
 import { readPermissionRules } from "./permissions-config.ts"
 import { readSafe } from "./configuration/update-store.ts"
 import { policyHook } from "./permissions/guard-control.ts"
-import { join } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
@@ -16,7 +16,7 @@ import { secretRead } from "./permissions/legacy/settings.ts"
 import type { operationChecks } from "./permissions/operation-checks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 import {
-  fileOperations, isInside, permissionsFile, projectRuleEffect, protectedPathFile, protectedPaths,
+  canonicalPath, fileOperations, isInside, permissionsFile, projectRuleEffect, protectedPathFile, protectedPaths,
   scopedPath, userFileInstruction,
 } from "./project-permissions.ts"
 
@@ -86,6 +86,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   const nightFiles = nightPolicyFiles(pluginRoot, main, root)
   function roleFallback(role: string, tool: string, resources: string[], isNight: boolean, cwd = root) {
     const grant = profileEffect(policy,role,tool,resources,root,isNight,cwd)
+    if (!grant && !isNight && role === "build" && tool === "muagba_setup_configuration") return "allow"
     if (grant || !isNight || !process.env.MUAGBA_NIGHT_APPROVED) return grant
     // A prepared approval only supplies the fallback; explicit restrictions
     // from OpenCode, the project, connections and publication still win.
@@ -194,7 +195,17 @@ export async function registerProjectPermissions(ctx: any, options: {
           (p.checkArgs && checked.startsWith(checkLauncher+" "))) &&
           !checkCommand(policy.grants,event.agent,checked,root,cwd)) deny("проверка недоступна для роли или дерева")
     }
-    if (tools.reads.includes(tool)) scopedPath(root, input.path ?? input.filePath ?? root)
+    if (tools.reads.includes(tool)) {
+      const path = input.path ?? input.filePath ?? root
+      const absolute = typeof path === "string" ? resolve(root,path) : root
+      if (!isInside(root,absolute) && !isNight && event.agent === "build" &&
+          options.monitor?.externalRead(absolute,event.agent)) {
+        if (secretRead(absolute.replaceAll("\\","/"))) deny("защита секретов")
+        const original = isAbsolute(path) ? path : `${root}/${path}`
+        if (canonicalPath(absolute) !== absolute || canonicalPath(original) !== absolute)
+          deny("неоднозначный путь чтения")
+      } else scopedPath(root,path)
+    }
 
     let consumed: ReturnType<typeof userFileInstruction>
     if (tools.writes.includes(tool)) {
