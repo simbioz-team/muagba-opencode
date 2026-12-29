@@ -3,8 +3,6 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { ruleMatches } from "../night.ts"
 import { shellParts } from "../policy.ts"
-import { unlisted, portableConsent } from "./unlisted.ts"
-import { syncProjectRules } from "./saved.ts"
 import type { PermissionSavedInfo } from "@opencode/client"
 
 // PermissionDomain in 2.6.7 lacks saved.list. Consult the current service
@@ -27,16 +25,14 @@ export async function savedByService(projectID: string | undefined, action: stri
       const {data} = await response.json() as {data:PermissionSavedInfo[]}
       return data.filter(rule => rule.projectID === projectID)
     }
-    // Use only the configuration refreshed by this request. A stale copy must
-    // never restore a permission revoked through OpenCode.
-    const rules = action === unlisted ? await syncProjectRules(projectID,list) : await list()
-    if (!rules) return false
+    // Explicit YAML questions can consult live grants. No local mirror.
+    const rules = await list()
     return resources.every(resource => {
       if (action === "shell" && shellParts(resource)?.length !== 1) return false
       return rules.some(rule => rule.action === action &&
-        typeof rule.resource === "string" && (action !== unlisted || portableConsent(rule.resource)) &&
+        typeof rule.resource === "string" &&
         (ruleMatches(rule.resource, resource) ||
-          ((action === "shell" || action === unlisted) && rule.resource === `${resource} *`)))
+          (action === "shell" && rule.resource === `${resource} *`)))
     })
   } catch { return false }
 }

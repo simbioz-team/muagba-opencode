@@ -1,7 +1,6 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { createResource, For, Show } from "solid-js"
 import { Progress } from "./progress-rpc"
-import { watchSavedPermissions } from "./permissions/saved.ts"
 import { watchUpdateForms } from "./permissions/update-forms.tsx"
 import type { TaskProgress } from "./task-progress"
 
@@ -70,7 +69,6 @@ function TaskList(props: { progress: TaskProgress; compact: boolean; sidebar?: b
 export default Plugin.define({
   id: "muagba.base.tui",
   setup(context) {
-    const stopPermissions = watchSavedPermissions(context)
     const stopForms = watchUpdateForms(context)
     const [settings, update] = context.storage.store("progress", { initial: { compact: false } })
     const compact = () => isCompact(settings)
@@ -184,6 +182,6 @@ export default Plugin.define({
         },
       ],
     }))
-    return () => { stopForms(); stopPermissions(); clearInterval(refresh) }
+    return () => { stopForms(); clearInterval(refresh) }
   },
 })

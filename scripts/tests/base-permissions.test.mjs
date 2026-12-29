@@ -11,7 +11,6 @@ import {permissionMatches,shellRule} from "../../src/policy.ts"
 import {createHash} from "node:crypto"
 import {jsonRows} from "../../src/permissions/update-jsonc.ts"
 import {subjectKey} from "../../src/permissions/update-rows.ts"
-import {fallbackConsent,portableConsent} from "../../src/permissions/unlisted.ts"
 import {parse} from "yaml"
 
 const repo=resolve(import.meta.dirname,"../..")
@@ -109,6 +108,7 @@ test("installed base and coordinator policy cover ordinary work and preserve pro
       const [[action,pattern]]=Object.entries(rule)
       const resource=pattern.replaceAll("*","fixture")
       const result=layers.decide(action,resource,"build")
+      assert.equal(match(action,resource)?.effect,"allow",pattern)
       assert.equal(result.effect,"allow",pattern)
       assert.equal(result.source,`.muagba/defaults/permissions/${key}.yaml`,pattern)
     }
@@ -123,10 +123,8 @@ test("installed base and coordinator policy cover ordinary work and preserve pro
   assert.equal(layers.decide("shell","newcli inspect","build").effect,"ask")
 })
 
-test("fallback approval is scoped to an unlisted program or a single tool",()=>{
-  for (const cmd of ["git reset --hard","./local inspect","newcli a && other", "newcli $(other)","* test"])
-    assert.equal(fallbackConsent("shell",cmd,rules),undefined,cmd)
-  assert.equal(fallbackConsent("shell","newcli inspect secret",rules).pattern,"shell:newcli *")
-  assert.equal(fallbackConsent("fixture_get",undefined,rules).pattern,"tool:fixture_get")
-  for (const v of ["shell:*","shell:a secret *","tool:*","tool:edit\n"]) assert.equal(portableConsent(v),false)
+test("native fallback covers new actions, programs and unfamiliar subcommands",()=>{
+  for(const [action,resource] of [["shell","newcli inspect"],["shell","git version"],
+    ["shell","opencode api get /api/session"],["fixture_get","*"]])
+    assert.deepEqual(match(action,resource),{action:"*",resource:"*",effect:"ask"})
 })

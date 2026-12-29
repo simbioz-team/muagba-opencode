@@ -516,6 +516,8 @@ test("partial owner selection preserves rejected rules, records history and roll
 
 test("first update compares generated defaults with local overrides and a missing wildcard",t=>{
   const {root,supply,write}=fixture(t)
+  // An older delivery proposing blanket allow must still warn the owner.
+  supply.template=supply.template.replace('"resource": "*", "effect": "ask"','"resource": "*", "effect": "allow"')
   const project='{"permissions":[{"action":"shell","resource":"pwd *","effect":"ask"}], "agents":{}}'
   const base=readPermissionRules(supply.template)
   const old=renderPermissions(project,base.slice(1),[])

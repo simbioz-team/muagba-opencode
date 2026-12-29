@@ -1,6 +1,6 @@
 import { guardsOff } from "./config.ts"
-import { fallbackConsent, unlisted } from "./permissions/unlisted.ts"
-import { savedByService } from "./permissions/live-saved.ts"
+import { readPermissionRules } from "./permissions-config.ts"
+import { readSafe } from "./configuration/update-store.ts"
 import { policyHook } from "./permissions/guard-control.ts"
 import { join } from "node:path"
 import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeoutCommand } from "./policy.ts"
@@ -58,6 +58,11 @@ export async function registerProjectPermissions(ctx: any, options: {
 }) {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
   const shellTemplate = options.template?.filter(rule => rule.action === "shell")
+  // Old checkouts can still have OpenCode's blanket allow. Keep their
+  // conservative fallback until the owner installs the native ask policy.
+  const nativeDefault = options.nativeShellAssertion && !policy.grants &&
+    readPermissionRules(readSafe(root,"opencode.jsonc") ?? "{}")
+      ?.findLast(rule => rule.action === "*" && rule.resource === "*")?.effect === "ask"
   const branchChecker = join(pluginRoot, "scripts", "branch_policy.py")
   const admitted = new Map<string, true | ReadonlySet<string>>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
@@ -82,6 +87,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     // A generic routine default must not re-grant an operation that failed
     // the profile's role, argument or working-directory check.
     if (policy.grants && tool === "shell") return "ask"
+    if (nativeDefault && !isNight && !layer && tool !== "shell") return "allow"
     return defaultEffect(tool,resources,isNight)
   }
   function resolveSubject(tool: string, resources: string[], explicit: ReturnType<typeof projectRuleEffect>,
@@ -107,14 +113,20 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Rules for the unsplit command can restrict it, but only decisions for
     // individual, reliably identified stages can authorize the entire call.
     const bySubject = new Map(decisions)
+    // Let OpenCode scan opaque inputs only in the absence of project shell
+    // restrictions. A separate branch or Bash veto is still checked below.
+    if (!complete && nativeDefault && !isNight && !policy.ask.length && !policy.deny.length &&
+        !resources.some(mentionsPublication)) return "allow"
     return complete && stages.every(stage => {
       const decision = bySubject.get(stage)
       if (decision) return decision === "allow"
       if (fallback === "allow") return true
       // Only a specific, installed shell grant can fill a daytime gap.
       // The global OpenCode wildcard is not a grant for unknown programs.
-      const rule = agent === "build" && !isNight && !policy.grants && shellTemplate && shellRule(stage,shellTemplate)
-      return !!rule && rule.resource !== "*" && rule.effect === "allow"
+      const rule = shellTemplate && shellRule(stage,shellTemplate)
+      if (nativeDefault && !isNight && !mentionsPublication(stage) && (!rule || rule.effect === "ask"))
+        return true // Preserve OpenCode's own decision, including saved approvals.
+      return agent === "build" && !isNight && !policy.grants && !!rule && rule.resource !== "*" && rule.effect === "allow"
     }) ? "allow" : "ask"
   }
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
@@ -200,7 +212,6 @@ export async function registerProjectPermissions(ctx: any, options: {
       }
     }
     const resource = command ?? tool
-    let fallbackApproved = false
     const target = command ?? input.path ?? input.filePath ?? input.name ?? tool
     const grant = roleFallback(event.agent,tools.writes.includes(tool) ? "edit" : tool,[target],isNight,cwd)
     if (grant === "deny") return deny(`действие запрещено для роли ${event.agent}: роль работает только на чтение. Передайте изменение исполнителю через координатора.`)
@@ -229,22 +240,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
           !mentionsPublication(command) && shellParts(command)?.length === 1 &&
           await resolveShell(tool,[command],"allow",false) === "allow") return
-      const consent = options.template && !bashQuestion && !layer && !original && !grant &&
-        !tools.reads.includes(tool) && !tools.writes.includes(tool) &&
-        !(command && mentionsPublication(command)) &&
-        (await resolveEffect(tool,[resource],"allow",false)).effect === "allow"
-        ? fallbackConsent(tool,command,options.template) : undefined
-      if (consent) {
-        const refresh = () => savedByService(ctx.location.project?.id, unlisted, [consent.resource])
-        if (!await refresh()) {
-          await ctx.permission.assert({
-            sessionID, agent:event.agent, source:{type:"tool",id:event.id,messageID:event.messageID},
-            action:unlisted, resources:[consent.resource], save:[consent.pattern],
-          })
-          await refresh()
-        }
-        fallbackApproved = true
-      } else if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
+      if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
         action: bashQuestion ? bashApproval : approval, resources: [resource], save: [],
         ...(bashQuestion ? {metadata:{required:true,cwd,reason:bashQuestion}} : {}),
@@ -263,7 +259,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     if (event.id && event.messageID) {
       const call = toolKey(sessionID, event, tool)
-      if (effect === "ask" && external(tool) && !fallbackApproved) approved?.(original?.identity)
+      if (effect === "ask" && external(tool)) approved?.(original?.identity)
       else if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
     }
@@ -279,9 +275,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
-    if (event.action === approval || event.action === bashApproval || event.action === unlisted) {
+    if (event.action === approval || event.action === bashApproval) {
       event.effect = isNight ? "deny" : "ask"
-      if (event.action === unlisted) event.message = "Новая операция. «Всегда» разрешит показанный шаблон в этом проекте."
       if (event.action === bashApproval) event.message = `${event.metadata?.reason}\n${event.metadata?.cwd}`
       return
     }

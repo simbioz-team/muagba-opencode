@@ -72,7 +72,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         const p=reset()
         if (!p.report.length) return send(sessionID,"Базовые файлы разрешений актуальны.")
         const approval=AbortSignal.any([signal,AbortSignal.timeout(600_000)])
-        const text=[main,"Заменить все правила OpenCode (* * → allow с ограничениями MUAGBA), включая запреты агентов, очистить профили и локальные слои. Подключения и «Всегда» сохраняются. Предыдущий откат будет заменён.",...p.report].join("\n")
+        const text=[main,"Заменить все правила OpenCode (* * → ask), включая запреты агентов, очистить профили и локальные слои. Подключения и «Всегда» сохраняются. Предыдущий откат будет заменён.",...p.report].join("\n")
         const answer=await askForm(ctx,sessionID,"Восстановить базовые разрешения MUAGBA?",[
           {type:"string",key:"decision",title:"Решение владельца",description:"Заменить правила и запреты агентов. План в чате и по F4.",required:true,custom:false,
             default:"cancel",options:[{value:"cancel",label:"Отмена"},{value:"apply",label:"Заменить разрешения"}]},
