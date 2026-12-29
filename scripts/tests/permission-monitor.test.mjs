@@ -36,7 +36,13 @@ deny: [{shell: 'tail -2'}, {shell: 'wc -l src/config.ts'}]
   assert.equal((await resolveOperation(day,"shell",["wc -l src/pipeline*.ts scripts/tests/*pipeline*"],
     "build",undefined,true)).effect,"allow")
   assert.equal(await check("wc -l src/config.ts"),"deny")
-  assert.equal(await check("wc -l src/confi*.ts"),"ask")
+  assert.equal(await check("wc -l src/confi*.ts"),"deny")
+  const bare=fixture(t,"version: 1\ndeny: [{shell: 'wc -l docs/AGENTS.md'}]\n")
+  const restricted=await resolveOperation(policyForLaunch(bare.root,"day").layers,
+    "shell",["wc -l docs/A*.md | head -1"],"build",undefined,true)
+  assert.equal(restricted.effect,"deny")
+  assert.ok(restricted.trace.length)
+  assert.equal(await check("wc -l src/pipeline*.ts scripts/tests/*pipeline*"),"allow")
   assert.equal(await check("wc -l private/*.ts"),"ask")
   assert.equal(await check("node --test scripts/tests/*.mjs | tail -2"),"deny")
   assert.equal(await check("wc -l src/*.ts",false),"ask")
@@ -108,9 +114,8 @@ test("file list confirmation is requested once by the native shell, including YA
   await registerProjectPermissions({session:{hook},tool:{hook},permission:{hook,assert:()=>assert.fail("double prompt")},shell:{hook}},
     {monitor,root,main:root,pluginRoot:root,night:()=>false,policy:{version:2,allow:[],ask:[],deny:[]},
       template,nativeShellAssertion:true})
-  const command="wc -l private/*.ts"
   const source={id:"x",messageID:"m",type:"tool"}
-  for(const effect of ["allow","ask","deny"]){
+  for(const command of ["wc -l private/*.ts","wc -l private/*.ts | head -1"]) for(const effect of ["allow","ask","deny"]){
     const event={agent:"build",sessionID:"s",action:"shell",resources:[command],source,effect}
     await hooks["execute.before"]({...event,...source,tool:"shell",input:{command}})
     await hooks.evaluate(event)

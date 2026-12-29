@@ -10,8 +10,8 @@ const basePolicy = "11a402924b83933d43963c6b4f139a08f281cc607a7bed8619297fb74a9b
 const baseCompiled = "9372fc58b2ab9b192b731a9f048136983cd5e760dbf104ad75eab44ecc8d7372"
 const nativePolicy = "944298285d5940ae2d3d50b3926497db6875b806d069cc8285d516e46e9fef0f"
 const nativeCompiled = "778aacf4c4ee93803f6a0070205678910296578c6f6b31e56478dcebe14ae006"
-const routinePolicy = "f6375fcfd4de47614ca371af91f591b1eb67549a9ee74de7d2134ba44dc1a97f"
-const routineCompiled = "5ad67dc18620458a301a2d210d951b433b3259fc3d353f579d86111dd0ad35c8"
+const routinePolicy = "f8017e4751a26bebbbd7bf81dfd32a242ffaf77e8c5252af4b837c602621b200"
+const routineCompiled = "5cc852e24929fa0fb227571c8f1fd72bab5219ec9ae1958a987611fbeaf42a06"
 const distributions = [original,previous,basePolicy,nativePolicy,routinePolicy]
 const diagnosticsCompiled = "10d4d8e0a1b5bd4bbec2fa44847bc49a305cbb466910fdf583454f088d0a5af3"
 const compiled = "a217b6e1b77c15848c55b89d7f62a643f75bc22499c5df4245f913f72fe91067"
@@ -147,7 +147,7 @@ function previousPrefixes(content:string, overrides:Rule[], eol:string) {
   const versions = [content]
   if (legacyHash(content) === routinePolicy) {
     const lines = content.split(/\r?\n/)
-    for (const [offset,count] of [[193,2],[168,4],[149,4],[13,11]]) lines.splice(offset,count)
+    for (const [offset,count] of [[193,4],[168,4],[149,4],[13,11]]) lines.splice(offset,count)
     const prior = lines.join("\n")
     if (legacyHash(prior) === nativePolicy) versions.push(prior)
   }
@@ -234,6 +234,11 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
   }
   const target = plan(current.text,template,current.fingerprint)
   const supplied = new Map(inspect(template).rules.map(r=>[subjectKey(r),r]))
+  function argumentGuard(rule: Rule) {
+    if (rule.action !== "shell" || rule.effect !== "allow" || !rule.resource.endsWith(" *")) return
+    const key = subjectKey({...rule,resource:rule.resource.slice(0,-1)+"?*"})
+    return supplied.get(key)?.effect === "ask" ? key : undefined
+  }
   const local = current.overridesRanges ?? []
   const own = new Set(local.flatMap(s=>fragment(text.slice(s.start,s.end))).map(subjectKey))
   let patchOnly=remove.size>0 || text!==source && !initial || own.size>0
@@ -246,7 +251,12 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     const here=new Set(old.map(subjectKey))
     let next = to ? fragment(current.text.slice(to.start,to.end)).filter(rule=>
       here.has(subjectKey(rule)) || !own.has(subjectKey(rule)) && !installed.has(subjectKey(rule))) :
-      old.map(r=>supplied.get(subjectKey(r)) ?? r)
+      old.map(r=>{
+        const replacement=supplied.get(subjectKey(r)) ?? r
+        // A project override comes after the managed argument guard.
+        // Converting it to a broad grant would shadow the guard.
+        return argumentGuard(replacement) ? r : replacement
+      })
     // An effect change may cross the generated deny boundary. Replace it
     // in place, without introducing a second rule or losing its priority.
     const wanted=new Set(next.map(subjectKey))
@@ -279,10 +289,9 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
       // Exact diagnostics are expressed as a prefix grant followed by an
       // extra-argument guard. Never introduce only the broad half.
       if (to) for (const [j,{rule,original}] of output.entries()) {
-        if (original !== undefined || rule.action !== "shell" ||
-            rule.effect !== "allow" || !rule.resource.endsWith(" *")) continue
-        const key = subjectKey({...rule,resource:rule.resource.slice(0,-1)+"?*"})
-        if (supplied.get(key)?.effect !== "ask") continue
+        if (original !== undefined) continue
+        const key = argumentGuard(rule)
+        if (!key) continue
         if (!output.slice(j+1).some(item=>subjectKey(item.rule)===key && item.rule.effect!=="allow"))
           throw new SelectionError("Вместе с разрешением команды выберите проверку дополнительных аргументов.")
       }

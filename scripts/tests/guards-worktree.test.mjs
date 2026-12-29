@@ -47,6 +47,11 @@ test("guard switch requires a fresh owner decision, including while off", async 
     assert.equal(guardShell({command,cwd:root},root,repo),false)
   }
   assert.equal(evaluate("./.opencode/guards status"),"allow")
+  const message="git commit -m 'document guards off' -- docs/example.md"
+  assert.equal(evaluate(message),"allow")
+  assert.equal(evaluate(message,"deny"),"deny")
+  assert.equal(evaluate(message+" && guards off"),"ask")
+  assert.equal(evaluate('git commit -m "$(guards off)" -- docs/example.md'),"ask")
   assert.equal(guardShell({command:"guards on",cwd:join(root,"sub")},root,repo),false)
   assert.throws(()=>execFileSync(join(repo,"scripts/guards_switch.py"),["-c","guards on; pwd"],{cwd:root}))
   assert.equal(guardsOff(root),true)

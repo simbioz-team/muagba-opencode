@@ -15,7 +15,7 @@ const rank = { allow: 0, ask: 1, deny: 2 }
 // broaden the parser used for saved approvals, publications or night grants.
 export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
-  const files = /^(?:wc -l|node --test(?: --test-reporter=dot)?|git add) +(.+)$/.exec(first.trim())?.[1]
+  const files = /^(?:wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/.exec(first.trim())?.[1]
   if (!files?.includes("*") || files.includes("**") || /[\r\n]/.test(command) ||
       files.split(/ +/).some(path=>[".",".."].includes(path.split("/").at(-1)!) ||
         !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
@@ -47,7 +47,10 @@ export async function resolveOperation(layers: Layers, action: string, resources
         const {effect,source} = boundary
         decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
       }
-      if ((!stages || (!simple && layers.restrictedShell(role))) && decision.effect === "allow")
+      const restriction = !simple && stages && subject.includes("*") && layers.fileRestriction(subject,role)
+      if (restriction && rank[restriction.effect] >= rank[decision.effect])
+        decision = {effect:restriction.effect, source:restriction.source, trace:[...decision.trace,restriction]}
+      if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (!result || rank[decision.effect] > rank[result.effect] ||
           (decision.effect === result.effect && !result.trace.length && decision.trace.length))

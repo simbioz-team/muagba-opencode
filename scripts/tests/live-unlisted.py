@@ -7,10 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from permission_cases import cases, prepare
+from permission_cases import cases, exceptions, prepare
 
 repo = Path(__file__).resolve().parents[2]
-sample, scripts = cases(*map(Path, sys.argv[1:])) if len(sys.argv) > 1 else ({}, {})
+sample, scripts, remaining, mcp_rows = cases(*map(Path, sys.argv[1:])) if len(sys.argv) > 1 else ({}, {}, {}, {})
 live = runpy.run_path(str(Path(__file__).with_name("live-connection-permissions.py")))
 reads = ("describe_kind", "goal_tree", "search_tasks", "get_task", "allowed_statuses",
          "task_history", "read_project", "read_question")
@@ -123,11 +123,26 @@ with tempfile.TemporaryDirectory() as tmp:
                     else:
                         print("PASS", number, "0 prompts")
                 assert not failed, failed
+                assert (project / "gh-calls").read_text().splitlines() == ["user", "list", "rate_limit"]
+                assert subprocess.check_output(["git", "rev-list", "--count", "HEAD"], cwd=project).strip() == b"3"
                 # Only query the native permission boundary. Never execute
                 # interpreters or approve an argument from the transcript.
                 for number, script in scripts.items():
                     check("shell", script, "reject", admission=False)
-                    print("ASK", number, "native policy only")
+                    print("ASK", number, "native policy only:", exceptions[number])
+                for number, resource in remaining.items():
+                    action = {86: "muagba_route", 164: "muagba_run", 165: "muagba_criteria",
+                              171: "muagba_criteria", 174: "opencode_worktree_list"}.get(number, "shell")
+                    if number in (86, 174):
+                        check(action, "*")
+                        print("ALLOW", number, "permission boundary")
+                    else:
+                        check(action, resource if action == "shell" else "*", "reject", admission=False)
+                        print("ASK", number, "native policy only:", exceptions[number])
+                for number, action in mcp_rows.items():
+                    assert action.removeprefix("narta-agent_") in reads
+                    check(action, "*")
+                    print("PASS", number, "MCP")
             check("shell", "rg version sample")
             check("shell", "rg version sample | head -1")
             check("shell", "date -Is")
@@ -141,7 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
             for operation in reads:
                 check("narta-agent_" + operation, "*")
             check("narta-agent_update_task", "*", "reject")
-            assert (project / "mcp-calls").read_text().splitlines() == list(reads) * (run + 1)
+            expected = [action.removeprefix("narta-agent_") for action in mcp_rows.values()]
+            assert (project / "mcp-calls").read_text().splitlines() == expected + list(reads) * (run + 1)
             check("shell", "python3 - <<'PY'\nprint(1)\nPY", "reject")
             if not run:
                 check("shell", "fixturecli inspect | head -1", "reject")

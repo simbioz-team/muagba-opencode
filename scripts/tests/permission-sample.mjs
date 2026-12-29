@@ -8,6 +8,7 @@ import {permissionSupply} from "../../src/permissions/update.ts"
 import {readPermissionRules} from "../../src/permissions-config.ts"
 import {permissionMatches,shellParts} from "../../src/policy.ts"
 import {fileListStages,policyForLaunch,resolveOperation} from "../../src/permissions/decision.ts"
+import reasons from "./permission-exceptions.json" with {type:"json"}
 
 const [report,file,project]=process.argv.slice(2)
 if (!project) throw Error("Provide safe.md, opencode.db and project root")
@@ -44,6 +45,7 @@ try {
   const {layers}=policyForLaunch(root,"day")
   if (!layers) throw Error("Cannot load supplied policy")
   const seen=new Map()
+  const expected=new Set(Object.values(reasons).flat())
   const totals={allow:0,ask:0,deny:0,unknown:0}
   console.log("№ | Проверка правил без исполнения | Источник")
   console.log("---:|---|---")
@@ -73,10 +75,16 @@ try {
         native.some(r=>r?.action==="*" && r.effect===effect)?"OpenCode: общее правило":"OpenCode: правило инструмента"
     }
     totals[effect]++
+    if (effect==="ask" && !expected.delete(n)) {
+      // The offline matcher is conservative. Require a successful replay
+      // for every additional prompt, including stdin-only sed filters.
+      source+="; требуется живой прогон"
+      process.exitCode=1
+    }
     console.log(`${n} | ${effect} | ${source}`)
   }
   console.log("\n",JSON.stringify({requests:sample.size,...totals}))
-  if (totals.unknown || totals.deny || totals.ask>6 || sample.size!==137) process.exitCode=1
+  if (totals.unknown || totals.deny || expected.size || sample.size!==137) process.exitCode=1
 } finally {
   db.close()
   rmSync(root,{recursive:true,force:true})

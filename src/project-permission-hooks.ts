@@ -249,7 +249,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
           !mentionsPublication(command) && (shellParts(command)?.length === 1 ||
             (nativeDefault && options.monitor && event.agent === "build" && layer?.effect === "ask" &&
-              fileListStages(command)?.length === 1)) &&
+              fileListStages(command))) &&
           await resolveShell(tool,[command],"allow",false) === "allow") return
       if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },

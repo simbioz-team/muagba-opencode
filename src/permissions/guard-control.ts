@@ -23,6 +23,10 @@ function control(event: any) {
 function requestsSwitch(event: any) {
   const command = event.tool === "shell" ? event.input?.command :
     event.action === "shell" && event.resources?.length === 1 ? event.resources[0] : undefined
+  // A single quoted commit message is data. Keep checking wrappers,
+  // substitutions and every command with a non-literal tail.
+  if (typeof command === "string" &&
+      /^git commit -m '[^'\r\n]*' --(?: [\w./-]+)+$/.test(command)) return false
   return typeof command === "string" && (guardCommand(command) ||
     /(?:\bguards|guards_switch\.py)["']?\s+["']?(?:on|off)\b/.test(command))
 }

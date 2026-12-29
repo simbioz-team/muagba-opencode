@@ -219,13 +219,24 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     };
     return { effect, source, trace };
   }
-  // A literal command pattern cannot prove what files a glob expands to.
-  // Keep the conservative question whenever a shell restriction may apply.
-  function restrictedShell(role?: string) {
-    return [defaultBase, role && defaultRoles.get(role), defaultMode, base,
-      role && roles.get(role), selectedMode, local].some(entries =>
-      entries && entries.some(entry => entry.effect !== "allow" &&
-        (entry.action === "tool" ? ruleMatches(entry.resource, "shell") : ruleMatches(entry.action, "shell"))))
+  // Only disjoint literal prefixes prove a file expansion cannot match.
+  // Preserve the actual restriction and provenance even without a base grant.
+  function fileRestriction(command: string, role?: string): Match | undefined {
+    const prefix = (text:string)=>text.split("*",1)[0].replace(/\s+/g," ")
+    const literal = prefix(command)
+    let question: Match | undefined
+    for (const entries of [defaultBase, role && defaultRoles.get(role), defaultMode, base,
+      role && roles.get(role), selectedMode, local]) {
+      if (!entries) continue
+      for (const {action,resource,effect,file,group,position} of entries) {
+        if (effect === "allow" || !ruleMatches(action,"shell")) continue
+        const pattern = prefix(resource)
+        if (!literal.startsWith(pattern) && !pattern.startsWith(literal)) continue
+        question = {effect,source:file,file,group,position}
+        if (effect === "deny") return question
+      }
+    }
+    return question
   }
-  return { decide, restrictedShell };
+  return { decide, fileRestriction };
 }

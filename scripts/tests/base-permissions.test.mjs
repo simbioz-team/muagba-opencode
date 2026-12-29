@@ -84,6 +84,20 @@ test("partial update cannot install a diagnostic with unrestricted extra argumen
   assert.deepEqual(readPermissionRules(plan.render(()=>true)),rules)
 })
 
+test("a later project ask cannot become a diagnostic grant shadowing its argument guard",()=>{
+  const prior=rules.filter(rule=>!rule.resource.startsWith("date -Is "))
+  const local={action:"shell",resource:"date -Is *",effect:"ask"}
+  const text=renderPermissions(JSON.stringify({permissions:[local]}),prior,[])
+  const {prefix,suffix}=permissionBlocks(prior,[local],[],"\n")
+  const hash=createHash("sha256").update(prefix+"\n"+suffix).digest("hex")
+  const plan=jsonRows(text,supply.template,hash,prior,new Set())
+  for(const pick of [()=>true,row=>row.after==="allow"]) {
+    const updated=readPermissionRules(plan.render(pick))
+    for (const command of ["date -Is","date -Is -s tomorrow"])
+      assert.equal(shellRule(command,updated).effect,"ask")
+  }
+})
+
 test("upgrading a plain or generated release veto leaves listing available",()=>{
   const prior=[rules[0],{action:"shell",resource:"gh release *",effect:"deny"}]
   const {prefix,suffix}=permissionBlocks(prior,[],[],"\n")
