@@ -10,7 +10,7 @@ import tempfile
 from permission_cases import cases, prepare
 
 repo = Path(__file__).resolve().parents[2]
-sample = cases(*map(Path, sys.argv[1:])) if len(sys.argv) > 1 else {}
+sample, scripts = cases(*map(Path, sys.argv[1:])) if len(sys.argv) > 1 else ({}, {})
 live = runpy.run_path(str(Path(__file__).with_name("live-connection-permissions.py")))
 reads = ("describe_kind", "goal_tree", "search_tasks", "get_task", "allowed_statuses",
          "task_history", "read_project", "read_question")
@@ -123,6 +123,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     else:
                         print("PASS", number, "0 prompts")
                 assert not failed, failed
+                # Only query the native permission boundary. Never execute
+                # interpreters or approve an argument from the transcript.
+                for number, script in scripts.items():
+                    check("shell", script, "reject", admission=False)
+                    print("ASK", number, "native policy only")
             check("shell", "rg version sample")
             check("shell", "rg version sample | head -1")
             check("shell", "date -Is")

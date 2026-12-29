@@ -18,6 +18,7 @@ def cases(report: Path, database: Path, source: Path):
                 if row.get("event") == "wait" and row.get("request_id"):
                     rows[row["request_id"]] = row
     result = {}
+    scripts = {}
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         for number, request in re.findall(r"^\| (\d+) \|.*\| (per_\w+) \|$", report.read_text(), re.M):
@@ -32,12 +33,15 @@ def cases(report: Path, database: Path, source: Path):
                 "git show", "git ls-files", "date -Is", "opencode --version", ".venv/bin/python --version",
             )):
                 result[int(number)] = row[0]
+            elif row and row[0] and (row[0].startswith(("node --input", "python3 - <<", "bash -o"))
+                                    or "python3 -c" in row[0]):
+                scripts[int(number)] = row[0]
     finally:
         db.close()
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     if digest != "fb5071f4dea4276c86a3be8f1ef7dbe31c177829036578e3634929b98e6933b1":
         raise ValueError("Unreviewed sample. No commands were executed.")
-    return result
+    return result, scripts
 
 
 def prepare(repo: Path, project: Path, root: Path):
