@@ -765,6 +765,22 @@ presets:
       await other("plan",{steps:[{...review,needs:[]}]})
       await assert.rejects(other("dispatch",reviewJob),/limit/)
       child.time.idle = 2
+      const observe = strict.engine.observe
+      let collision = false
+      strict.engine.observe = (...args)=>{
+        if (collision) return observe(...args)
+        collision = true
+        child.time = {busy:3,idle:2}
+        throw Object.assign(new Error("locked"),{code:"EEXIST",path:"execution.lock"})
+      }
+      try {
+        await assert.rejects(other("dispatch",reviewJob),/limit/)
+        assert.ok(collision)
+        assert.equal(strict.engine.worker(staleJob.sessionID).attempt.status,"running")
+      } finally {
+        strict.engine.observe = observe
+        child.time = {busy:1,idle:2}
+      }
       for (const change of ["busy","foreign","idle-changed"]) {
         const entered = Promise.withResolvers()
         const release = Promise.withResolvers()
@@ -808,6 +824,23 @@ presets:
       assert.equal(released.steps[0].attempts[0].status,"blocked")
       await other("close",{epoch:released.epoch,evidence:"stopped without acceptance"})
       await call("close",{run:"missed-idle",epoch:stopped.epoch,evidence:"released after idle"})
+      for (const writer of [false,true]) {
+        rows.length = 0
+        const run = writer ? "stop-before-gate" : "stop-before-finish"
+        const start = writer ? {...job,branch:"fix/stop-before-gate",steps:[steps[0]]}
+          : {...reviewJob,steps:[{...review,needs:[]}]}
+        const task = await call("start",{run,...start})
+        const id = task.sessionID
+        assert.equal(strict.engine.observe(id,task.dispatch,{outcome:"succeeded",answer:rows[1].id}),true)
+        child.time = {busy:3,idle:2}
+        const {epoch} = await call("stop",{run})
+        if (writer) assert.equal(strict.engine.reserveGate(id,task.dispatch),undefined)
+        else strict.engine.finish(id,"checking","read-only",task.base,undefined,task.dispatch)
+        assert.equal(strict.engine.worker(id).attempt.status,"running")
+        child.time.idle = 4
+        const closed = await call("close",{run,epoch,evidence:"stopped after observation"})
+        assert.equal(closed.steps[0].attempts[0].status,"blocked")
+      }
       for (const outcome of ["failed","interrupted"]) {
         rows.length = 0
         const run = `stopped-${outcome}`

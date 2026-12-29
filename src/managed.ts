@@ -44,9 +44,9 @@ const worktrees = (dir: string) =>
 const isBusy = (info: any) =>
   info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
 
-async function transaction<T>(action: () => T): Promise<T> {
+async function transaction<T>(action: () => T | Promise<T>): Promise<T> {
   for (const ms of [25, 75, 175, 350]) {
-    try { return action() } catch (error) {
+    try { return await action() } catch (error) {
       const lock = error as NodeJS.ErrnoException
       if (lock.code !== "EEXIST" || !lock.path?.endsWith(".lock")) throw error
       await delay(ms)
@@ -318,15 +318,19 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           attempt.directory && info.location?.directory === attempt.directory &&
           info.agent === attempt.route.agent && modelName(info.model) === modelName(attempt.route.model))
         observed = await stoppedHistory(rows,attempt.dispatches!,attempt.directory,attempt.base)
-      if (observation !== undefined) {
-        const latest = await getSession(sessionID).catch(()=>undefined)
-        if (latest?.id !== sessionID || isBusy(latest) || latest.time?.busy !== busy ||
-            latest.time?.idle !== idle || latest.outcome !== outcome ||
-            latest.location?.directory !== attempt.directory || latest.agent !== attempt.route.agent ||
-            modelName(latest.model) !== modelName(attempt.route.model)) return true
-      }
       const matched = observed && observed.outcome === outcome ? observed : undefined
-      if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched,observation))) return true
+      const proceed = await transaction(async()=>{
+        // A lock retry must also renew the session observation.
+        if (observation !== undefined) {
+          const latest = await getSession(sessionID).catch(()=>undefined)
+          if (latest?.id !== sessionID || isBusy(latest) || latest.time?.busy !== busy ||
+              latest.time?.idle !== idle || latest.outcome !== outcome ||
+              latest.location?.directory !== attempt.directory || latest.agent !== attempt.route.agent ||
+              modelName(latest.model) !== modelName(attempt.route.model)) return false
+        }
+        return engine.observe(sessionID,delivery.id,matched,observation)
+      })
+      if (!proceed) return true
     }
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {
