@@ -6,6 +6,9 @@ import { readProjectConfiguration } from '../configuration/index.ts'
 import { orchestrationDefinitions } from '../orchestration/configuration.ts'
 import { pipelinePlan } from './pipeline.ts'
 import pkg from '../../package.json' with {type:'json'}
+import {diagnosticGit} from './git.ts'
+import {textFile} from './pipeline-git.ts'
+import {loadRules,matchBranch,consistencyErrors} from '../branches.ts'
 
 // Values and precedence belong to the readers. Never echo commands, environment,
 // connection settings, permissions, model credentials or parser exceptions.
@@ -59,6 +62,34 @@ export function readiness(root:string,main=root,models?:CatalogModel[]) {
   const add=(operation:string,source:string,state:Finding['state'],detail:string,required=true)=>facts.push({operation,source,state,detail,required})
   const local='Обычная работа'
   add(local,'MUAGBA','ok','Можно обсуждать проект и готовить документы.')
+  const tree='Ветки и рабочие деревья'
+  const delivery='Публикация'
+  try {
+    diagnosticGit(root,'rev-parse','--show-toplevel')
+    try {
+      diagnosticGit(root,'rev-parse','--verify','HEAD')
+      add(tree,'Git','ok','Есть базовый коммит.')
+    }catch{add(tree,'Git','unavailable','Для создания дерева нужна доступная базовая ревизия.')}
+    try {
+      textFile(root,'.opencode/branch-rules.json')
+      const {rules,fromProject}=loadRules(root)
+      const branch=diagnosticGit(root,'branch','--show-current')
+      const source=fromProject?'.opencode/branch-rules.json':'Шаблон MUAGBA'
+      if(!fromProject)add(tree,source,'defect','Согласуйте правила веток проекта. Шаблон не включает проектную поставку.',false)
+      if(consistencyErrors(rules).length)add(tree,source,'defect','Согласуйте шаблоны веток и деревьев.')
+      if(!branch)add(tree,'Git','unavailable','HEAD без имени ветки. Уточните исходную ветку.')
+      else if(!matchBranch(rules,branch).ok)add(tree,source,'defect','Имя текущей ветки вне шаблонов. Сверьте правила.',fromProject)
+      if(!fromProject||!rules.delivery)add(delivery,source,'defect','Настройте delivery для автоматической поставки.')
+      const remote=fromProject?rules.delivery?.remote??'origin':'origin'
+      const configured=diagnosticGit(root,'remote').split('\n').includes(remote)
+      add(delivery,'Git remote',configured?'ok':'defect',configured?'Удалённый репозиторий указан.':'Добавьте целевой remote для отправки изменений.')
+      add(delivery,'GitHub','unavailable','Проверьте доступ и обязательные статусы: /muagba-pipeline details.')
+    }catch{add(tree,'Git','unavailable','Проверьте доступ к правилам и их формат.')}
+  }catch{
+    add(local,'Git','unavailable','Рекомендуем подключить Git для истории изменений. Работать можно без него.',false)
+    add(tree,'Git','unavailable','Установите Git и откройте репозиторий с базовым коммитом.')
+    add(delivery,'Git','unavailable','Сначала проверьте репозиторий и remote.')
+  }
   const roles='Назначение исполнителей'
   try {
     const {settings,routing}=pipelinePlan(root,main)
