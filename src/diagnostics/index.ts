@@ -1,3 +1,4 @@
+import { pipelinePlan } from "./pipeline.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -19,7 +20,6 @@ import {
 import {
   kinds,
   modelName,
-  normalizeRoutingPolicy,
   route,
   type CatalogModel,
 } from "../routing.ts";
@@ -387,23 +387,14 @@ function permissions({ root, evidence }: Context): Probe[] {
 }
 
 function orchestration({ root, evidence }: Context): Probe[] {
-  const file = join(root, ".opencode/routing.json");
+  let file = join(root, ".opencode/routing.json");
   const repair = "Сверьте активный пресет, модели и роли в OpenCode.";
-  if (!existsSync(file))
-    return [
-      probe(
-        "routing",
-        "not_applicable",
-        "Проектная маршрутизация не настроена.",
-        "",
-        file,
-      ),
-    ];
   try {
-    const policy = normalizeRoutingPolicy(
-      JSON.parse(readFileSync(file, "utf8")),
-    );
-    if (!policy) throw new Error("Отсутствует политика маршрутизации.");
+    const { routing, settings } = pipelinePlan(root);
+    if (!routing) return [probe("routing", settings?.managed ? "defect" : "not_applicable",
+      "Проектная маршрутизация не настроена.", repair, file)];
+    if (routing.source === "yaml") file = join(root, ".muagba/orchestration/routing.yaml");
+    const { policy } = routing;
     if (!evidence?.models || !evidence.roles)
       return [
         probe(
@@ -421,7 +412,7 @@ function orchestration({ root, evidence }: Context): Probe[] {
         { kind, risk: [], complexity: "high" as const },
       ])
       .map((work) => {
-        const selection = route(policy, evidence.models!, work);
+        const selection = route(policy, evidence.models!, work, false, undefined, settings?.roles);
         if (!evidence.roles!.includes(selection.agent))
           throw new Error(`Нет активной роли ${selection.agent}.`);
         return {
