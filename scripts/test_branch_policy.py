@@ -1,6 +1,7 @@
 """Проверки единого модуля публикации."""
 
 import json
+import io
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 
 import branch_policy as bp
 import branch_rules
+import delivery_hooks
 
 
 class PublicationReadClassification(unittest.TestCase):
@@ -250,6 +252,31 @@ class BranchPolicyTest(unittest.TestCase):
 
 
 class GitPush(BranchPolicyTest):
+    def test_project_can_publish_unprotected_branches(self):
+        config = Path(self.repo) / ".opencode/branch-rules.json"
+        rules = json.loads(config.read_text())
+        cmd = "git push origin HEAD:refs/heads/misc/topic"
+        self.assertEqual(self.verdict(cmd), "deny")
+        rules["delivery"]["allowUnprotected"] = True
+        rules["protected"].append("stable")
+        config.write_text(json.dumps(rules))
+        self.assertEqual(self.verdict(cmd), "allow")
+        for name in rules["protected"]:
+            self.assertEqual(self.verdict(f"git push origin HEAD:refs/heads/{name}"), "deny")
+        self.assertEqual(self.verdict("gh pr create --head misc/topic --base develop"), "allow")
+        self.assertEqual(self.verdict("gh pr create --head misc/topic --base main"), "ask")
+        self.assertEqual(self.verdict("gh pr create --head main --base develop"), "ask")
+        with mock.patch.object(delivery_hooks, "project_file", return_value=config), \
+             mock.patch.object(delivery_hooks, "load", return_value=branch_rules.load(self.repo)), \
+             mock.patch.object(delivery_hooks, "check_remote_head"):
+            for name in ["misc/topic", "main", "develop", "stable"]:
+                with mock.patch("sys.stdin", io.StringIO(f"HEAD abc refs/heads/{name} def\n")):
+                    if name == "misc/topic":
+                        delivery_hooks.main(["pre-push", "origin"])
+                    else:
+                        with self.assertRaises(branch_rules.RulesError):
+                            delivery_hooks.main(["pre-push", "origin"])
+
     def test_force_respects_configured_push_destination(self) -> None:
         fixture = RepoOnBranch("feat/x")
         with fixture as repo:

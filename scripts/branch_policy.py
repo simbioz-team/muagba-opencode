@@ -62,6 +62,12 @@ def is_work_branch(branch: str | None, rules: Rules) -> bool:
     return matched and kind != "protected"
 
 
+def publishable(branch: str | None, rules: Rules) -> bool:
+    if not branch or branch in rules.protected:
+        return False
+    return is_work_branch(branch, rules) or bool((rules.delivery or {}).get("allowUnprotected"))
+
+
 def explicit_destinations(args: list[str]) -> set[str]:
     positional = [a for a in args if not a.startswith("-")]
     refspecs = positional if any(a.startswith("--repo=") for a in args) else positional[1:]
@@ -150,7 +156,7 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
         return decision(effects["protectedPush"], f"git push: {error}")
     if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
         return unverified("git push: Git не подтвердил назначение только в рабочие ветки")
-    if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
+    if any(not publishable(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
         return decision(effects["invalidDestination"], "git push: назначение не соответствует шаблонам branches")
     if ambiguous:
         return decision(unresolved, f"git push: явно укажите remote {remote}")
@@ -390,7 +396,7 @@ def judge(cmd: str, cwd: str | None) -> dict | None:
             return decision(effects["unverifiedCreate"], "не удалось однозначно определить ветки PR")
         base = option(words, "--base", "-B")
         head = option(words, "--head", "-H") or current_branch(cwd)
-        if base == base_branch and is_work_branch(head, rules):
+        if base == base_branch and publishable(head, rules):
             return decision(effects["verifiedCreate"], f"PR из ветки фичи {head} в {base_branch}")
         return decision(effects["unverifiedCreate"], f"PR {head or '?'} → {base or 'ветка по умолчанию'}: "
                                f"без вопроса — только из ветки фичи в {base_branch} с явным --base {base_branch}")

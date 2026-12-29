@@ -270,9 +270,11 @@ def validate(data) -> list[str]:
     protected = data.get("protected")
     if "delivery" in data:
         d = data["delivery"]
-        if not isinstance(d, dict) or set(d) - {"base", "remote", "pushEveryTasks", "merge"}:
-            errors.append("delivery: допустимы base, remote, pushEveryTasks и merge")
+        if not isinstance(d, dict) or set(d) - {"base", "remote", "pushEveryTasks", "merge", "allowUnprotected"}:
+            errors.append("delivery: допустимы base, remote, pushEveryTasks, merge и allowUnprotected")
         else:
+            if not isinstance(d.get("allowUnprotected", False), bool):
+                errors.append("delivery.allowUnprotected: требуется true или false")
             n = d.get("pushEveryTasks")
             if "pushEveryTasks" in d and (type(n) is not int or n < 1):
                 errors.append("delivery.pushEveryTasks: нужно положительное целое")

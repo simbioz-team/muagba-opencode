@@ -72,6 +72,11 @@ def main(args):
             if not ref.startswith(scope["branchPrefix"]):
                 raise RulesError(f"delivery: запрещена публикация {ref} вне веток приёмника")
             name = ref.removeprefix(scope["branchPrefix"])
+            if rules.delivery.get("allowUnprotected") and args[1] == rules.delivery.get("remote"):
+                if name in rules.protected:
+                    raise RulesError(f"защищённая ветка: {name}")
+                check_remote_head(rules, args[1], name)
+                continue
             if (args[1] != rules.delivery.get("remote") or
                     name in push_protected(rules) or not delivery_target(rules, name) or
                     os.environ.get("MUAGBA_PUBLISH") != f"{ref}@{sha}"):

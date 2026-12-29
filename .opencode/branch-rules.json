@@ -1,0 +1,24 @@
+{
+  "protected": ["main", "develop"],
+  "delivery": {"base": "develop", "remote": "origin", "allowUnprotected": true},
+  "branches": {
+    "feature": "feature/<key>",
+    "short": "fix/<key>",
+    "taskFeature": "task/feature/<key>/<task>",
+    "taskFix": "task/fix/<key>/<task>",
+    "improvement": "improvement/<key>",
+    "maintenance": "maintenance/<key>",
+    "docs": "docs/<key>",
+    "verification": "verification/<key>",
+    "research": "research/<key>",
+    "restructure": "restructure/<key>",
+    "hotfix": "hotfix/<key>",
+    "release": "release/v<version>"
+  },
+  "key": "[A-Za-z0-9][A-Za-z0-9._-]*",
+  "worktrees": {
+    "agent": ["agent-*", "muagba-*"],
+    "task": ["feature-*", "fix-*", "task-*", "improvement-*", "maintenance-*", "docs-*", "verification-*", "research-*", "restructure-*", "hotfix-*"],
+    "legacy": []
+  }
+}
