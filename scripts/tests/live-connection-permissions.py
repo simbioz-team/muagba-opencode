@@ -298,7 +298,8 @@ def serve(project, root, mode, *, register=False, bin_dir=None):
     if bin_dir:
         env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
     root.mkdir()
-    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root.parent / "data"),
+    env.update(OPENCODE_DISABLE_MODELS_DEV="1", OPENCODE_DISABLE_AUTOUPDATE="1",
+               HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root.parent / "data"),
                XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
                OPENCODE_PASSWORD="local-permission-test-only", MUAGBA_MODE=mode)
     authentication = base64.b64encode(f"opencode:{env['OPENCODE_PASSWORD']}".encode()).decode()
