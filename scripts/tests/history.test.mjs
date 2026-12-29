@@ -30,6 +30,23 @@ test("stopped recovery pairs a background shell result with its original call on
   const stopped=(...middle)=>stoppedHistory([user,...middle,answer,idle],[delivery],directory,base)
   assert.equal(check(start,output),undefined)
   assert.deepEqual(await stopped(start,notice,output),success)
+  const second=structuredClone(start)
+  second.id="tools2"
+  second.content[0].state.metadata.shellID="sh_second"
+  const done={...output,id:"second-end",text:output.text.replace("sh_1234","sh_second"),
+    metadata:{...output.metadata,shellID:"sh_second",jobID:"sh_second"}}
+  assert.deepEqual(await stopped(start,second,done,output),success)
+  assert.equal(check(start),undefined)
+  assert.equal(await stopped(start),undefined)
+  assert.equal(await stopped(start,second,output),undefined)
+  for (const outcome of ["failed","interrupted"]) {
+    const end={...idle,outcome}
+    assert.equal(correlate([user,start,end],[delivery]),undefined)
+    assert.equal(await stoppedHistory([user,start,second,output,end],[delivery],directory,base),undefined)
+    const aborted={...tools(...start.content,{...read,state:{...read.state,error:{type:"aborted",message:"cancelled"}}}),
+      finish:"error",error:{type:"aborted"}}
+    assert.equal(await stoppedHistory([user,aborted,end],[delivery],directory,base),undefined)
+  }
   for (const change of [{description:"other"},{text:output.text+"extra"},
     {metadata:{...output.metadata,source:"other"}},{metadata:{...output.metadata,shellID:"sh_other"}},
     {metadata:{...output.metadata,jobID:"sh_other"}},{metadata:{...output.metadata,state:"running"}},

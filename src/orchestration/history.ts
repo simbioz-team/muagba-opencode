@@ -67,12 +67,12 @@ export async function stoppedHistory(rows: unknown[], deliveries: Dispatch[], di
   const shells = new Map<string,string>()
   for (const value of rows) {
     const row = value as Record<string,any>
-    if (row?.type === "user" || row?.type === "idle") shells.clear()
-    if (row?.type === "assistant" && row.finish === "tool-calls" && Array.isArray(row.content)) {
+    if (shells.size && (row?.type === "user" || row?.type === "idle")) return
+    if (row?.type === "assistant" && Array.isArray(row.content)) {
       for (const part of row.content) {
         const state = part?.state
-        if (part?.type !== "tool" || part.name !== "shell" || state?.status !== "completed" ||
-            state.metadata?.status !== "running") continue
+        if (part?.type !== "tool" || part.name !== "shell" || state?.metadata?.status !== "running") continue
+        if (state.status !== "completed") return
         const id = state.metadata.shellID
         if (typeof id !== "string" || !/^sh_[a-zA-Z0-9]+$/.test(id) || shells.has(id) ||
             typeof state.input?.command !== "string" || !state.input.command) return
@@ -108,7 +108,7 @@ export async function stoppedHistory(rows: unknown[], deliveries: Dispatch[], di
     } catch { return }
     notices.add(value)
   }
-  return matchHistory(rows,deliveries,notices)
+  if (!shells.size) return matchHistory(rows,deliveries,notices)
 }
 
 export function correlate(rows: unknown[], deliveries: Dispatch[]) {
@@ -136,6 +136,8 @@ function matchHistory(rows: unknown[], deliveries: Dispatch[], stopped?: Set<unk
       outcome = undefined
     } else if (row.type === "assistant" && pending && !answer && Array.isArray(row.content)) {
       const tools = row.content.filter((p:any) => p?.type === "tool")
+      // The ordinary path cannot authenticate a background completion.
+      if (!stopped && tools.some((p:any)=>p.name === "shell" && p.state?.metadata?.status === "running")) return
       const end = rows.at(-1) as Record<string,unknown>
       if (stopped && index === deliveries.length - 1 && row === rows.at(-2) &&
           end?.type === "idle" && end.outcome === "interrupted" &&
