@@ -93,12 +93,41 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
       );
     } else {
       const limit = settings?.maxAttempts ?? preset?.preset.limits?.attempts;
-      for (const run of ["success", "failure", "cancel", "timeout"]) {
-        const s = plan({ ...scope, run });
+      for (const run of ["success", "failure", "cancel", "timeout", "budget"]) {
+        const s =
+          run === "budget"
+            ? engine.control(
+                { ...scope, run },
+                "owner",
+                "plan",
+                { steps: [step], budgetUSD: 1 },
+                settings,
+              )
+            : plan({ ...scope, run });
         const reserve = () =>
           engine.reserve(s, "owner", step.id, routing.policy, models, settings);
         reserve();
         engine.patch(s, "owner", step.id, 1, { sessionID: run });
+        if (run === "budget") {
+          check(
+            "Превышение бюджета запрещает отправку",
+            rejects(
+              () =>
+                engine.send(
+                  { ...s, reserveUSD: 2 },
+                  "owner",
+                  run,
+                  1,
+                  "fixture",
+                  run,
+                ),
+              /Budget unavailable/,
+            ),
+          );
+          engine.patch(s, "owner", step.id, 1, { status: "failed" });
+          engine.control(s, "owner", "close", { evidence: "fixture" });
+          continue;
+        }
         engine.send(s, "owner", run, 1, "fixture", run);
         const evidence = { step: step.id, attempt: 1, evidence: "fixture" };
         if (run === "cancel") {
