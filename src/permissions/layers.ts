@@ -209,7 +209,12 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
         if (!matches(entry, action, resource)) {
           if (!fileList || !ruleMatches(entry.action, action) || !mayOverlap(resource, entry.resource)) continue
           for (const pattern of partial.keys()) {
-            if (matches(entry, action, pattern)) partial.delete(pattern)
+            if (!matches(entry, action, pattern)) continue
+            // An overriding allow explains why the general grant still
+            // applies. Never turn it into a grant for an unmatched list.
+            if (effect === "allow" && trace.at(-1)?.effect === "allow")
+              trace.push(partial.get(pattern)!, match)
+            partial.delete(pattern)
           }
           if (effect !== "allow") partial.set(entry.resource, match)
           continue

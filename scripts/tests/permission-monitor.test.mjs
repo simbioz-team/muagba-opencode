@@ -133,12 +133,21 @@ ${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'wc -l src/private.md'}]
     for (const files of ["src/config.ts src/*.ts","src/*.ts src/config.ts","src/a.ts src/config.ts",
       "src/*.ts docs/*.md","docs/*.md src/*.ts | head -1","src/config.ts src/*.md"])
       assert.equal(await check(files),effect,files)
+    for (const neighbour of ["./README.md",".gitignore","./.hidden/file","'two words'","../README","имя.txt","-x"]) {
+      for (const files of [`src/config.ts ${neighbour}`,`${neighbour} src/config.ts`,
+        `src/*.ts ${neighbour}`,`${neighbour} src/*.ts`])
+        assert.equal(await check(files),effect,files)
+    }
     mkdirSync(join(root,".muagba/local"))
     for (const override of ["allow","ask"]) {
       writeFileSync(join(root,".muagba/local/permissions.yaml"),
         `version: 1\n${override}: [{shell: 'wc -l src/config.ts'}]\n`)
       for (const files of ["src/config.ts","src/*.ts","src/confi*.ts","src/config.ts src/*.ts",
         "docs/*.md src/*.ts | head -1"]) assert.equal(await check(files),override,files)
+      const explanation=await resolveOperation(policyForLaunch(root,"day").layers,
+        "shell",["wc -l src/*.ts"],"build",undefined,true)
+      assert.equal(explanation.source,".muagba/local/permissions.yaml")
+      assert.equal(explanation.trace.at(-1).effect,override)
       assert.equal(await check("src/*.ts src/*.md"),effect)
       assert.equal(await check("src/*"),effect)
     }
