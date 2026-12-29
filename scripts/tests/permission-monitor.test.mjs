@@ -52,6 +52,23 @@ deny: [{shell: 'tail -2'}, {shell: 'wc -l src/config.ts'}]
     assert.equal(fileListStages(command),null,command)
 })
 
+test("glob restrictions respect suffixes and the final covering layer",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'wc *'}]\ndeny: [{shell: 'wc -l src/*.md'}]\n")
+  const check=async command=>resolveOperation(policyForLaunch(root,"day").layers,
+    "shell",[command],"build",undefined,true)
+  assert.equal((await check("wc -l src/*.ts")).effect,"allow")
+  assert.equal((await check("wc -l src/*.md")).effect,"deny")
+  assert.equal((await check("wc -l src/a*")).effect,"deny")
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\ndeny: [{shell: 'wc -l src/*'}]\n")
+  mkdirSync(join(root,".muagba/local"))
+  for (const effect of ["ask","allow"]) {
+    writeFileSync(join(root,".muagba/local/permissions.yaml"),`version: 1\n${effect}: [{shell: 'wc -l src/*'}]\n`)
+    const result=await check("wc -l src/*.ts")
+    assert.equal(result.effect,effect)
+    assert.equal(result.source,".muagba/local/permissions.yaml")
+  }
+})
+
 test("questions identify the requesting layer without copying arguments to the audit",async t=>{
   const rows=[]
   const {monitor}=fixture(t,"version: 1\n",{write:row=>rows.push(row)})
@@ -104,6 +121,52 @@ async function project(t, yaml, extra) {
   }
   return {check,audit,hooks,requests:()=>requests}
 }
+
+test("each operand retains its own restriction and personal override",async t=>{
+  for (const effect of ["ask","deny"]) {
+    const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'head -1'}]
+${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'wc -l src/private.md'}]
+`)
+    const check=async files=>(await resolveOperation(policyForLaunch(root,"day").layers,
+      "shell",["wc -l "+files],"build",undefined,true)).effect
+    for (const files of ["src/config.ts src/*.ts","src/*.ts src/config.ts","src/a.ts src/config.ts",
+      "src/*.ts docs/*.md","docs/*.md src/*.ts | head -1","src/config.ts src/*.md"])
+      assert.equal(await check(files),effect,files)
+    for (const neighbour of ["./README.md",".gitignore","./.hidden/file","'two words'","../README","имя.txt","-x"]) {
+      for (const files of [`src/config.ts ${neighbour}`,`${neighbour} src/config.ts`,
+        `src/*.ts ${neighbour}`,`${neighbour} src/*.ts`])
+        assert.equal(await check(files),effect,files)
+    }
+    mkdirSync(join(root,".muagba/local"))
+    for (const override of ["allow","ask"]) {
+      writeFileSync(join(root,".muagba/local/permissions.yaml"),
+        `version: 1\n${override}: [{shell: 'wc -l src/config.ts'}]\n`)
+      for (const files of ["src/config.ts","src/*.ts","src/confi*.ts","src/config.ts src/*.ts",
+        "docs/*.md src/*.ts | head -1"]) assert.equal(await check(files),override,files)
+      const explanation=await resolveOperation(policyForLaunch(root,"day").layers,
+        "shell",["wc -l src/*.ts"],"build",undefined,true)
+      assert.equal(explanation.source,".muagba/local/permissions.yaml")
+      assert.equal(explanation.trace.at(-1).effect,override)
+      assert.equal(await check("src/*.ts src/*.md"),effect)
+      assert.equal(await check("src/*"),effect)
+    }
+  }
+})
+
+test("multi-file test and Git invocations keep restrictions on later operands",async t=>{
+  for (const prefix of ["node --test","node --test --test-reporter=dot","git add","git commit -m 'message' --"]) {
+    const {root}=fixture(t,`version: 1
+allow: [{shell: "${prefix} *"}]
+deny: [{shell: "${prefix} src/private.ts"}]
+`)
+    const {layers}=policyForLaunch(root,"day")
+    for (const files of ["docs/*.ts src/private.ts","src/private.ts docs/*.ts","docs/*.ts src/*.ts"]) {
+      const {effect}=await resolveOperation(layers,"shell",[`${prefix} ${files}`],"build",undefined,true)
+      assert.equal(effect,"deny",`${prefix} ${files}`)
+    }
+  }
+})
 
 test("file list confirmation is requested once by the native shell, including YAML ask",async t=>{
   const {root,monitor}=fixture(t,"version: 1\nask: [{shell: 'wc -l private/*'}]\n")

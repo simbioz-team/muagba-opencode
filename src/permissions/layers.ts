@@ -156,6 +156,18 @@ function matches(entry: Entry, action: string, resource: string) {
   );
 }
 
+// A literal prefix or suffix can prove two glob patterns disjoint. With
+// multiple stars, retain ambiguous restrictions rather than guessing files.
+function mayOverlap(left: string, right: string) {
+  const a = left.replace(/ +/g, " ")
+  const b = right.replace(/ +/g, " ")
+  if (!b.includes("*")) return ruleMatches(a, b)
+  const start = (s:string) => s.slice(0, s.indexOf("*"))
+  const end = (s:string) => s.slice(s.lastIndexOf("*")+1)
+  return (a.startsWith(start(b)) || b.startsWith(start(a))) &&
+    (a.endsWith(end(b)) || b.endsWith(end(a)))
+}
+
 export function loadLayers(main: string, mode: "day" | "night",preview?:ReadonlyMap<string,string|null>) {
   main = resolve(main);
   const policy = mechanisms(main)?.permissions;
@@ -184,13 +196,31 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     resource: string,
     role: string | undefined,
     connection?: ConnectionDecision,
+    fileList = false,
   ) {
     const trace: Match[] = [];
+    // Resolve each overlapping restriction in layer order before combining
+    // files. An exception for one path cannot grant the rest of the glob.
+    const partial = new Map<string, Match>()
     function apply(entries: Entry[] = []) {
       for (const entry of entries) {
-        if (!matches(entry, action, resource)) continue;
         const { effect, file, group, position } = entry;
-        trace.push({ effect, source: file, file, group, position });
+        const match = { effect, source: file, file, group, position }
+        if (!matches(entry, action, resource)) {
+          if (!fileList || !ruleMatches(entry.action, action) || !mayOverlap(resource, entry.resource)) continue
+          for (const pattern of partial.keys()) {
+            if (!matches(entry, action, pattern)) continue
+            // An overriding allow explains why the general grant still
+            // applies. Never turn it into a grant for an unmatched list.
+            if (effect === "allow" && trace.at(-1)?.effect === "allow")
+              trace.push(partial.get(pattern)!, match)
+            partial.delete(pattern)
+          }
+          if (effect !== "allow") partial.set(entry.resource, match)
+          continue
+        }
+        partial.clear()
+        trace.push(match);
       }
     }
     function applyConnection() {
@@ -212,6 +242,9 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     if (role) apply(roles.get(role));
     apply(selectedMode);
     apply(local);
+    for (const restriction of partial.values()) {
+      if (trace.at(-1)?.effect !== "deny") trace.push(restriction)
+    }
     if (!trace.length && connection?.layer === "fallback") applyConnection();
     const { effect, source } = trace.at(-1) ?? {
       effect: fallback.unmatched,
@@ -219,24 +252,5 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     };
     return { effect, source, trace };
   }
-  // Only disjoint literal prefixes prove a file expansion cannot match.
-  // Preserve the actual restriction and provenance even without a base grant.
-  function fileRestriction(command: string, role?: string): Match | undefined {
-    const prefix = (text:string)=>text.split("*",1)[0].replace(/\s+/g," ")
-    const literal = prefix(command)
-    let question: Match | undefined
-    for (const entries of [defaultBase, role && defaultRoles.get(role), defaultMode, base,
-      role && roles.get(role), selectedMode, local]) {
-      if (!entries) continue
-      for (const {action,resource,effect,file,group,position} of entries) {
-        if (effect === "allow" || !ruleMatches(action,"shell")) continue
-        const pattern = prefix(resource)
-        if (!literal.startsWith(pattern) && !pattern.startsWith(literal)) continue
-        question = {effect,source:file,file,group,position}
-        if (effect === "deny") return question
-      }
-    }
-    return question
-  }
-  return { decide, fileRestriction };
+  return { decide };
 }

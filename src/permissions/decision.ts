@@ -13,12 +13,30 @@ export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
+function fileSubjects(stage: string, strict = false) {
+  const match = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/.exec(stage)
+  if (!match) return []
+  const paths = match[2].split(/ +/)
+  const subjects: string[] = []
+  for (const raw of paths) {
+    const literal = raw.replace(/^(['"])([^'"]+)\1$/, "$2")
+    const path = literal.replace(/^(?:\.\/)+/, "")
+    if (strict && (raw.includes("**") || [".",".."].includes(raw.split("/").at(-1)!) ||
+        !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(raw))) return []
+    // Unknown neighbours never participate in a grant, but must not hide
+    // known operands from their own checks.
+    if (!raw.startsWith("-")) {
+      subjects.push(`${match[1]} ${raw}`)
+      if (literal !== raw) subjects.push(`${match[1]} ${literal}`)
+      if (path !== literal && path) subjects.push(`${match[1]} ${path}`)
+    }
+  }
+  return subjects
+}
+
 export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
-  const files = /^(?:wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/.exec(first.trim())?.[1]
-  if (!files?.includes("*") || files.includes("**") || /[\r\n]/.test(command) ||
-      files.split(/ +/).some(path=>[".",".."].includes(path.split("/").at(-1)!) ||
-        !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
+  if (!first.includes("*") || !fileSubjects(first.trim(),true).length || /[\r\n]/.test(command) ||
       rest.some(part=>!/^ *(?:head|tail) -\d+ *$/.test(part))) return null
   return [first,...rest].map(part=>part.trim())
 }
@@ -35,11 +53,15 @@ export async function resolveOperation(layers: Layers, action: string, resources
   for (const resource of resources.length ? resources : ["*"]) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
     const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) : null)
-    for (const subject of new Set([resource, ...stages ?? []])) {
+    // Keep whole-command and stage restrictions. Also check each operand
+    // in isolation so a neighbouring path cannot hide a restricted file.
+    const operands = action === "shell" && daytime && role === "build"
+      ? (stages ?? [resource]).flatMap(stage=>fileSubjects(stage)) : []
+    for (const subject of new Set([resource, ...stages ?? [], ...operands])) {
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
       const file = binding?.authoritative && !binding.layer ? undefined : binding
-      let decision = layers.decide(action, subject, role, file)
+      let decision = layers.decide(action, subject, role, file, !simple && (!!stages || operands.includes(subject)) && subject.includes("*"))
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
       const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined
@@ -47,9 +69,6 @@ export async function resolveOperation(layers: Layers, action: string, resources
         const {effect,source} = boundary
         decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
       }
-      const restriction = !simple && stages && subject.includes("*") && layers.fileRestriction(subject,role)
-      if (restriction && rank[restriction.effect] >= rank[decision.effect])
-        decision = {effect:restriction.effect, source:restriction.source, trace:[...decision.trace,restriction]}
       if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (!result || rank[decision.effect] > rank[result.effect] ||
