@@ -114,6 +114,10 @@ STAGE_TITLE = dict(STAGES)
 STAGE_ORDER = [s for s, _ in STAGES]
 
 TRAITS = {
+    "git": "пользователь выбрал настройку Git",
+    "narta": "задачи ведутся в Narta",
+    "managed": "выбрано управляемое назначение моделей",
+    "costs": "выбран учёт расходов",
     "ui": "есть интерфейс, который человек открывает в браузере",
     "storage": "есть постоянное хранилище",
     "remote": "есть удалённый репозиторий",
@@ -2084,6 +2088,13 @@ PROBES = [
     Probe("dry.passed", "Э11", "задача прошла весь путь", kind=HUMAN,
           watch=[".opencode/check.sh"], fills=("выбор задачи для прогона", None)),
     Probe("dry.baseline", "Э11", "база зафиксирована", run=pr_dry_baseline),
+    Probe("selected.narta", "Э8", "проверены чтение задачи и маршрут Narta", kind=HUMAN,
+          needs="narta", watch=["opencode.jsonc", "opencode.json", ".mcp.json"]),
+    Probe("selected.managed", "Э8", "проверены модели, роли и ожидаемые запреты", kind=HUMAN,
+          needs="managed", watch=[".muagba/orchestration/routing.yaml", ".opencode/routing.json",
+                                  ".muagba/permissions/base.yaml", "opencode.jsonc", "opencode.json"]),
+    Probe("selected.costs", "Э10", "проверены тарифы и полнота учёта", kind=HUMAN,
+          needs="costs", watch=[".muagba/local/usage.yaml", ".muagba/orchestration/routing.yaml"]),
 ]
 BY_ID = {p.id: p for p in PROBES}
 
@@ -2221,9 +2232,18 @@ def evaluate(ctx: Ctx, state: State, opts: Options) -> dict:
     """Вердикты по всем пробам. Дорогие откладываются до момента, когда нужны."""
     verdicts: dict[str, V] = {}
     deferred: list[Probe] = []
+    local = (state.traits.get("git") is False and not state.traits.get("remote")
+             and not ctx.exists(".git") and pr_git_repo(ctx).verdict != OK)
 
     for probe in PROBES:
         if opts.only_stage and opts.only_stage not in (probe.stage, blocking_stage(probe)):
+            continue
+        if local and (probe.id.startswith("git.") or probe.id in {
+                "dry.baseline", "cycle.branching", "roles.isolation", "roles.parallel"}):
+            verdicts[probe.id] = skip("Git отложен: история, ветки и рабочие деревья недоступны")
+            continue
+        if probe.id.startswith("selected.") and not state.traits.get(probe.needs):
+            verdicts[probe.id] = skip("возможность не выбрана")
             continue
         if probe.after_confirmation and not state.confirmed.get(probe.after_confirmation):
             verdicts[probe.id] = skip(f"нет подтверждения {probe.after_confirmation}")
@@ -2312,7 +2332,7 @@ def orphans(state: State) -> list[str]:
 
 
 def undeclared(state: State, verdicts: dict) -> list[str]:
-    need = {p.needs for p in PROBES if p.needs and p.id in verdicts}
+    need = {p.needs for p in PROBES if p.needs and p.id in verdicts and verdicts[p.id].verdict != SKIP}
     return sorted(t for t in need if state.traits.get(t) is None)
 
 
