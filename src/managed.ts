@@ -285,23 +285,32 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
   // normal verification; never close another coordinator's run or accept work.
   async function reconcileStopped(ids: string[]) {
     for (const id of ids) {
+      // Fence older checks before any async reads, including a busy or
+      // unavailable session that must keep its reservation.
+      const observation = await transaction(()=>engine.beginStoppedObservation(id))
+      if (observation === undefined) continue
       const info = await getSession(id).catch(() => undefined)
       if (info?.id !== id || !info.time?.idle || isBusy(info)) continue
       const w = engine.worker(id)
       if (!w?.run.stopped || !w.run.managed || w.run.closed || w.attempt.gateClaim ||
           w.attempt.status !== "running" || w.attempt.directory !== info.location?.directory ||
           w.attempt.route.agent !== info.agent || modelName(w.attempt.route.model) !== modelName(info.model)) continue
-      await complete(id, info)
+      await complete(id, info, observation)
     }
   }
-  async function complete(sessionID: string, info: any) {
+  async function complete(sessionID: string, info: any, observation?:number) {
     const worker = engine.worker(sessionID)
     if (!worker) return false
     const attempt = worker.attempt
     if (attempt.status !== "running" || attempt.gateClaim) return true
     const delivery = attempt.dispatches?.at(-1)
     if (worker.run.managed) {
+      if (worker.run.stopped && observation === undefined) {
+        await reconcileStopped([sessionID])
+        return true
+      }
       if (!delivery || isBusy(info)) return true
+      const busy = info.time?.busy, idle = info.time?.idle, outcome = info.outcome
       const bound = info.id === sessionID && info.projectID === projectID
       const rows = bound ? await history(sessionID).catch(() => []) : []
       let observed = correlate(rows,attempt.dispatches!)
@@ -309,8 +318,15 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           attempt.directory && info.location?.directory === attempt.directory &&
           info.agent === attempt.route.agent && modelName(info.model) === modelName(attempt.route.model))
         observed = await stoppedHistory(rows,attempt.dispatches!,attempt.directory,attempt.base)
-      const matched = observed && observed.outcome === info.outcome ? observed : undefined
-      if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched))) return true
+      if (observation !== undefined) {
+        const latest = await getSession(sessionID).catch(()=>undefined)
+        if (latest?.id !== sessionID || isBusy(latest) || latest.time?.busy !== busy ||
+            latest.time?.idle !== idle || latest.outcome !== outcome ||
+            latest.location?.directory !== attempt.directory || latest.agent !== attempt.route.agent ||
+            modelName(latest.model) !== modelName(attempt.route.model)) return true
+      }
+      const matched = observed && observed.outcome === outcome ? observed : undefined
+      if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched,observation))) return true
     }
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {

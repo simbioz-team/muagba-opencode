@@ -765,6 +765,33 @@ presets:
       await other("plan",{steps:[{...review,needs:[]}]})
       await assert.rejects(other("dispatch",reviewJob),/limit/)
       child.time.idle = 2
+      for (const change of ["busy","foreign","idle-changed"]) {
+        const entered = Promise.withResolvers()
+        const release = Promise.withResolvers()
+        const concurrent = managed(ctx,root,async()=>catalog,false,root,async()=>{
+          const snapshot = structuredClone(rows)
+          entered.resolve()
+          await release.promise
+          return snapshot
+        })
+        let launch
+        concurrent.register({add:t=>{if(t.name==="muagba_run") launch=t.execute}})
+        const delayed = launch({...scope,task:"next-task",run:"next-expert",action:"dispatch",...reviewJob},
+          {sessionID:"nextExpert"})
+        await entered.promise
+        if (change==="busy") child.time = {busy:3,idle:2}
+        if (change==="foreign") rows.splice(1,0,{type:"user",id:"foreign"})
+        if (change==="idle-changed") child.time = {busy:3,idle:4}
+        else {
+          const newer = await call("status",{run:"missed-idle"})
+          assert.equal(newer.steps[0].attempts[0].status,"running")
+        }
+        release.resolve()
+        await assert.rejects(delayed,/limit/)
+        assert.equal(strict.engine.worker(staleJob.sessionID).attempt.status,"running")
+        if (change==="foreign") rows.splice(1,1)
+        child.time = {busy:1,idle:2}
+      }
       rows.splice(1,0,{type:"user",id:"foreign"})
       await assert.rejects(other("dispatch",reviewJob),/limit/)
       rows.splice(1,1)
