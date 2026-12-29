@@ -168,6 +168,8 @@ function mayOverlap(left: string, right: string) {
     (a.endsWith(end(b)) || b.endsWith(end(a)))
 }
 
+export const personalPermissions = ".muagba/local/permissions.yaml"
+
 export function loadLayers(main: string, mode: "day" | "night",preview?:ReadonlyMap<string,string|null>) {
   main = resolve(main);
   const policy = mechanisms(main)?.permissions;
@@ -189,7 +191,7 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     true,
     preview,
   );
-  const local = readLayer(main, ".muagba/local/permissions.yaml",false,preview);
+  const local = readLayer(main, personalPermissions,false,preview);
 
   function decide(
     action: string,
