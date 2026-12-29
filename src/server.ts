@@ -589,8 +589,7 @@ export default Plugin.define({
     const notice = startupNotice(root,main)
     const showReadiness = async (sessionID:string) => {
       if (controller.signal.aborted || await nightMode(sessionID)) return
-      const text = notice()
-      if (text) await ctx.session.synthetic({sessionID,text,description:text,resume:false})
+      await notice(text=>ctx.session.synthetic({sessionID,text,description:text,resume:false}))
     }
     watchGuards(root, () => ctx.agent.reload(), controller.signal)
     const notifyUpdate = await registerPermissionUpdate(ctx,{

@@ -42,7 +42,7 @@ function project(t) {
     });
   return { root, put, git, wizard };
 }
-test("Без Git можно работать, повторное уведомление только после возврата проблемы", (t) => {
+test("Без Git можно работать, повторное уведомление только после возврата проблемы", async (t) => {
   const { root, git } = project(t);
   const facts = readiness(root);
   assert.equal(
@@ -55,13 +55,30 @@ test("Без Git можно работать, повторное уведомл�
   );
   assert.equal(assess([]), "Недостаточно данных");
   const notice = readinessNotice(root);
-  assert.match(notice(), /подключить Git/);
-  assert.equal(notice(), "");
+  const send = async () => {};
+  assert.match(await notice(send), /подключить Git/);
+  assert.equal(await notice(send), "");
   const cache = project(t).root;
-  assert.match(readinessNotice(root, root, cache)(), /подключить Git/);
-  assert.equal(readinessNotice(root, root, cache)(), "");
+  const failed = readinessNotice(root, root, cache);
+  await assert.rejects(
+    failed(async () => {
+      throw new Error("offline");
+    }),
+    /offline/,
+  );
+  assert.match(
+    await readinessNotice(root, root, cache)(send),
+    /подключить Git/,
+  );
+  assert.equal(await readinessNotice(root, root, cache)(send), "");
   git("init", "-q");
-  assert.match(notice(), /delivery/);
+  await assert.rejects(
+    notice(async () => {
+      throw new Error("offline");
+    }),
+    /offline/,
+  );
+  assert.match(await notice(send), /delivery/);
   assert.match(renderFindings(readiness(root)), /Добавьте целевой remote/);
 });
 test("Wizard: отложенный Git, автономная работа и явное включение интеграций", (t) => {
@@ -78,6 +95,17 @@ test("Wizard: отложенный Git, автономная работа и я�
   assert.equal(selected().filter((p) => p.verdict === "fail").length, 2);
   for (const id of ["managed", "costs", "narta"])
     assert.throws(() => wizard("confirm", "selected." + id, "--note", "  "));
+  for (const file of [
+    ".muagba/permissions/mcp/narta-agent.yaml",
+    ".opencode/mcp-permissions/narta-agent/opencode.jsonc",
+  ]) {
+    put(file, "{}");
+    for (const id of ["managed", "narta"])
+      wizard("confirm", "selected." + id, "--note", "Проверено");
+    assert.ok(selected().every((p) => p.verdict === "ok"));
+    put(file, "{ }");
+    assert.equal(selected().filter((p) => p.verdict === "fail").length, 2);
+  }
   for (const file of [
     ".muagba/local/permissions.yaml",
     ".muagba/permissions/roles/implementer.yaml",
@@ -201,6 +229,15 @@ test("Пробная задача: запреты, повторы, отмена,
   assert.match(standard, /Пройдено · Без подтверждённых входов Ready/);
   assert.match(standard, /остановил повтор после 3/);
   assert.doesNotMatch(standard, /Ошибка|прервана/);
+  put(
+    ".muagba/permissions/base.yaml",
+    "version: 1\ndeny: [{shell: './.opencode/check.sh --ready'}]\n",
+  );
+  assert.ok(
+    readiness(root, root, models).some(
+      (f) => f.state === "defect" && f.detail.includes("Ready: deny"),
+    ),
+  );
 });
 test("Доступ к защите, контекст CI и подготовка копии", async (t) => {
   const { root, put, git } = project(t);
@@ -238,6 +275,32 @@ test("Доступ к защите, контекст CI и подготовка 
     };
   });
   assert.match(partial, /basic.*неполные данные.*отказ доступа/);
+  for (const denied of [
+    "rules/branches/develop",
+    "branches/develop/protection",
+  ]) {
+    const state = await githubRules("org/demo", "develop", async (path) => {
+      if (path === denied) throw { status: 403 };
+      if (path === "branches/develop")
+        return { name: "develop", protected: false };
+      if (path.startsWith("rules/")) return [];
+      throw {
+        stdout: JSON.stringify({
+          status: 404,
+          message: "Branch not protected",
+        }),
+      };
+    });
+    assert.match(state, /отказ доступа/);
+  }
+  put(
+    ".github/workflows/ci.yml",
+    "on: pull_request\njobs: {tests: {if: false, steps: []}}",
+  );
+  assert.match(
+    await renderPipeline(root, root, "audit", async () => partial),
+    /«tests»/,
+  );
   for (const target of [
     "push",
     "{pull_request: {branches: [main]}}",

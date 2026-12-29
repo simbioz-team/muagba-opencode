@@ -430,7 +430,7 @@ export function readiness(
           }
           if (choice.writer && layers) {
             const decision = layers.decide(
-              "bash",
+              "shell",
               "./.opencode/check.sh --ready",
               choice.agent,
             );
@@ -556,45 +556,45 @@ export function readinessNotice(root: string, main = root, cache?: string) {
     } catch {
       /* First launch or unavailable cache. */
     }
-  return () => {
-    try {
-      const facts = readiness(root, main, undefined, true);
-      const gaps = facts.filter(
-        (f) =>
-          f.state === "defect" ||
-          (f.operation === "Обычная работа" && f.state === "unavailable"),
-      );
-      const messages = new Set(gaps.map((f) => `${f.operation}: ${f.detail}`));
-      const fresh = [...messages].filter((m) => !previous?.has(hash(m)));
-      const first = !previous;
-      previous = new Set([...messages].map(hash));
-      if (cache && file)
-        try {
-          mkdirSync(cache, { recursive: true, mode: 0o700 });
-          if (realpathSync(cache) === cache) {
-            const temp = file + "." + randomUUID();
-            writeFileSync(temp, JSON.stringify([...previous]), {
-              flag: "wx",
-              mode: 0o600,
-            });
-            renameSync(temp, file);
-          }
-        } catch {
-          /* Keep the in-memory history. */
+  return async (deliver: (text: string) => Promise<unknown>) => {
+    const facts = readiness(root, main, undefined, true);
+    const gaps = facts.filter(
+      (f) =>
+        f.state === "defect" ||
+        (f.operation === "Обычная работа" && f.state === "unavailable"),
+    );
+    const messages = new Set(gaps.map((f) => `${f.operation}: ${f.detail}`));
+    const fresh = [...messages].filter((m) => !previous?.has(hash(m)));
+    const first = !previous;
+    const text =
+      first || fresh.length
+        ? [
+            first
+              ? "Можно начать с обсуждения проекта и документов."
+              : "Новые ограничения проекта:",
+            ...fresh,
+            "Возможности: /muagba-pipeline ready · Настройки: /muagba-pipeline settings · Пробная задача: /muagba-pipeline trial",
+          ]
+            .map((s) => s.replace(/[\p{Cc}\p{Cf}`]/gu, " "))
+            .join("\n")
+        : "";
+    if (text) await deliver(text);
+    previous = new Set([...messages].map(hash));
+    if (cache && file)
+      try {
+        mkdirSync(cache, { recursive: true, mode: 0o700 });
+        if (realpathSync(cache) === cache) {
+          const temp = file + "." + randomUUID();
+          writeFileSync(temp, JSON.stringify([...previous]), {
+            flag: "wx",
+            mode: 0o600,
+          });
+          renameSync(temp, file);
         }
-      if (!first && !fresh.length) return "";
-      return [
-        first
-          ? "Можно начать с обсуждения проекта и документов."
-          : "Новые ограничения проекта:",
-        ...fresh,
-        "Возможности: /muagba-pipeline ready · Настройки: /muagba-pipeline settings · Пробная задача: /muagba-pipeline trial",
-      ]
-        .map((s) => s.replace(/[\p{Cc}\p{Cf}`]/gu, " "))
-        .join("\n");
-    } catch {
-      return "";
-    }
+      } catch {
+        /* Keep the in-memory history. */
+      }
+    return text;
   };
 }
 export function startupNotice(root: string, main: string) {
