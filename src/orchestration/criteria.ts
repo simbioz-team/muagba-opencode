@@ -357,15 +357,21 @@ export function criteriaTool(
               !!card?.criteria.some((c) => !c.confirmed_at) ||
               !!run?.steps.some((s) => s.kind === "acceptance"),
           };
-          const plan = JSON.stringify([
-            input.assignment,
-            input.run,
-            input.independent,
+          const route = (assignment?: string, runID?: string, independent = input.independent) => JSON.stringify([
+            assignment,
+            runID,
+            independent,
             !!input.local,
             input.worktree,
             input.local && snapshot(source).criteria,
           ]);
-          if (plans.has(k) && plans.get(k) !== plan)
+          const plan = route(input.assignment, input.run);
+          const previous = plans.get(k);
+          // A fresh snapshot may add a mandatory plan, never remove or replace it.
+          const attaching = !input.results && run && input.assignment && input.run &&
+            run.steps.some(s => s.kind === "acceptance") &&
+            (previous === route() || (input.independent && previous === route(undefined, undefined, false)));
+          if (previous && previous !== plan && !attaching)
             throw new Error("Маршрут проверки изменён");
           if (card) card.fresh = false;
           if (!input.results) {
@@ -398,10 +404,9 @@ export function criteriaTool(
               ? lines.join("\n")
               : "";
           }
-          if (
-            current(input.worktree) !== source.head ||
-            (card && cards.get(k) !== card)
-          )
+          const valid = () => plans.get(k) === plan &&
+            (!card || cards.get(k) === card) && current(input.worktree) === source.head;
+          if (!valid())
             throw new Error("Состояние изменилось во время проверки");
           const report = evaluate(source, input.results, run);
           await ctx.session.synthetic({
@@ -410,10 +415,16 @@ export function criteriaTool(
             description: report.table,
             resume: false,
           });
-          if (
-            current(input.worktree) !== source.head ||
-            (card && cards.get(k) !== card)
-          )
+          let currentReport = false;
+          try {
+            currentReport = valid();
+          } finally {
+            if (!currentReport) {
+              const text = `Отчёт отозван · ${cell(source.task)} · ${source.head.slice(0, 12)}\nГотовность: нет`;
+              await ctx.session.synthetic({sessionID, text, description: text, resume: false});
+            }
+          }
+          if (!currentReport)
             throw new Error(
               "Состояние изменилось при публикации. Перечитайте карточку и повторите проверку.",
             );
