@@ -12,7 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def check(home, plugin=ROOT):
+def check(home, plugin=ROOT, criteria=False):
     project = home / "project"
     env = dict(
         HOME=str(home),
@@ -32,6 +32,42 @@ def check(home, plugin=ROOT):
     (project / "opencode.jsonc").write_text(json.dumps({"plugins": [str(plugin)]}))
     workflow = project / ".muagba/checks/workflow.yaml"
     subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+    if criteria:
+        probe = project / "probe"
+        probe.mkdir()
+        (probe / "package.json").write_text(
+            '{"name":"criteria-probe","type":"module","exports":"./server.mjs"}'
+        )
+        (probe / "server.mjs").write_text("""
+export default {id:"criteria.probe",async setup(ctx) {
+  await ctx.command.transform(editor=>editor.add({
+    name:"probe-results",description:"Check criteria in chat",
+    async execute({sessionID}) {
+      try {
+      const tool=(await ctx.tool.list()).find(t=>t.id==="muagba_criteria")
+      const local=["Схема","История","Защита"].map((statement,i)=>({
+        id:String(i),statement,verification_method:"TUI"}))
+      const call=async input=>JSON.parse((await tool.execute(
+        {task:"local",independent:false,local,...input},{sessionID,agent:"build"})).content)
+      const {revision}=await call({})
+      await call({results:["pass","fail","unknown"].map((result,i)=>({
+        id:String(i),method:"TUI",result,revision,
+        evidence:["Есть связи","Нет записи","Нет прав"][i]}))})
+      } catch(e) {await ctx.session.synthetic({sessionID,text:String(e),description:String(e),resume:false})}
+    }
+  }))
+}}
+""")
+        (project / "opencode.jsonc").write_text(
+            json.dumps({"plugins": [str(plugin), str(probe)]})
+        )
+        (project / ".gitignore").write_text(".opencode/\n.muagba/\n")
+        subprocess.run(["git", "add", "."], cwd=project, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=t@t", "commit", "-qm", "test"],
+            cwd=project,
+            check=True,
+        )
 
     def tm(*args):
         return subprocess.check_output(
@@ -59,7 +95,7 @@ def check(home, plugin=ROOT):
         )
 
     def command(mode):
-        text = "/muagba-pipeline " + mode
+        text = "/probe-results " if criteria else "/muagba-pipeline " + mode
         tm("send-keys", "-l", text)
         wait(text.strip())
         time.sleep(0.6)
@@ -87,6 +123,21 @@ def check(home, plugin=ROOT):
         wait("Отмена без записи")
         tm("send-keys", "Escape")
         wait("обновление отменено")
+        if criteria:
+            markers = [
+                "№ | Критерий | Метод | Результат | Доказательство | Проверяющий",
+                "1 | Схема | TUI | Выполнено | Есть связи | координатор",
+                "2 | История | TUI | Не выполнено | Нет записи | координатор",
+                "3 | Защита | TUI | Не проверено | Нет прав | координатор",
+                "Всего 3 · выполнено 1 · не выполнено 1 · не проверено 1",
+                "Готовность: нет",
+            ]
+            wait(*markers)
+            exit_chat()
+            tm("send-keys", "Enter")
+            wait(*markers)
+            print("PASS criteria table and reopened transcript")
+            return
         screen = wait(
             "agent_turn_completed", "merge_to_main", "Подтверждённые проблемы"
         )
@@ -128,5 +179,7 @@ def check(home, plugin=ROOT):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(directory), criteria=True)
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory))

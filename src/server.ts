@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
+import { criteriaTool } from "./orchestration/criteria.ts"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -391,6 +392,19 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!projectPermissions, main)
+    const criteria = criteriaTool(ctx, root, (input, sid, number) => {
+      if (!input.run && !input.assignment) {
+        if (managedRun?.engine.binding(sid)) throw new Error("Укажите assignment и run")
+        return
+      }
+      if (!managedRun) throw new Error("Нет управляемого прогона")
+      const binding = managedRun.engine.binding(sid)
+      const scope = binding && binding.task === number ? {...input,task:number} : input
+      return managedRun.engine.control(scope, sid, "status", input)
+    })
+    await ctx.tool.hook("execute.after", criteria.observe)
+    await ctx.tool.hook("execute.before", criteria.before)
+    await ctx.session.hook?.("context", criteria.instruct)
     const usage = paths && (paths.journal || managedRun) ? usageService({
       root, paths, projectID, models:listModels, engine:managedRun?.engine,
       session: sessionID => ctx.session.get({sessionID}),
@@ -426,6 +440,7 @@ export default Plugin.define({
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
       managedRun?.register(editor)
+      criteria.register(editor)
       if (usage) editor.add(usage.tool)
       editor.add({
         name: "muagba_dispatch",
