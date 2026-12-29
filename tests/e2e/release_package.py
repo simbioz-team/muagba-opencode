@@ -170,7 +170,12 @@ def live_project(env, project, phase):
 
 def update_form(api, sid, title):
     path = f"session/{sid}/form"
-    form, = WAIT(lambda: api("GET", path), title)
+    try:
+        form, = WAIT(lambda: api("GET", path), title)
+    except AssertionError as error:
+        inbox = api("GET", f"session/{sid}/inbox")
+        error.add_note(f"Update messages: {json.dumps(inbox, ensure_ascii=False)[:1200]}")
+        raise
     require(form["title"] == title and form["metadata"]["muagbaPermissionPlan"],
             f"Unexpected update form: {form}")
     return form
