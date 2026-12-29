@@ -119,7 +119,12 @@ export function projectTaskProgress(
   return { feature: feature.id, tasks }
 }
 
-export function readTaskProgress(root: string, coordinator: string, requested?: string): TaskProgress | null {
+export function progressSource(root: string) {
+  return orchestration(agentDir(root), runtimePaths(root)).snapshot()
+}
+
+export function readTaskProgress(root: string, coordinator: string, requested?: string,
+  source = progressSource(root)): TaskProgress | null {
   let branch = ""
   try {
     branch = execFileSync("git", ["branch", "--show-current"], {
@@ -128,7 +133,7 @@ export function readTaskProgress(root: string, coordinator: string, requested?: 
   } catch {
     // A single task list works without Git.
   }
-  const { runs, usage } = orchestration(agentDir(root), runtimePaths(root)).snapshot()
+  const { runs, usage } = source
   const progress = projectTaskProgress(root, branch, coordinator, runs, usage, requested)
   if (progress || requested) return progress
   const own = runs.filter(run => run.coordinator === coordinator).reverse()

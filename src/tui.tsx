@@ -1,5 +1,7 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { createResource, For, Show } from "solid-js"
+import { createResource, createSignal, For, Show } from "solid-js"
+import { NartaTasks } from "./progress/tasks"
+import type { Assignment } from "./progress/narta"
 import { Progress } from "./progress-rpc"
 import { watchUpdateForms } from "./permissions/update-forms.tsx"
 import type { TaskProgress } from "./task-progress"
@@ -11,6 +13,7 @@ const sidebarOrder = ["running", "checking", "blocked", "accepted", "done", "pen
 type ProgressSnapshot = {
   sessionID: string
   progress: TaskProgress | null
+  assignments?: Assignment[]
   error: boolean
   directory?: string
 }
@@ -77,18 +80,25 @@ export default Plugin.define({
       return route.type === "session" ? route.sessionID : undefined
     }
     const selected = new Map<string, string>()
+    const links = new Map<string, Set<string>>()
+    const [choices, setChoices] = createSignal(new Map<string, { id: string; expanded: boolean }>())
+    const select = (session: string, id: string, expanded: boolean) =>
+      setChoices(old => new Map(old).set(session, { id, expanded }))
+    const cards = (session: string) => snapshot.latest?.sessionID === session ? snapshot.latest.assignments : undefined
     const [snapshot, { refetch }] = createResource<ProgressSnapshot, string>(activeSession, async (sessionID, previous) => {
       const owner = context.data.session.root(sessionID)
       const location = (owner && context.data.session.get(owner)?.location) ||
         context.data.session.get(sessionID)?.location || context.location
       try {
         const result = await context.client.rpc(Progress).snapshot(
-          { sessionID, feature: selected.get(sessionID) }, { location, signal: AbortSignal.timeout(8_000) },
-        ) as { progress: TaskProgress | null }
-        return { sessionID, progress: result.progress, error: false, directory: location?.directory }
+          { sessionID, feature: selected.get(sessionID), links: [...(links.get(sessionID) ?? [])] },
+          { location, signal: AbortSignal.timeout(8_000) },
+        ) as Pick<ProgressSnapshot, "progress" | "assignments">
+        return { sessionID, ...result, error: false, directory: location?.directory }
       } catch {
         const last = previous.value
         return { sessionID, progress: last?.sessionID === sessionID ? last.progress : null,
+          assignments: last?.sessionID === sessionID ? last.assignments : undefined,
           error: true, directory: location?.directory }
       }
     })
@@ -103,7 +113,15 @@ export default Plugin.define({
     context.ui.slot({
       prepend: "sidebar.content",
       render: (sidebar) => (
-        <Show when={progress(sidebar.sessionID)}>
+        <Show when={progress(sidebar.sessionID)} fallback={
+          <Show when={cards(sidebar.sessionID)?.length}>
+            <NartaTasks sidebar items={cards(sidebar.sessionID)} selected={choices().get(sidebar.sessionID)?.id}
+              error={snapshot.latest?.error} select={id => {
+                select(sidebar.sessionID, id, true)
+                context.ui.panel.open("muagba.progress")
+              }} />
+          </Show>
+        }>
           {(data) => <TaskList progress={data()} compact={compact()} sidebar />}
         </Show>
       ),
@@ -117,6 +135,13 @@ export default Plugin.define({
             <Show when={snapshot.latest?.error}>
               <text wrapMode="word">Не удалось обновить задачи Muagba. Повторяю запрос…</text>
             </Show>
+            <Show when={cards(panel.sessionID)?.length}>
+              <NartaTasks items={cards(panel.sessionID)} focused={panel.focused} error={snapshot.latest?.error}
+                selected={choices().get(panel.sessionID)?.id}
+                expanded={choices().get(panel.sessionID)?.expanded ?? !compact()}
+                select={(id, expanded) => select(panel.sessionID, id, expanded)} />
+            </Show>
+            <Show when={!cards(panel.sessionID)?.length}>
             <Show when={progress(panel.sessionID)} fallback={
               <text wrapMode="word">{snapshot.latest?.sessionID !== panel.sessionID ? "Загрузка задач…" :
                 `Каталог: ${snapshot.latest?.directory ?? "не определён"}\n` +
@@ -124,6 +149,7 @@ export default Plugin.define({
                   "Список задач не выбран. Укажи номер из specs/<NNN>-<ключ>/tasks.md, например /progress 001.")}</text>
             }>
               {(data) => <TaskList progress={data()} compact={compact()} />}
+            </Show>
             </Show>
           </scrollbox>
         </Show>
@@ -155,6 +181,9 @@ export default Plugin.define({
             const value = String(input ?? "").trim()
             if (value === "compact" || value === "full") {
               await update((draft) => { draft.compact = value === "compact" })
+              const session = activeSession()
+              const choice = choices().get(session)
+              if (choice) select(session, choice.id, value === "full")
               return
             }
             if (value === "off") {
@@ -167,6 +196,21 @@ export default Plugin.define({
               return
             }
             if (/^\d{3}$/.test(value)) selected.set(sessionID, value)
+            const link = /^\+(T-\d+)$/.exec(value)?.[1]
+            if (link) {
+              const ids = links.get(sessionID) ?? new Set<string>()
+              ids.add(link)
+              links.set(sessionID, ids)
+              await refetch()
+              if (activeSession() !== sessionID) return
+            }
+            const task = cards(sessionID)?.find(item => (item.card?.key ?? item.key) === (link ?? value) || item.id === value)
+            if (link && !task) {
+              links.get(sessionID)?.delete(link)
+              context.ui.toast.show({message: `Сначала прочитайте ${link} через narta-agent.get_task в этой сессии`, variant: "info"})
+              return
+            }
+            if (task) select(sessionID, task.id, true)
             if (value === "auto") selected.delete(sessionID)
             void refetch()
             context.ui.panel.open("muagba.progress")
