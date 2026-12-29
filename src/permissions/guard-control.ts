@@ -18,6 +18,12 @@ function control(event: any) {
     event.action === "shell" && event.resources?.length === 1 && guardCommand(event.resources[0])
 }
 
+// Only the quoted search term can contain command-like text. No options,
+// substitutions or pipeline stages other than numeric head/tail/cut.
+export function literalSearch(command: string) {
+  return /^rg(?: -n)? '([^'\r\n]*)'(?: [\w./*][\w./{},*-]*)+(?: \| (?:head|tail|cut) -[\dc-]+)*$/.exec(command)?.[1]
+}
+
 // A wrapper must not turn a switch into an unattended operation when off.
 // Only exact standalone commands get the dedicated shell and policy path.
 function requestsSwitch(event: any) {
@@ -27,6 +33,9 @@ function requestsSwitch(event: any) {
   // substitutions and every command with a non-literal tail.
   if (typeof command === "string" &&
       /^git commit -m '[^'\r\n]*' --(?: [\w./-]+)+$/.test(command)) return false
+  if (typeof command === "string" && literalSearch(command)?.startsWith("-") === false &&
+      !command.slice(command.lastIndexOf("'") + 1).includes("*"))
+    return false
   return typeof command === "string" && (guardCommand(command) ||
     /(?:\bguards|guards_switch\.py)["']?\s+["']?(?:on|off)\b/.test(command))
 }

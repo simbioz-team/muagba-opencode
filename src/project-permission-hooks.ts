@@ -1,7 +1,7 @@
 import { guardsOff } from "./config.ts"
 import { readPermissionRules } from "./permissions-config.ts"
 import { readSafe } from "./configuration/update-store.ts"
-import { policyHook } from "./permissions/guard-control.ts"
+import { literalSearch, policyHook } from "./permissions/guard-control.ts"
 import { isAbsolute, join, resolve } from "node:path"
 import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
@@ -46,9 +46,8 @@ function shellRequest(resources: string[], programs = false) {
 // to the fallback prompt: the full command still goes through branch_guard.
 function publicationCandidate(command: string) {
   if (!mentionsPublication(command)) return false
-  const search = /^rg(?: -n)? '([^'\r\n]*)'((?: [\w./*-]+)+)(?: \| (?:head|tail|cut) -[\dc-]+)*$/.exec(command)
-  return !search || !mentionsPublication(search[1]) ||
-    search[2].trim().split(" ").some(path=>path.startsWith("-") || path.includes(".."))
+  const search = literalSearch(command)
+  return !search || !mentionsPublication(search)
 }
 
 export async function registerProjectPermissions(ctx: any, options: {
