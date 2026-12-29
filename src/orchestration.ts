@@ -504,7 +504,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     reserveGate(sessionID: string, dispatch?:string) {
       return update(state => {
         const w = worker(state, sessionID)
-        if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+        if (!w || w.run.stopped || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
             !w.attempt.route.writer || w.attempt.gateClaim ||
             (w.run.managed && (!dispatch || w.attempt.dispatches?.at(-1)?.id !== dispatch ||
               w.attempt.dispatches.at(-1)?.state !== "answered"))) return undefined
@@ -566,6 +566,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
       if (!active(worker(loadHistory(), sessionID)?.attempt)) return
       update(state => {
         const w = worker(state, sessionID)
+        if (w?.run.stopped && w.run.managed) return
         if (w?.run.managed && (!dispatch || w.attempt.dispatches?.at(-1)?.id !== dispatch ||
             w.attempt.dispatches.at(-1)?.state !== "answered")) return
         if (w && active(w.attempt) && !w.attempt.gateClaim)
