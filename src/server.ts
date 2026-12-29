@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
-import { criteriaTool } from "./orchestration/criteria.ts"
+import { criteriaRun, criteriaTool } from "./orchestration/criteria.ts"
 import { journalAfterCompaction, journalKey, journalNotice } from "./orchestration/journal.ts"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -400,16 +400,7 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!projectPermissions, main)
-    const criteria = criteriaTool(ctx, root, (input, sid, number) => {
-      if (!input.run && !input.assignment) {
-        if (managedRun?.engine.binding(sid)) throw new Error("Укажите assignment и run")
-        return
-      }
-      if (!managedRun) throw new Error("Нет управляемого прогона")
-      const binding = managedRun.engine.binding(sid)
-      const scope = binding && binding.task === number ? {...input,task:number} : input
-      return managedRun.engine.control(scope, sid, "status", input)
-    })
+    const criteria = criteriaTool(ctx, root, (input, sid) => criteriaRun(managedRun?.engine,input,sid))
     await ctx.tool.hook("execute.after", criteria.observe)
     await ctx.tool.hook("execute.before", criteria.before)
     await ctx.session.hook?.("context", criteria.instruct)
