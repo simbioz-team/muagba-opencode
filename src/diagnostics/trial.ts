@@ -11,76 +11,147 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
   const check = (name: string, actual: boolean) =>
     rows.push(`${actual ? "Пройдено" : "Ошибка"} · ${name}`);
   const rejects = (fn: () => unknown, reason: RegExp) => {
-    try { fn(); } catch (error) { return reason.test(String(error)); }
+    try {
+      fn();
+    } catch (error) {
+      return reason.test(String(error));
+    }
     return false;
   };
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "muagba-trial-"));
   try {
     const engine = orchestration(dir);
     const { settings, routing, preset } = pipelinePlan(root, main);
-    const step = {id:"job", title:"Пробная задача", kind:"implementation" as const, risk:[], resources:["fixture"]};
-    const scope = {task:"trial",assignment:"sample",run:"control"};
-    const plan = (s:typeof scope) => engine.control(s,"owner","plan",{steps:[step]},settings);
+    const step = {
+      id: "job",
+      title: "Пробная задача",
+      kind: "implementation" as const,
+      risk: [],
+      resources: ["fixture"],
+    };
+    const scope = { task: "trial", assignment: "sample", run: "control" };
+    const plan = (s: typeof scope) =>
+      engine.control(s, "owner", "plan", { steps: [step] }, settings);
     const start = plan(scope);
     check("План → назначение", start.ready.includes(step.id));
-    const pause = engine.control(start,"owner","pause",{});
+    const pause = engine.control(start, "owner", "pause", {});
     check("Пауза закрывает назначения", !pause.ready.length);
-    check("Устаревший запрос отклонён", rejects(()=>engine.control(start,"owner","resume",{}),/Stale coordinator/));
-    const resumed = engine.control(pause,"owner","resume",{});
+    check(
+      "Устаревший запрос отклонён",
+      rejects(
+        () => engine.control(start, "owner", "resume", {}),
+        /Stale coordinator/,
+      ),
+    );
+    const resumed = engine.control(pause, "owner", "resume", {});
     check("Возобновление", resumed.ready.includes(step.id));
-    const stopped = engine.control(resumed,"owner","stop",{});
-    check("Отмена запрещает возобновление", rejects(()=>engine.control(stopped,"owner","resume",{}),/Stopped run/));
-    engine.control(stopped,"owner","close",{evidence:"test"});
+    const stopped = engine.control(resumed, "owner", "stop", {});
+    check(
+      "Отмена запрещает возобновление",
+      rejects(
+        () => engine.control(stopped, "owner", "resume", {}),
+        /Stopped run/,
+      ),
+    );
+    engine.control(stopped, "owner", "close", { evidence: "test" });
     if (!routing || !models?.length) {
-      rows.push("Не проверено · для пробы исполнителя нужен маршрут и каталог моделей.");
+      rows.push(
+        "Не проверено · для пробы исполнителя нужен маршрут и каталог моделей.",
+      );
     } else {
       const limit = settings?.maxAttempts ?? preset?.preset.limits?.attempts;
-      for (const run of ["success","failure","cancel","timeout"]) {
-        const s = plan({...scope,run});
-        const reserve = () => engine.reserve(s,"owner",step.id,routing.policy,models,settings);
+      for (const run of ["success", "failure", "cancel", "timeout"]) {
+        const s = plan({ ...scope, run });
+        const reserve = () =>
+          engine.reserve(s, "owner", step.id, routing.policy, models, settings);
         reserve();
-        engine.patch(s,"owner",step.id,1,{sessionID:run});
-        engine.send(s,"owner",run,1,"fixture",run);
-        const evidence = {step:step.id, attempt:1, evidence:"fixture"};
+        engine.patch(s, "owner", step.id, 1, { sessionID: run });
+        engine.send(s, "owner", run, 1, "fixture", run);
+        const evidence = { step: step.id, attempt: 1, evidence: "fixture" };
         if (run === "cancel") {
-          const end = engine.control(s,"owner","stop",{});
-          check("Активный исполнитель удерживает ресурс", rejects(()=>engine.control(end,"owner","close",evidence),/Workers still active/));
-          engine.observe(run,run,{outcome:"interrupted"});
-          check("После прерывания можно закрыть без зачёта", !engine.control(end,"owner","close",evidence).complete);
+          const end = engine.control(s, "owner", "stop", {});
+          check(
+            "Активный исполнитель удерживает ресурс",
+            rejects(
+              () => engine.control(end, "owner", "close", evidence),
+              /Workers still active/,
+            ),
+          );
+          engine.observe(run, run, { outcome: "interrupted" });
+          check(
+            "После прерывания можно закрыть без зачёта",
+            !engine.control(end, "owner", "close", evidence).complete,
+          );
           continue;
         }
         if (run === "timeout") {
-          engine.observe(run,run);
-          check("Нет ответа → требуется сверка", engine.control(s,"owner","status",{}).steps[0].attempts[0].reason==="reconciliation-required");
+          engine.observe(run, run);
+          check(
+            "Нет ответа → требуется сверка",
+            engine.control(s, "owner", "status", {}).steps[0].attempts[0]
+              .reason === "reconciliation-required",
+          );
         }
         if (run === "success") {
-          engine.observe(run,run,{outcome:"succeeded",answer:"fixture"});
-          engine.finish(run,"checking","read-only","fixture",undefined,run);
-          check("Подтверждённый ответ → принятие",engine.control(s,"owner","accept",evidence,settings).complete);
+          engine.observe(run, run, { outcome: "succeeded", answer: "fixture" });
+          engine.finish(
+            run,
+            "checking",
+            "read-only",
+            "fixture",
+            undefined,
+            run,
+          );
+          check(
+            "Подтверждённый ответ → принятие",
+            engine.control(s, "owner", "accept", evidence, settings).complete,
+          );
         } else {
-          engine.observe(run,run,{outcome:"failed"});
-          check("Сбой сервиса → запрет зачёта",rejects(()=>engine.control(s,"owner","accept",evidence,settings),/Expected current/));
-          const back = engine.control(s,"owner","rework",evidence,settings);
-          check("Возврат на доработку",back.ready.includes(step.id));
-          if (limit === 1) check("Лимит попыток",rejects(reserve,/Attempt\/resource/));
+          engine.observe(run, run, { outcome: "failed" });
+          check(
+            "Сбой сервиса → запрет зачёта",
+            rejects(
+              () => engine.control(s, "owner", "accept", evidence, settings),
+              /Expected current/,
+            ),
+          );
+          const back = engine.control(s, "owner", "rework", evidence, settings);
+          check("Возврат на доработку", back.ready.includes(step.id));
+          if (limit === 1)
+            check("Лимит попыток", rejects(reserve, /Attempt\/resource/));
           else {
-            check("Повтор разрешён",reserve().attempt.number===2);
-            engine.patch(s,"owner",step.id,2,{status:"failed"});
-            if(limit===2)check("Лимит попыток",rejects(()=>{
-              engine.control(s,"owner","rework",{...evidence,attempt:2},settings);
-              reserve();
-            },/Attempt\/resource|rework limit/));
+            check("Повтор разрешён", reserve().attempt.number === 2);
+            engine.patch(s, "owner", step.id, 2, { status: "failed" });
+            if (limit === 2)
+              check(
+                "Лимит попыток",
+                rejects(() => {
+                  engine.control(
+                    s,
+                    "owner",
+                    "rework",
+                    { ...evidence, attempt: 2 },
+                    settings,
+                  );
+                  reserve();
+                }, /Attempt\/resource|rework limit/),
+              );
             else rows.push("Не проверено · исчерпание лимита попыток");
           }
         }
-        engine.control(s,"owner","close",evidence);
+        engine.control(s, "owner", "close", evidence);
       }
     }
   } catch {
-    rows.push("Не проверено · проба прервана. Сверьте профиль, модель, лимиты и временный каталог.");
+    rows.push(
+      "Не проверено · проба прервана. Сверьте профиль, модель, лимиты и временный каталог.",
+    );
   } finally {
-    rmSync(dir,{recursive:true,force:true});
+    rmSync(dir, { recursive: true, force: true });
   }
-  return ["Пробная задача · переходы координатора с тестовыми ответами",...new Set(rows),
-    "Не проверено · реальные таймеры, код проекта, Narta, ревью, CI, публикация и деплой."].join("\n");
+  return [
+    "Пробная задача · переходы координатора с тестовыми ответами",
+    ...new Set(rows),
+    "Не проверено · реальные таймеры, код проекта, Narta, ревью, CI, публикация и деплой.",
+  ].join("\n");
 }

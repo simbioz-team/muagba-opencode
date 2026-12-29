@@ -259,7 +259,9 @@ export async function describeGit(
   }
   for (const check of required) {
     if (!jobs.has(check))
-      issues.push(`delivery.merge.requiredChecks: «${check}» не найдено среди имён заданий CI. Сверьте внешний статус, матрицу и условия запуска до слияния.`);
+      issues.push(
+        `delivery.merge.requiredChecks: «${check}» не найдено среди имён заданий CI. Сверьте внешний статус, матрицу и условия запуска до слияния.`,
+      );
   }
   if (!files.length) lines.push("  ? Нет доступных заданий GitHub Actions");
   else
@@ -286,13 +288,22 @@ export async function describeGit(
   const results = await Promise.all(
     branches
       .slice(0, 8)
-      .map(async (b) => [b, await lookup(repo, b).catch((error) =>
-        [401,403].includes(error?.status) || /HTTP (401|403)\b/.test(error?.stderr ?? "")
-          ? "отказ доступа; защита не проверена" : "нет данных")]),
+      .map(async (b) => [
+        b,
+        await lookup(repo, b).catch((error) =>
+          [401, 403].includes(error?.status) ||
+          /HTTP (401|403)\b/.test(error?.stderr ?? "")
+            ? "отказ доступа; защита не проверена"
+            : "нет данных",
+        ),
+      ]),
   );
   for (const [b, state] of results) {
     lines.push(`  GitHub · ${b}: ${state}`);
-    if (state.startsWith("отказ доступа")) issues.push(`GitHub · ${b}: ${state}. Запросите доступ на чтение правил.`);
+    if (state.startsWith("отказ доступа"))
+      issues.push(
+        `GitHub · ${b}: ${state}. Запросите доступ на чтение правил.`,
+      );
     if (state === "нет защиты")
       report.issues.push(
         `GitHub → ${repo} → Settings → Rules → ${b}: protected=false, rules/branches пуст, protection: 404 Branch not protected. GitHub не требует успешного CI через защиту ветки. Настройте обязательный PR и проверки.`,

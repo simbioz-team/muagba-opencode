@@ -1,5 +1,8 @@
 import type { Plugin } from "@opencode/plugin";
 import { join } from "node:path";
+import { inventory, readiness, renderFindings } from "./readiness.ts";
+import { trial } from "./trial.ts";
+import type { CatalogModel } from "../routing.ts";
 import { askForm } from "../routing-admin.ts";
 import {
   parseConfiguration,
@@ -19,7 +22,7 @@ import {
 } from "./pipeline.ts";
 
 const name = "muagba-pipeline";
-const usage = `/${name} [details | audit | fix | fix rollback]`;
+const usage = `/${name} [ready | settings | trial | details | audit | fix | fix rollback]`;
 const inputs = [
   ".muagba/manifest.json",
   ".muagba/config.yaml",
@@ -78,6 +81,7 @@ export async function registerPipeline(
   main: string,
   night: (id: string) => boolean | Promise<boolean>,
   signal: AbortSignal,
+  models?: () => Promise<CatalogModel[]>,
 ) {
   let undo: { sessionID: string; changes: Change[] } | undefined;
   let busy = false;
@@ -98,6 +102,16 @@ export async function registerPipeline(
             resume: false,
           });
         };
+        if (mode === "ready" || mode === "settings" || mode === "trial") {
+          const catalog = await models?.().catch(() => undefined);
+          if (mode === "trial") return send(trial(root, main, catalog));
+          const report = renderFindings(readiness(root, main, catalog));
+          return send(
+            mode === "settings"
+              ? `${report}\n\n${inventory(root, main)}`
+              : report,
+          );
+        }
         if (!["", "details", "audit", "fix", "fix rollback"].includes(mode))
           return send(usage);
         const inspect = () => renderPipeline(root, main, "audit").then(send);

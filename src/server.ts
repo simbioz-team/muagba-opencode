@@ -24,6 +24,7 @@ import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { permissionService } from "./permissions/service.ts"
 import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
 import { registerPipeline } from "./diagnostics/pipeline-command.ts"
+import { readinessNotice } from "./diagnostics/readiness.ts"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { guardShell, policyHook, registerGuardControl } from "./permissions/guard-control.ts"
 import { environmentNames } from "./policy"
@@ -580,11 +581,18 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
-    await registerPipeline(ctx,root,main,id=>invalidPolicy || nightMode(id),controller.signal)
+    await registerPipeline(ctx,root,main,id=>invalidPolicy || nightMode(id),controller.signal,listModels)
+    const notice = readinessNotice(root,main)
+    const showReadiness = async (sessionID:string) => {
+      if (controller.signal.aborted || await nightMode(sessionID)) return
+      const text = notice()
+      if (text) await ctx.session.synthetic({sessionID,text,description:text,resume:false})
+    }
     watchGuards(root, () => ctx.agent.reload(), controller.signal)
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
       configuration: async () => projectConfigurationProposal(main,await listModels()),
+      afterUpdate: showReadiness,
       frame: () => planFrame(main,pluginRoot),
     })
     const showPermissionUpdate = (sessionID:string) => {
@@ -725,8 +733,10 @@ export default Plugin.define({
               location: data.location?.directory,
             }
             sessions.set(data.sessionID, meta)
-            if (!data.parentID && meta.location === root)
+            if (!data.parentID && meta.location === root) {
               showPermissionUpdate(data.sessionID)
+              void showReadiness(data.sessionID).catch(()=>logEvent("readiness",{result:"notification_failed"}))
+            }
             logEvent("agent_start", {
               cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
