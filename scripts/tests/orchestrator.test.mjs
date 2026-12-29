@@ -732,6 +732,24 @@ presets:
       assert.equal(closed.complete,false)
       assert.equal(closed.steps[0].attempts[0].sessionID,old.sessionID)
       assert.equal(closed.steps[0].attempts[0].status,"blocked")
+      rows.length = 0
+      const recovery = (action,body={})=>call(action,{...body,run:"aborted-worker"})
+      const interrupted = await recovery("start",{...reviewJob,steps:[{...review,needs:[]}]})
+      child.time = {busy:1,idle:2}
+      rows.splice(1,0,{id:"aborted",type:"assistant",finish:"error",error:{type:"aborted"},
+        content:[{type:"tool",state:{status:"error",input:{},error:{type:"aborted",message:"cancelled"}}}]})
+      await strict.complete(interrupted.sessionID,child)
+      assert.equal(strict.engine.worker(interrupted.sessionID).attempt.reason,"reconciliation-required")
+      const stop = await recovery("stop")
+      const finish = ()=>recovery("close",{epoch:stop.epoch,evidence:"Q-167: no credit"})
+      rows.splice(1,0,{type:"user",id:"foreign"})
+      await assert.rejects(finish(),/Workers still active/)
+      rows.splice(1,1)
+      const recovered = await finish()
+      assert.equal(recovered.closed,true)
+      assert.equal(recovered.complete,false)
+      assert.equal(recovered.steps[0].attempts[0].status,"blocked")
+      assert.equal(recovered.steps[0].attempts[0].reason,"run-stopped")
     } finally {ctx.session.prompt=saved}
   })
   rmSync(yamlRoot,{recursive:true})

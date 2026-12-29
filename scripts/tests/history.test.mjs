@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import {createHash} from "node:crypto"
 import test from "node:test"
-import {correlate} from "../../src/orchestration/history.ts"
+import {execFileSync} from "node:child_process"
+import {correlate, stoppedHistory} from "../../src/orchestration/history.ts"
 
 const user = {id:"dispatch",type:"user",text:"review",metadata:{dispatch:"dispatch"}}
 const delivery = {id:user.id,digest:createHash("sha256").update(user.text).digest("hex")}
@@ -17,6 +18,30 @@ const notice = {type:"system",id:"notice",metadata:{notice:"instructions",instru
   text:'<context key="muagba-journal">\nКонтекст вырос до ~154k токенов. Обнови `docs/journal/`: что сделано, что осталось, следующий шаг.\n</context>'}
 const update = {...notice,id:"update",text:'The context under "muagba-journal" changed and supersedes the previous value:\n'+notice.text.replace("154","467")}
 const check = (...middle)=>correlate([user,...middle,answer,idle],[delivery])
+
+test("Q-167: only stopped recovery recognizes an aborted tool and a verified AGENTS.md",async()=>{
+  const git=(...args)=>execFileSync("git",args,{encoding:"utf8"})
+  const directory=git("rev-parse","--show-toplevel").trim()
+  const base=git("rev-parse","HEAD").trim()
+  const path=directory+"/template/AGENTS.md"
+  const instruction={id:"loaded",type:"synthetic",description:"Loaded template/AGENTS.md",
+    metadata:{instruction:{paths:[path]}},text:`Instructions from: ${path}\n${git("show",base+":template/AGENTS.md")}`}
+  const aborted={...tools({...read,state:{...read.state,error:{type:"aborted",message:"cancelled"}}}),
+    finish:"error",error:{type:"aborted"}}
+  const stopped=rows=>stoppedHistory(rows,[delivery],directory,base)
+  const rows=[user,aborted,notice,instruction,answer,idle]
+  assert.equal(correlate(rows,[delivery]),undefined)
+  assert.deepEqual(await stopped(rows),success)
+  for (const bad of [{...instruction,text:instruction.text+"extra"},
+    {...instruction,metadata:{instruction:{paths:[directory+"/../AGENTS.md"]}}},
+    {...instruction,description:"other"},{...user,id:"foreign"},
+    {...aborted,error:{type:"other"}},{...aborted,content:[...aborted.content,{type:"tool",state:{status:"running"}}]}])
+    assert.equal(await stopped([user,bad,answer,idle]),undefined)
+  assert.equal(await stopped([user,aborted,idle]),undefined)
+  assert.equal(await stopped([user,answer,instruction,idle]),undefined)
+  assert.equal(await stopped([user,instruction,instruction,answer,idle]),undefined)
+  assert.equal(await stopped([{...user,text:"different"},aborted,answer,idle]),undefined)
+})
 
 test("T-2678: only a standalone Code Mode catalogue update during the dispatch is tolerated",()=>{
   const key = "core/codemode"

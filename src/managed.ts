@@ -12,7 +12,7 @@ import {
   type RoutingSelection, type Settings,
 } from "./orchestration/configuration.ts"
 import { executionReport } from "./orchestration/report.ts"
-import { correlate, transcript } from "./orchestration/history.ts"
+import { correlate, stoppedHistory, transcript } from "./orchestration/history.ts"
 import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
@@ -288,8 +288,13 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const delivery = attempt.dispatches?.at(-1)
     if (worker.run.managed) {
       if (!delivery || isBusy(info)) return true
-      const observed = info.id === sessionID && info.projectID === projectID ?
-        correlate(await history(sessionID).catch(() => []),attempt.dispatches!) : undefined
+      const bound = info.id === sessionID && info.projectID === projectID
+      const rows = bound ? await history(sessionID).catch(() => []) : []
+      let observed = correlate(rows,attempt.dispatches!)
+      if (!observed && bound && worker.run.stopped && info.time?.idle && attempt.base &&
+          attempt.directory && info.location?.directory === attempt.directory &&
+          info.agent === attempt.route.agent && modelName(info.model) === modelName(attempt.route.model))
+        observed = await stoppedHistory(rows,attempt.dispatches!,attempt.directory,attempt.base)
       const matched = observed && observed.outcome === info.outcome ? observed : undefined
       if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched))) return true
     }
