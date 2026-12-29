@@ -8,7 +8,7 @@ import { installedPolicyDir, connectionPolicyDir, legacyMcpPolicyDir, profileFal
 import { loadLayers } from "./layers.ts"
 import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
-import { installedRules, jsonRows, legacyMcpRemovals } from "./update-jsonc.ts"
+import { disabledView, installedRules, jsonRows, legacyMcpRemovals } from "./update-jsonc.ts"
 import { yamlRows, entries } from "./update-yaml.ts"
 import { available, changed, formatRows, row, safePlanLine, SelectionError, subjectKey, previewRemovals, type Row, type History, type Part } from "./update-rows.ts"
 import profileSchema from "./launch-profile.schema.json" with { type: "json" }
@@ -190,21 +190,6 @@ export function resetPlan(root:string,supply:Supply,linked=false) {
   }}
 }
 
-// Inspect the enabled view only. Never write it back over disabled rules.
-function disabledRulesPending(before:string,supply:Supply,previous:Revision|undefined,remove:Set<string>) {
-  const {array} = permissionDocument(before)
-  if (!array) throw new Error()
-  const body = before.slice(array.start,array.end)
-  if (/^[ \t]*\{/m.test(body)) throw new Error()
-  const restored = body.replace(/^\/\/ MUAGBA-OFF (?=[ \t]*\{)/gm,"")
-  if (restored === body) throw new Error()
-  const enabled = before.slice(0,array.start)+restored+before.slice(array.end)
-  const baseline = previous?.fingerprint || undefined
-  installedRules(enabled,supply.template,baseline)
-  const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
-  return view.rows.some(changed) || view.render(()=>true)!==enabled
-}
-
 export function updatePlan(root:string,supply:Supply,rollback=false) {
   const raw = readSafe(root,stateKey)
   const saved:State = raw === null ? {auto:false} : JSON.parse(raw)
@@ -223,6 +208,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
   const parts = new Map<string,Part>()
   const fileDetails = new Map<string,string[]>()
   const groupFor = new Map<string,{rows:Row[]; compatible:boolean}>()
+  const signature=(r:Row)=>hash(JSON.stringify([r.after,groupFor.has(r.path)?delivery:undefined]))
+  const decisionKey=(r:Row)=>r.removalGroup?hash(r.removalGroup):r.key
+  const declined=(r:Row)=>saved.declined?.[decisionKey(r)]===signature(r)
   const managedGroups: {rows:Row[]; compatible:boolean}[] = []
   let json:ReturnType<typeof jsonRows>|undefined
   function block(path:string,reason:string,proposed:Row[]=[]) {
@@ -264,7 +252,10 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     try {
       if (before === null) throw new Error()
       if (before.includes("// MUAGBA-OFF ") && guardsOff(root)) {
-        if (disabledRulesPending(before,supply,previous,remove))
+        const baseline = previous?.fingerprint || undefined
+        const enabled = disabledView(before,supply.template,baseline)
+        const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
+        if (view.rows.some(r=>changed(r) && !declined(r)))
           block(config,"обновление правил отложено до включения ограничений (guards on)")
       } else {
         json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove)
@@ -454,11 +445,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       r.outcome=effects[0]===effects[1]?effects[0]:`${effects[0]} днём, ${effects[1]} ночью`
     }
   }
-  const signature=(r:Row)=>hash(JSON.stringify([r.after,groupFor.has(r.path)?delivery:undefined]))
-  const decisionKey=(r:Row)=>r.removalGroup?hash(r.removalGroup):r.key
   for (const r of rows) {
     r.previous=saved.history?.[r.key]
-    r.declined=saved.declined?.[decisionKey(r)]===signature(r)
+    r.declined=declined(r)
     if (r.declined) r.previous="Отклонено"
   }
   const offered=(r:Row)=>available(r) && !r.declined

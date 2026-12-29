@@ -636,6 +636,33 @@ test("guards off: repeated checks preserve the disabled file and still detect ed
   assert.equal(updatePlan(root,supply).pending,false)
 })
 
+test("disabled update preserves local and inherited rules and previously declined changes",t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  const personal=["allow","ask","deny"].map((effect,i)=>({action:"shell",resource:`custom-${i}`,effect}))
+  write("opencode.jsonc",renderPermissions(JSON.stringify({permissions:personal}),readPermissionRules(supply.template),[]))
+  updatePlan(root,supply).apply()
+  const newer={...supply,template:supply.template.replace('"allow"','"ask"')}
+  const proposal=updatePlan(root,newer)
+  assert.ok(proposal.pending)
+  proposal.commit(false,new Set())
+  assert.equal(updatePlan(root,newer).pending,false)
+  execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),"off"],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  const disabled=readSafe(root,"opencode.jsonc")
+  assert.deepEqual(readPermissionRules(disabled),personal)
+  const inherited='\n{"action": "read", "resource": "*.env", "effect": "ask"}, // MUAGBA-INHERITED\n'
+  for (const header of ["",inherited.repeat(73)]) {
+    const data=disabled.replace(/"permissions":\s*\[/,"$&"+header)
+    if (header) assert.notEqual(data,disabled)
+    write("opencode.jsonc",data)
+    const p=updatePlan(root,newer)
+    assert.deepEqual(p.conflicts,[])
+    assert.equal(p.pending,false)
+    assert.equal(readSafe(root,"opencode.jsonc"),data)
+  }
+})
+
 test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{
   const {root,supply,write} = fixture(t)
   const next = structuredClone(supply)
