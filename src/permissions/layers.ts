@@ -199,17 +199,23 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     fileList = false,
   ) {
     const trace: Match[] = [];
+    // Resolve each overlapping restriction in layer order before combining
+    // files. An exception for one path cannot grant the rest of the glob.
+    const partial = new Map<string, Match>()
     function apply(entries: Entry[] = []) {
       for (const entry of entries) {
-        if (!matches(entry, action, resource)) {
-          // A partial overlap can restrict, never grant. A later rule
-          // covering the entire list still follows normal layer precedence.
-          if (!fileList || entry.effect === "allow" || !ruleMatches(entry.action, action) ||
-              !mayOverlap(resource, entry.resource) ||
-              (entry.effect === "ask" && trace.at(-1)?.effect === "deny")) continue;
-        }
         const { effect, file, group, position } = entry;
-        trace.push({ effect, source: file, file, group, position });
+        const match = { effect, source: file, file, group, position }
+        if (!matches(entry, action, resource)) {
+          if (!fileList || !ruleMatches(entry.action, action) || !mayOverlap(resource, entry.resource)) continue
+          for (const pattern of partial.keys()) {
+            if (matches(entry, action, pattern)) partial.delete(pattern)
+          }
+          if (effect !== "allow") partial.set(entry.resource, match)
+          continue
+        }
+        partial.clear()
+        trace.push(match);
       }
     }
     function applyConnection() {
@@ -231,6 +237,9 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     if (role) apply(roles.get(role));
     apply(selectedMode);
     apply(local);
+    for (const restriction of partial.values()) {
+      if (trace.at(-1)?.effect !== "deny") trace.push(restriction)
+    }
     if (!trace.length && connection?.layer === "fallback") applyConnection();
     const { effect, source } = trace.at(-1) ?? {
       effect: fallback.unmatched,

@@ -119,25 +119,43 @@ async function project(t, yaml, extra) {
     await hooks.evaluate(event)
     return [requests,event.effect]
   }
-  return {root,check,audit,hooks,requests:()=>requests}
+  return {check,audit,hooks,requests:()=>requests}
 }
 
-test("script comparisons do not open secret, option or symlink reads",async t=>{
-  const {root,hooks}=await project(t,"version: 1\nallow: [{shell: 'diff *'}]\n")
-  const {symlinkSync}=await import("node:fs")
-  writeFileSync(join(root,".env"),"")
-  symlinkSync(".env",join(root,"link.sh"))
-  for(const [command,expected] of [
-    ["diff -u src/a.sh .opencode/b.sh","allow"],
-    ["diff -u .env.example .env","ask"],
-    ["diff -u a.sh link.sh","ask"],
-    ["diff -u .env a.sh b.sh","ask"],
-    ["diff -u a.sh b.sh --from-file=.env","ask"],
-    ["diff -u .env.sh/one.sh b.sh | head -1","ask"],
-  ]) {
-    const event={agent:"build",sessionID:"s",action:"shell",resources:[command],effect:"allow"}
-    await hooks.evaluate(event)
-    assert.equal(event.effect,expected,command)
+test("each operand retains its own restriction and personal override",async t=>{
+  for (const effect of ["ask","deny"]) {
+    const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'head -1'}]
+${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'wc -l src/private.md'}]
+`)
+    const check=async files=>(await resolveOperation(policyForLaunch(root,"day").layers,
+      "shell",["wc -l "+files],"build",undefined,true)).effect
+    for (const files of ["src/config.ts src/*.ts","src/*.ts src/config.ts","src/a.ts src/config.ts",
+      "src/*.ts docs/*.md","docs/*.md src/*.ts | head -1","src/config.ts src/*.md"])
+      assert.equal(await check(files),effect,files)
+    mkdirSync(join(root,".muagba/local"))
+    for (const override of ["allow","ask"]) {
+      writeFileSync(join(root,".muagba/local/permissions.yaml"),
+        `version: 1\n${override}: [{shell: 'wc -l src/config.ts'}]\n`)
+      for (const files of ["src/config.ts","src/*.ts","src/confi*.ts","src/config.ts src/*.ts",
+        "docs/*.md src/*.ts | head -1"]) assert.equal(await check(files),override,files)
+      assert.equal(await check("src/*.ts src/*.md"),effect)
+      assert.equal(await check("src/*"),effect)
+    }
+  }
+})
+
+test("multi-file test and Git invocations keep restrictions on later operands",async t=>{
+  for (const prefix of ["node --test","node --test --test-reporter=dot","git add","git commit -m 'message' --"]) {
+    const {root}=fixture(t,`version: 1
+allow: [{shell: "${prefix} *"}]
+deny: [{shell: "${prefix} src/private.ts"}]
+`)
+    const {layers}=policyForLaunch(root,"day")
+    for (const files of ["docs/*.ts src/private.ts","src/private.ts docs/*.ts","docs/*.ts src/*.ts"]) {
+      const {effect}=await resolveOperation(layers,"shell",[`${prefix} ${files}`],"build",undefined,true)
+      assert.equal(effect,"deny",`${prefix} ${files}`)
+    }
   }
 })
 

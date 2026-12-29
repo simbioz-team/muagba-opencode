@@ -13,12 +13,18 @@ export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
+function fileSubjects(stage: string) {
+  const match = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/.exec(stage)
+  if (!match || match[2].includes("**")) return []
+  const paths = match[2].split(/ +/)
+  if (paths.some(path=>[".",".."].includes(path.split("/").at(-1)!) ||
+      !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path))) return []
+  return paths.map(path=>`${match[1]} ${path}`)
+}
+
 export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
-  const files = /^(?:wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/.exec(first.trim())?.[1]
-  if (!files?.includes("*") || files.includes("**") || /[\r\n]/.test(command) ||
-      files.split(/ +/).some(path=>[".",".."].includes(path.split("/").at(-1)!) ||
-        !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
+  if (!first.includes("*") || !fileSubjects(first.trim()).length || /[\r\n]/.test(command) ||
       rest.some(part=>!/^ *(?:head|tail) -\d+ *$/.test(part))) return null
   return [first,...rest].map(part=>part.trim())
 }
@@ -35,7 +41,11 @@ export async function resolveOperation(layers: Layers, action: string, resources
   for (const resource of resources.length ? resources : ["*"]) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
     const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) : null)
-    for (const subject of new Set([resource, ...stages ?? []])) {
+    // Keep whole-command and stage restrictions. Also check each operand
+    // in isolation so a neighbouring path cannot hide a restricted file.
+    const operands = action === "shell" && daytime && role === "build"
+      ? stages?.flatMap(fileSubjects) ?? [] : []
+    for (const subject of new Set([resource, ...stages ?? [], ...operands])) {
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
       const file = binding?.authoritative && !binding.layer ? undefined : binding
