@@ -5,7 +5,7 @@ deferAtNight: [question]
 tools:
   reads: [read, glob, grep]
   writes: [edit, write, patch]
-  local: [execute]
+  local: [execute, muagba_setup_configuration, muagba_cost, muagba_criteria, muagba_models, muagba_roles, muagba_check_role, muagba_route]
   coordinatorOnly: [opencode_session_move, opencode_worktree_create]
   ownLinkedTreeWithoutForce: [opencode_worktree_remove]
 fallback:

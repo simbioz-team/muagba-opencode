@@ -541,6 +541,27 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
   assert.equal(prompts.length, 1)
 })
 
+test("first setup and local diagnostics need no extra approval, native restrictions remain",async t=>{
+  const {root}=fixture(t)
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  await registerProjectPermissions({
+    session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:req=>prompts.push(req.action)},
+  },{root,main:root,pluginRoot:PLUGIN_ROOT,
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]}),night:()=>false})
+  for (const action of ["muagba_setup_configuration","muagba_cost","muagba_criteria","muagba_route"]) {
+    await hooks["execute.before"]({tool:action,agent:"build",sessionID:"day",input:{}})
+    for (const effect of ["allow","ask","deny"]) {
+      const event={action,resources:["*"],effect,sessionID:"day",agent:"build"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,effect)
+    }
+  }
+  assert.deepEqual(prompts,[])
+  await hooks["execute.before"]({tool:"muagba_unknown",agent:"build",sessionID:"day",input:{}})
+  assert.deepEqual(prompts,["muagba_project_operation"])
+})
+
 test("native fallback keeps independent decisions, night rules and project restrictions",async t=>{
   const {root}=fixture(t)
   const hooks={}, prompts=[]
