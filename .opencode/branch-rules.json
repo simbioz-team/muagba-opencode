@@ -1,6 +1,6 @@
 {
   "protected": ["main", "develop"],
-  "delivery": {"base": "develop", "remote": "origin", "allowUnprotected": true},
+  "delivery": {"base": "develop", "remote": "origin"},
   "branches": {
     "feature": "feature/<key>",
     "short": "fix/<key>",
