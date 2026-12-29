@@ -52,6 +52,23 @@ deny: [{shell: 'tail -2'}, {shell: 'wc -l src/config.ts'}]
     assert.equal(fileListStages(command),null,command)
 })
 
+test("glob restrictions respect suffixes and the final covering layer",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'wc *'}]\ndeny: [{shell: 'wc -l src/*.md'}]\n")
+  const check=async command=>resolveOperation(policyForLaunch(root,"day").layers,
+    "shell",[command],"build",undefined,true)
+  assert.equal((await check("wc -l src/*.ts")).effect,"allow")
+  assert.equal((await check("wc -l src/*.md")).effect,"deny")
+  assert.equal((await check("wc -l src/a*")).effect,"deny")
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\ndeny: [{shell: 'wc -l src/*'}]\n")
+  mkdirSync(join(root,".muagba/local"))
+  for (const effect of ["ask","allow"]) {
+    writeFileSync(join(root,".muagba/local/permissions.yaml"),`version: 1\n${effect}: [{shell: 'wc -l src/*'}]\n`)
+    const result=await check("wc -l src/*.ts")
+    assert.equal(result.effect,effect)
+    assert.equal(result.source,".muagba/local/permissions.yaml")
+  }
+})
+
 test("questions identify the requesting layer without copying arguments to the audit",async t=>{
   const rows=[]
   const {monitor}=fixture(t,"version: 1\n",{write:row=>rows.push(row)})
@@ -102,8 +119,27 @@ async function project(t, yaml, extra) {
     await hooks.evaluate(event)
     return [requests,event.effect]
   }
-  return {check,audit,hooks,requests:()=>requests}
+  return {root,check,audit,hooks,requests:()=>requests}
 }
+
+test("script comparisons do not open secret, option or symlink reads",async t=>{
+  const {root,hooks}=await project(t,"version: 1\nallow: [{shell: 'diff *'}]\n")
+  const {symlinkSync}=await import("node:fs")
+  writeFileSync(join(root,".env"),"")
+  symlinkSync(".env",join(root,"link.sh"))
+  for(const [command,expected] of [
+    ["diff -u src/a.sh .opencode/b.sh","allow"],
+    ["diff -u .env.example .env","ask"],
+    ["diff -u a.sh link.sh","ask"],
+    ["diff -u .env a.sh b.sh","ask"],
+    ["diff -u a.sh b.sh --from-file=.env","ask"],
+    ["diff -u .env.sh/one.sh b.sh | head -1","ask"],
+  ]) {
+    const event={agent:"build",sessionID:"s",action:"shell",resources:[command],effect:"allow"}
+    await hooks.evaluate(event)
+    assert.equal(event.effect,expected,command)
+  }
+})
 
 test("file list confirmation is requested once by the native shell, including YAML ask",async t=>{
   const {root,monitor}=fixture(t,"version: 1\nask: [{shell: 'wc -l private/*'}]\n")

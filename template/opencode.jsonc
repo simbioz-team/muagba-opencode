@@ -199,7 +199,7 @@
     { "action": "shell", "resource": "date -Ins *", "effect": "allow" },
     { "action": "shell", "resource": "date -Is *", "effect": "allow" },
     { "action": "shell", "resource": "date -Is ?*", "effect": "ask" },
-    { "action": "shell", "resource": "diff -u *", "effect": "allow" },
+    { "action": "shell", "resource": "diff -u *.sh *.sh *", "effect": "allow" },
     { "action": "shell", "resource": "gh repo list *", "effect": "allow" },
     { "action": "shell", "resource": "cksum *", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/push-branch *", "effect": "allow" },

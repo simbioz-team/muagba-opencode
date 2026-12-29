@@ -156,6 +156,18 @@ function matches(entry: Entry, action: string, resource: string) {
   );
 }
 
+// A literal prefix or suffix can prove two glob patterns disjoint. With
+// multiple stars, retain ambiguous restrictions rather than guessing files.
+function mayOverlap(left: string, right: string) {
+  const a = left.replace(/ +/g, " ")
+  const b = right.replace(/ +/g, " ")
+  if (!b.includes("*")) return ruleMatches(a, b)
+  const start = (s:string) => s.slice(0, s.indexOf("*"))
+  const end = (s:string) => s.slice(s.lastIndexOf("*")+1)
+  return (a.startsWith(start(b)) || b.startsWith(start(a))) &&
+    (a.endsWith(end(b)) || b.endsWith(end(a)))
+}
+
 export function loadLayers(main: string, mode: "day" | "night",preview?:ReadonlyMap<string,string|null>) {
   main = resolve(main);
   const policy = mechanisms(main)?.permissions;
@@ -184,11 +196,18 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     resource: string,
     role: string | undefined,
     connection?: ConnectionDecision,
+    fileList = false,
   ) {
     const trace: Match[] = [];
     function apply(entries: Entry[] = []) {
       for (const entry of entries) {
-        if (!matches(entry, action, resource)) continue;
+        if (!matches(entry, action, resource)) {
+          // A partial overlap can restrict, never grant. A later rule
+          // covering the entire list still follows normal layer precedence.
+          if (!fileList || entry.effect === "allow" || !ruleMatches(entry.action, action) ||
+              !mayOverlap(resource, entry.resource) ||
+              (entry.effect === "ask" && trace.at(-1)?.effect === "deny")) continue;
+        }
         const { effect, file, group, position } = entry;
         trace.push({ effect, source: file, file, group, position });
       }
@@ -219,24 +238,5 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     };
     return { effect, source, trace };
   }
-  // Only disjoint literal prefixes prove a file expansion cannot match.
-  // Preserve the actual restriction and provenance even without a base grant.
-  function fileRestriction(command: string, role?: string): Match | undefined {
-    const prefix = (text:string)=>text.split("*",1)[0].replace(/\s+/g," ")
-    const literal = prefix(command)
-    let question: Match | undefined
-    for (const entries of [defaultBase, role && defaultRoles.get(role), defaultMode, base,
-      role && roles.get(role), selectedMode, local]) {
-      if (!entries) continue
-      for (const {action,resource,effect,file,group,position} of entries) {
-        if (effect === "allow" || !ruleMatches(action,"shell")) continue
-        const pattern = prefix(resource)
-        if (!literal.startsWith(pattern) && !pattern.startsWith(literal)) continue
-        question = {effect,source:file,file,group,position}
-        if (effect === "deny") return question
-      }
-    }
-    return question
-  }
-  return { decide, fileRestriction };
+  return { decide };
 }

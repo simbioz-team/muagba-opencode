@@ -39,7 +39,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
       const file = binding?.authoritative && !binding.layer ? undefined : binding
-      let decision = layers.decide(action, subject, role, file)
+      let decision = layers.decide(action, subject, role, file, !simple && !!stages && subject.includes("*"))
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
       const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined
@@ -47,9 +47,6 @@ export async function resolveOperation(layers: Layers, action: string, resources
         const {effect,source} = boundary
         decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
       }
-      const restriction = !simple && stages && subject.includes("*") && layers.fileRestriction(subject,role)
-      if (restriction && rank[restriction.effect] >= rank[decision.effect])
-        decision = {effect:restriction.effect, source:restriction.source, trace:[...decision.trace,restriction]}
       if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (!result || rank[decision.effect] > rank[result.effect] ||

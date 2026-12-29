@@ -146,6 +146,8 @@ with tempfile.TemporaryDirectory() as tmp:
             check("shell", "rg version sample")
             check("shell", "rg version sample | head -1")
             check("shell", "date -Is")
+            check("shell", "diff -u .env.example .env", "reject", admission=False)
+            check("shell", "diff -u .env first.sh second.sh", "reject", admission=False)
             for diagnostic in ("date -Is", "gh api user --jq '.login'", "gh api rate_limit --jq .rate.remaining",
                                "opencode --version", ".venv/bin/python --version"):
                 check("shell", diagnostic, admission=False)

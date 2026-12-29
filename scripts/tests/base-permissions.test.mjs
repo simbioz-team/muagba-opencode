@@ -59,6 +59,7 @@ const match=(action,value)=>rules.findLast(rule=>permissionMatches(rule.action,a
   permissionMatches(rule.resource,value,true))
 
 test("read-only agent tools and exact diagnostics do not grant writes or arbitrary flags",()=>{
+  assert.equal(shellRule("diff -u .env.example .env",rules).effect,"ask")
   for (const action of ["describe_kind","goal_tree","search_tasks","get_task",
     "allowed_statuses","task_history","read_project","read_question"]) {
     assert.equal(match("narta-agent_"+action,"*").effect,"allow")

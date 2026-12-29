@@ -42,6 +42,21 @@ function shellRequest(resources: string[]) {
     complete: parsed.length > 0 && parsed.every(parts => parts !== null)}
 }
 
+// Native wildcards also match spaces. Confirm that the comparison really
+// has just two literal script paths, without symlink or option expansion.
+function unsafeDiff(command: string, cwd: string) {
+  if (!/(?:^|[|;&\s])diff\s+-u\b/.test(command)) return false
+  const stages = shellParts(command)
+  if (!stages) return true
+  return stages.some(stage => {
+    if (!/^diff\s+-u\b/.test(stage)) return false
+    const paths = stage.split(/\s+/).slice(2)
+    return paths.length !== 2 || paths.some(path =>
+      !/^(?:[\w.][\w.-]*\/)*\w[\w.-]*\.sh$/.test(path) ||
+      path.split("/").includes("..") || secretRead(path) || scopedPath(cwd,path) !== join(cwd,path))
+  })
+}
+
 // A literal search expression containing "push" is data. Limit this exception
 // to the fallback prompt: the full command still goes through branch_guard.
 function publicationCandidate(command: string) {
@@ -109,7 +124,7 @@ export async function registerProjectPermissions(ctx: any, options: {
         (integration?.effect === "ask" && integration.authoritative)) return "ask"
     return explicit ?? integration?.effect
   }
-  async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string) {
+  async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string, cwd = root) {
     const projectRule = projectRuleEffect(policy, tool)
 
     const {subjects, stages, complete} = shellRequest(resources)
@@ -118,6 +133,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       [subject, resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject),
         await connection?.(tool,[subject]))] as const))
     if (decisions.some(([, effect]) => effect === "deny")) return "deny"
+    if (resources.some(command => unsafeDiff(command,cwd))) return "ask"
     if (projectRule === "ask" || decisions.some(([, effect]) => effect === "ask")) return "ask"
     // Rules for the unsplit command can restrict it, but only decisions for
     // individual, reliably identified stages can authorize the entire call.
@@ -144,8 +160,8 @@ export async function registerProjectPermissions(ctx: any, options: {
   // The guard can omit ordinary layer matches. Read the underlying connection
   // for consent, not the policy file name or the saved expected fingerprint.
   const resolveBinding = options.monitor?.connection ?? connection
-  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string) {
-    if (tool === "shell") return {effect:await resolveShell(tool,resources,fallback,isNight,agent)}
+  async function resolveEffect(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string, cwd = root) {
+    if (tool === "shell") return {effect:await resolveShell(tool,resources,fallback,isNight,agent,cwd)}
     const explicit = projectRuleEffect(policy,tool)
     if (explicit === "deny") return {effect:explicit}
     const guard = await connection?.(tool,resources)
@@ -225,7 +241,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     const grant = roleFallback(event.agent,tools.writes.includes(tool) ? "edit" : tool,[target],isNight,cwd)
     if (grant === "deny") return deny(`действие запрещено для роли ${event.agent}: роль работает только на чтение. Передайте изменение исполнителю через координатора.`)
     const base = baseEffect(tool,[resource],isNight,grant,layer)
-    const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight,event.agent)
+    const {effect:resolved,binding:original} = await resolveEffect(tool, [resource], base, isNight,event.agent,cwd)
     let effect = layer?.effect === "ask" && resolved !== "deny" ? "ask" : resolved
     if (effect === "deny") deny(`запрещено проектным правилом для ${tool}. Проверьте /muagba-base/permission-explain и передайте владельцу запрос на изменение правила.`)
     if (command !== undefined && cwd !== undefined && mentionsPublication(command)) {
