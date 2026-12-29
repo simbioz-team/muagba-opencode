@@ -1,7 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
 import { criteriaRun, criteriaTool } from "./orchestration/criteria.ts"
-import { criteriaTool } from "./orchestration/criteria.ts"
 import { journalAfterCompaction, journalKey, journalNotice } from "./orchestration/journal.ts"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
