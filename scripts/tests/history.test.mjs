@@ -19,6 +19,27 @@ const notice = {type:"system",id:"notice",metadata:{notice:"instructions",instru
 const update = {...notice,id:"update",text:'The context under "muagba-journal" changed and supersedes the previous value:\n'+notice.text.replace("154","467")}
 const check = (...middle)=>correlate([user,...middle,answer,idle],[delivery])
 
+test("stopped recovery pairs a background shell result with its original call only",async()=>{
+  const directory=process.cwd(), base="a".repeat(40)
+  const shellID="sh_1234",command="node --test"
+  const start=tools({type:"tool",name:"shell",state:{status:"completed",input:{command},
+    metadata:{status:"running",shellID}}})
+  const output={id:"shell-end",type:"synthetic",description:command,
+    metadata:{source:"shell",shellID,jobID:shellID,state:"completed",exit:0,truncated:false,outputLength:3},
+    text:`<background-result kind="shell" id="${shellID}" state="completed" command="${command}">\nok\n\n</background-result>`}
+  const stopped=(...middle)=>stoppedHistory([user,...middle,answer,idle],[delivery],directory,base)
+  assert.equal(check(start,output),undefined)
+  assert.deepEqual(await stopped(start,notice,output),success)
+  for (const change of [{description:"other"},{text:output.text+"extra"},
+    {metadata:{...output.metadata,source:"other"}},{metadata:{...output.metadata,shellID:"sh_other"}},
+    {metadata:{...output.metadata,jobID:"sh_other"}},{metadata:{...output.metadata,state:"running"}},
+    {metadata:{...output.metadata,truncated:true}},{metadata:{...output.metadata,outputLength:99}}])
+    assert.equal(await stopped(start,{...output,...change}),undefined)
+  assert.equal(await stopped(output,start),undefined)
+  assert.equal(await stopped(start,output,{...output,id:"again"}),undefined)
+  assert.equal(await stoppedHistory([user,start,output,idle],[delivery],directory,base),undefined)
+})
+
 test("stopped review interrupted before shell start requires terminal interrupted idle",async()=>{
   const directory=execFileSync("git",["rev-parse","--show-toplevel"],{encoding:"utf8"}).trim()
   const base=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim()

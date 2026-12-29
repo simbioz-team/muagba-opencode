@@ -610,13 +610,13 @@ export function readinessNotice(root: string, main = root, cache?: string) {
       if (!fstatSync(fd).isFile()) throw Error("Invalid cache lock");
       const descriptor = fd;
       const status = await new Promise<number | null>((done, reject) => {
-        spawn("flock", ["-w", "5", "3"], {
+        spawn("flock", ["3"], {
           stdio: ["ignore", "ignore", "ignore", descriptor],
         }).once("error", reject).once("exit", done);
       });
       if (status !== 0) {
         closeSync(fd);
-        return status === 1 ? "" : notify(deliver);
+        return notify(deliver);
       }
     } catch {
       if (fd !== undefined) closeSync(fd);

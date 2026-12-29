@@ -63,10 +63,37 @@ function isCatalogUpdate(row: Record<string,any>) {
 // it to validate a review, trigger a gate or credit an acceptance result.
 export async function stoppedHistory(rows: unknown[], deliveries: Dispatch[], directory: string, base: string) {
   if (!isAbsolute(directory) || !/^[a-f0-9]{40}$/.test(base)) return
-  const instructions = new Set<unknown>()
+  const notices = new Set<unknown>()
+  const shells = new Map<string,string>()
   for (const value of rows) {
     const row = value as Record<string,any>
+    if (row?.type === "user" || row?.type === "idle") shells.clear()
+    if (row?.type === "assistant" && row.finish === "tool-calls" && Array.isArray(row.content)) {
+      for (const part of row.content) {
+        const state = part?.state
+        if (part?.type !== "tool" || part.name !== "shell" || state?.status !== "completed" ||
+            state.metadata?.status !== "running") continue
+        const id = state.metadata.shellID
+        if (typeof id !== "string" || !/^sh_[a-zA-Z0-9]+$/.test(id) || shells.has(id) ||
+            typeof state.input?.command !== "string" || !state.input.command) return
+        shells.set(id,state.input.command)
+      }
+    }
     if (row?.type !== "synthetic") continue
+    if (row.metadata?.source === "shell") {
+      const {shellID,jobID,state,exit,truncated,outputLength} = row.metadata
+      const command = shells.get(shellID)
+      const prefix = `<background-result kind="shell" id="${shellID}" state="completed" command="${command}">\n`
+      const suffix = "\n</background-result>"
+      if (!command || jobID !== shellID || state !== "completed" || truncated !== false ||
+          !Number.isInteger(exit) || Object.keys(row.metadata).length !== 7 ||
+          row.description !== command || typeof row.text !== "string" ||
+          !row.text.startsWith(prefix) || !row.text.endsWith(suffix) ||
+          row.text.length - prefix.length - suffix.length !== outputLength) return
+      shells.delete(shellID)
+      notices.add(value)
+      continue
+    }
     const paths = row.metadata?.instruction?.paths
     if (!Array.isArray(paths) || paths.length !== 1 || typeof paths[0] !== "string" ||
         Object.keys(row.metadata).length !== 1 || Object.keys(row.metadata.instruction).length !== 1) return
@@ -79,9 +106,9 @@ export async function stoppedHistory(rows: unknown[], deliveries: Dispatch[], di
         {cwd:directory,encoding:"utf8",timeout:5000,maxBuffer:1024*1024})
       if (row.text !== `Instructions from: ${path}\n${stdout}`) return
     } catch { return }
-    instructions.add(value)
+    notices.add(value)
   }
-  return matchHistory(rows,deliveries,instructions)
+  return matchHistory(rows,deliveries,notices)
 }
 
 export function correlate(rows: unknown[], deliveries: Dispatch[]) {

@@ -152,8 +152,17 @@ test("Два экземпляра с общим кешем сверяют дос
   await Promise.all([first, second]);
   assert.equal(seen.length, 1);
   git("init", "-q");
-  await assert.rejects(b(async () => { throw Error("offline"); }), /offline/);
-  assert.match(await a(send), /delivery/);
+  const entered = Promise.withResolvers();
+  const failed = b(async () => {
+    entered.resolve();
+    // Outlast the former five-second lock timeout.
+    await new Promise((resolve) => setTimeout(resolve, 5300));
+    throw Error("offline");
+  });
+  await entered.promise;
+  const retry = a(send);
+  await assert.rejects(failed, /offline/);
+  assert.match(await retry, /delivery/);
   assert.equal(await b(send), "");
   assert.equal(seen.length, 2);
 });
