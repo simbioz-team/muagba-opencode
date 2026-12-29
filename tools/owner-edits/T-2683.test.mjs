@@ -6,11 +6,25 @@ import {test} from "node:test"
 import {parse} from "yaml"
 import {readPermissionRules} from "../../src/permissions-config.ts"
 import {permissionMatches} from "../../src/policy.ts"
+import {ruleMatches} from "../../src/night.ts"
 
 const config = readPermissionRules(readFileSync(new URL("../../opencode.jsonc", import.meta.url), "utf8"))
 const profile = parse(execFileSync(process.execPath, [resolve(import.meta.dirname, "T-2683.mjs")], {encoding:"utf8"}))
 const native = action => config.findLast(rule => permissionMatches(rule.action, action))?.effect
 const granted = action => profile.allow.some(rule => permissionMatches(Object.keys(rule)[0], action))
+
+test("report access is limited to one reviewed file in both policies", () => {
+  const dir = "/tmp/muagba-config-9gjudbdy"
+  for (const name of ["04-env.csv","03-probes.csv"]) {
+    const report = `${dir}/${name}`
+    for (const command of [`cat ${report}`,`cat ${report} .env ${report}`,
+      `cat ${report}\tother ${report}`,`cat ${dir}/../private/${name}`,`cat ${dir}/sub/${name}`]) {
+      const expected = command === `cat ${report}`
+      assert.equal(config.findLast(r=>r.action==="shell" && permissionMatches(r.resource,command,true))?.effect==="allow",expected,command)
+      assert.equal(profile.allow.some(r=>r.shell && ruleMatches(r.shell,command)),expected,command)
+    }
+  }
+})
 
 test("setup uses the daytime build fallback, without a permanent role grant", () => {
   assert.equal(native("muagba_setup_configuration"), "allow")

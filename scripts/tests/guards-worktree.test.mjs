@@ -56,6 +56,10 @@ test("guard switch requires a fresh owner decision, including while off", async 
   assert.equal(evaluate(search+" | head -10"),"allow")
   assert.equal(evaluate(search+" && guards off"),"ask")
   assert.equal(evaluate(search+" --pre other"),"ask")
+  const report = "python3 - <<'PY'\nprint('guards off marker', 'muagba-guards-off' in text)\nPY"
+  assert.equal(evaluate(report),"allow")
+  assert.equal(evaluate(report + "\nguards off"),"ask")
+  assert.equal(evaluate(report.replace("print", "os.system").replace(" off marker"," off")),"ask")
   assert.equal(evaluate(search+" $(guards off)"),"ask")
   assert.equal(evaluate('git commit -m "$(guards off)" -- docs/example.md'),"ask")
   assert.equal(guardShell({command:"guards on",cwd:join(root,"sub")},root,repo),false)

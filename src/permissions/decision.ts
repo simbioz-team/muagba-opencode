@@ -19,7 +19,7 @@ const fileCommand = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git co
 // A quoted delimiter makes stdin literal. Require its first occurrence on
 // a line of its own to end the entire input; never absorb a second command.
 export function literalProgram(command: string) {
-  const header = /^(python3 -|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
+  const header = /^((?:STATIC=1 )?python3 -|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
   if (!header || /[\r\0]/.test(command)) return null
   const lines = command.slice(header[0].length).split("\n")
   if (lines.at(-1) === "") lines.pop()
@@ -31,6 +31,11 @@ export function literalProgram(command: string) {
 export function buildStages(command: string) {
   const literal = literalProgram(command)
   if (literal) return literal
+  if (/^python3 ~\/(?:[\w.-]+\/)*[\w.-]+\.py --preview$/.test(command) ||
+      /^ls -d ~\/develop\/\*opencode\* ~\/develop\/\*\/\*opencode\*$/.test(command) ||
+      /^git diff --stat [\w./-]+ -- (?:[\w./-]+ )*package\*\.json$/.test(command)) return [command]
+  const diff = /^git diff --stat \$\((git merge-base [\w./-]+ [\w./-]+)\) [\w./-]+(?: \| head -\d+)?$/.exec(command)
+  if (diff) return [...command.split(" | "),diff[1]]
   const api = /^opencode api get (?:\/api\/session\/\$OPENCODE_SESSION_ID|"\/api\/(?:experimental\/)?session\/\$OPENCODE_SESSION_ID(?:\/(?:log|message))?(?:\?[a-z]+=\d+(?:&follow=false)?)?")(?= \||$)/.exec(command)
   if (api) {
     const tail = command.slice(api[0].length)

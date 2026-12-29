@@ -43,6 +43,15 @@ def hook(install, value, code, file=False, env=None, reason=None):
     return result.stdout
 
 
+def test_marker_membership_is_not_a_write(install):
+    report = "python3 - <<'PY'\nprint('guards off marker', 'muagba-guards-off' in text)\nPY"
+    hook(install, report, 0)
+    hook(install, report + "\ntouch .git/muagba-guards-off", 2)
+    hook(install, report.replace("print(", "open('muagba-guards-off', 'w'); print("), 2)
+    hook(install, report.replace(" in text", ".touch()"), 2)
+    hook(install, report.replace("print(", "open("), 2)
+
+
 def test_many_deletions(install):
     command = "rm " + " ".join(f"absent-{i}" for i in range(350))
     hook(install, command + " && git reset --hard", 2, reason="жёсткий сброс дерева")
