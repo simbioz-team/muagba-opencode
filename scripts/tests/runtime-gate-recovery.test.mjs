@@ -76,6 +76,22 @@ async function fixture(t, gate) {
   }
 }
 
+test("a stopped standalone writer releases its slot only after idle without running a gate", async t => {
+  let calls = 0
+  const f = await fixture(t, (_, res) => { calls++; res.end() })
+  const id = "standalone"
+  const info = f.start(id)
+  const {epoch} = f.engine.control(scope, coordinator, "stop", {})
+  await f.plugin.complete(id, {...info, time:{busy:3,idle:2}})
+  assert.equal(f.engine.worker(id).attempt.status, "running")
+  await f.plugin.complete(id, {...info, time:{busy:3,idle:4}, outcome:"succeeded"})
+  assert.equal(f.engine.worker(id).attempt.status, "blocked")
+  assert.equal(calls, 0)
+  const result = f.engine.control({...scope,epoch}, coordinator, "close", {evidence:"stopped"})
+  assert.equal(result.closed, true)
+  assert.equal(result.complete, false)
+})
+
 async function stoppedWriter(t, f, sessionID) {
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";

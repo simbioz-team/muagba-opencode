@@ -303,13 +303,14 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (!worker) return false
     const attempt = worker.attempt
     if (attempt.status !== "running" || attempt.gateClaim) return true
+    if (isBusy(info)) return true
     const delivery = attempt.dispatches?.at(-1)
     if (worker.run.managed) {
       if (worker.run.stopped && observation === undefined) {
         await reconcileStopped([sessionID])
         return true
       }
-      if (!delivery || isBusy(info)) return true
+      if (!delivery) return true
       const busy = info.time?.busy, idle = info.time?.idle, outcome = info.outcome
       const bound = info.id === sessionID && info.projectID === projectID
       const rows = bound ? await history(sessionID).catch(() => []) : []
@@ -342,7 +343,12 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       return true
     }
     const claim = await transaction(() => engine.reserveGate(sessionID,delivery?.id))
-    if (!claim) return true
+    if (!claim) {
+      // Standalone runs have no dispatch history for reconcileStopped.
+      if (!worker.run.managed && engine.worker(sessionID)?.run.stopped)
+        await transaction(()=>engine.finish(sessionID,"blocked","run-stopped"))
+      return true
+    }
     const publish = async (outcome: GateOutcome) => {
       if (engine.rememberGateResult(sessionID, claim.id, outcome))
         await transaction(() => engine.publishGateResult(sessionID, claim.id))
