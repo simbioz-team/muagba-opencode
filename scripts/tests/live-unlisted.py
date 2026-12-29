@@ -12,14 +12,16 @@ from permission_cases import cases, prepare
 repo = Path(__file__).resolve().parents[2]
 sample = cases(*map(Path, sys.argv[1:])) if len(sys.argv) > 1 else {}
 live = runpy.run_path(str(Path(__file__).with_name("live-connection-permissions.py")))
+reads = ("describe_kind", "goal_tree", "search_tasks", "get_task", "allowed_statuses",
+         "task_history", "read_project", "read_question")
 
 
-def check(action, resource, reply=None):
+def check(action, resource, reply=None, *, admission=True):
     endpoint = f"session/{sid}/permission"
     with ThreadPoolExecutor() as pool:
         call = pool.submit(api, "POST", f"session/{sid}/command", {
             "name": "probe-permission", "text": json.dumps({
-                "action": action, "resource": resource, "label": action, "admission": True})})
+                "action": action, "resource": resource, "label": action, "admission": admission})})
         pending = live["wait"](lambda: api("GET", endpoint) or call.done(), action)
         if reply:
             assert isinstance(pending, list) and len(pending) == 1, pending
@@ -67,6 +69,14 @@ with tempfile.TemporaryDirectory() as tmp:
     probe = probe.replace('input:{command:resource}})', '''input:{command:resource}})
           await ctx.permission.assert({sessionID, agent:"build", action, resources:["*"], save:["*"],
             source:{type:"tool",id:"admission-call",messageID:"admission-message"}})''')
+    probe = probe.replace('        log("allow")', '''        if (action.startsWith("narta-agent_")) {
+          const method = (await ctx.tool.list()).find(item=>item.id===action)
+          if (!method) throw Error("Missing MCP method: "+action)
+          const result = await method.execute({}, {sessionID, agent:"build", id:crypto.randomUUID(),
+            messageID:"probe-message", progress:async()=>{}, signal:new AbortController().signal})
+          if (!JSON.stringify(result.content).includes("fixture:"+action.slice(12))) throw Error("Incorrect MCP result")
+        }
+        log("allow")''')
     (plugin / "server.mjs").write_text(probe)
     layers = project / ".muagba/defaults/permissions"
     (layers / "roles").mkdir(parents=True)
@@ -75,7 +85,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (project / ".muagba/permissions").mkdir()
     (project / ".muagba/permissions/base.yaml").write_text("version: 1\n")
     template = (repo / "template/opencode.jsonc").read_text()
-    (project / "fixture.py").write_text(live["MCP"])
+    mcp = live["MCP"].replace('{"name": "read",', '{"name": name,').replace(
+        '"type": "object"}}]}', '"type": "object"}} for name in ' + repr(reads + ("update_task", "read")) + ']}')
+    mcp = mcp.replace('    print(json.dumps', '''    if request["method"] == "tools/call":
+        name = request["params"]["name"]
+        with open("mcp-calls", "a") as out:
+            print(name, file=out)
+        result = {"content": [{"type":"text", "text":"fixture:"+name}]}
+    print(json.dumps''')
+    (project / "fixture.py").write_text(mcp)
     settings = {"plugins": [str(plugin)], "mcp": {"servers": {
         name: {"type": "local", "command": ["python3", str(project / "fixture.py"), name]}
         for name in ("fixture", "narta-agent")}}}
@@ -108,13 +126,17 @@ with tempfile.TemporaryDirectory() as tmp:
             check("shell", "rg version sample")
             check("shell", "rg version sample | head -1")
             check("shell", "date -Is")
+            for diagnostic in ("date -Is", "gh api user --jq '.login'", "gh api rate_limit --jq .rate.remaining",
+                               "opencode --version", ".venv/bin/python --version"):
+                check("shell", diagnostic, admission=False)
+                check("shell", diagnostic + " -X POST", "reject", admission=False)
             check("shell", "rg -n 'version|push' *.txt | head -1")
             check("shell", "wc -l scripts/tests/*.mjs")
             check("shell", "node --test scripts/tests/sample*.test.mjs | tail -1")
-            for operation in ("describe_kind", "goal_tree", "search_tasks", "get_task",
-                              "allowed_statuses", "task_history", "read_project", "read_question"):
+            for operation in reads:
                 check("narta-agent_" + operation, "*")
             check("narta-agent_update_task", "*", "reject")
+            assert (project / "mcp-calls").read_text().splitlines() == list(reads) * (run + 1)
             check("shell", "python3 - <<'PY'\nprint(1)\nPY", "reject")
             if not run:
                 check("shell", "fixturecli inspect | head -1", "reject")

@@ -276,6 +276,16 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     function render(pick:PickRows) {
       if (!rows.some(r=>changed(r)&&pick(r))) return body
       const output = merge(pick)
+      // Exact diagnostics are expressed as a prefix grant followed by an
+      // extra-argument guard. Never introduce only the broad half.
+      if (to) for (const [j,{rule,original}] of output.entries()) {
+        if (original !== undefined || rule.action !== "shell" ||
+            rule.effect !== "allow" || !rule.resource.endsWith(" *")) continue
+        const key = subjectKey({...rule,resource:rule.resource.slice(0,-1)+"?*"})
+        if (supplied.get(key)?.effect !== "ask") continue
+        if (!output.slice(j+1).some(item=>subjectKey(item.rule)===key && item.rule.effect!=="allow"))
+          throw new SelectionError("Вместе с разрешением команды выберите проверку дополнительных аргументов.")
+      }
       if (!to) {
         let result=body
         for (const [j,span] of [...spans.entries()].reverse()) {

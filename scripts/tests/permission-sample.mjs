@@ -76,7 +76,7 @@ try {
     console.log(`${n} | ${effect} | ${source}`)
   }
   console.log("\n",JSON.stringify({requests:sample.size,...totals}))
-  if (totals.unknown || totals.deny) process.exitCode=1
+  if (totals.unknown || totals.deny || totals.ask>6 || sample.size!==137) process.exitCode=1
 } finally {
   db.close()
   rmSync(root,{recursive:true,force:true})

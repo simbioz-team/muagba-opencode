@@ -7,7 +7,7 @@ import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeo
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import type { Decision } from "./permissions/decision.ts"
+import { fileListStages, type Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
 import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
@@ -247,7 +247,9 @@ export async function registerProjectPermissions(ctx: any, options: {
       // Only simple YAML or template questions may wait for that assertion.
       const nativeAsk = command && options.template && shellRule(command,[...options.template])?.effect === "ask"
       if (options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
-          !mentionsPublication(command) && shellParts(command)?.length === 1 &&
+          !mentionsPublication(command) && (shellParts(command)?.length === 1 ||
+            (nativeDefault && options.monitor && event.agent === "build" && layer?.effect === "ask" &&
+              fileListStages(command)?.length === 1)) &&
           await resolveShell(tool,[command],"allow",false) === "allow") return
       if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },

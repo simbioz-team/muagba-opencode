@@ -17,7 +17,8 @@ export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
   const files = /^(?:wc -l|node --test(?: --test-reporter=dot)?|git add) +(.+)$/.exec(first.trim())?.[1]
   if (!files?.includes("*") || files.includes("**") || /[\r\n]/.test(command) ||
-      files.split(/ +/).some(path=>!/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
+      files.split(/ +/).some(path=>[".",".."].includes(path.split("/").at(-1)!) ||
+        !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
       rest.some(part=>!/^ *(?:head|tail) -\d+ *$/.test(part))) return null
   return [first,...rest].map(part=>part.trim())
 }
@@ -32,8 +33,8 @@ export async function resolveOperation(layers: Layers, action: string, resources
     role?: string, connection?: ResolveConnection, daytime = false): Promise<Decision> {
   let result: Decision | undefined
   for (const resource of resources.length ? resources : ["*"]) {
-    const stages = action === "shell" ? shellParts(resource) ??
-      (daytime && role === "build" ? fileListStages(resource) : null) : [resource]
+    const simple = action === "shell" ? shellParts(resource) : [resource]
+    const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) : null)
     for (const subject of new Set([resource, ...stages ?? []])) {
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
@@ -46,7 +47,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
         const {effect,source} = boundary
         decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
       }
-      if (!stages && decision.effect === "allow")
+      if ((!stages || (!simple && layers.restrictedShell(role))) && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (!result || rank[decision.effect] > rank[result.effect] ||
           (decision.effect === result.effect && !result.trace.length && decision.trace.length))

@@ -219,5 +219,13 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     };
     return { effect, source, trace };
   }
-  return { decide };
+  // A literal command pattern cannot prove what files a glob expands to.
+  // Keep the conservative question whenever a shell restriction may apply.
+  function restrictedShell(role?: string) {
+    return [defaultBase, role && defaultRoles.get(role), defaultMode, base,
+      role && roles.get(role), selectedMode, local].some(entries =>
+      entries && entries.some(entry => entry.effect !== "allow" &&
+        (entry.action === "tool" ? ruleMatches(entry.resource, "shell") : ruleMatches(entry.action, "shell"))))
+  }
+  return { decide, restrictedShell };
 }

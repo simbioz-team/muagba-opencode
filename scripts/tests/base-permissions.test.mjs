@@ -74,6 +74,16 @@ test("read-only agent tools and exact diagnostics do not grant writes or arbitra
   }
 })
 
+test("partial update cannot install a diagnostic with unrestricted extra arguments",()=>{
+  const prior=rules.filter(rule=>!rule.resource.startsWith("date -Is "))
+  const text=JSON.stringify({permissions:prior})
+  const {array}=permissionDocument(text)
+  const hash=createHash("sha256").update(text.slice(array.start,array.end)).digest("hex")
+  const plan=jsonRows(text,supply.template,hash,prior,new Set())
+  assert.throws(()=>plan.render(row=>row.after==="allow"),/дополнительных аргументов/)
+  assert.deepEqual(readPermissionRules(plan.render(()=>true)),rules)
+})
+
 test("upgrading a plain or generated release veto leaves listing available",()=>{
   const prior=[rules[0],{action:"shell",resource:"gh release *",effect:"deny"}]
   const {prefix,suffix}=permissionBlocks(prior,[],[],"\n")
