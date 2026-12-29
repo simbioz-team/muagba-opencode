@@ -7,6 +7,7 @@ import { orchestrationDefinitions } from '../orchestration/configuration.ts'
 import { pipelinePlan } from './pipeline.ts'
 import pkg from '../../package.json' with {type:'json'}
 import {diagnosticGit} from './git.ts'
+import {reproduction} from './reproduction.ts'
 import {textFile} from './pipeline-git.ts'
 import {loadRules,matchBranch,consistencyErrors} from '../branches.ts'
 
@@ -116,7 +117,7 @@ export function readiness(root:string,main=root,models?:CatalogModel[]) {
       add(checks,'Отчёт запуска','unavailable','План не доказывает прохождение проверок. Сверьте результат на текущей ревизии.')
     }
   }catch{add(checks,'.muagba/manifest.json',existsSync(join(root,'.muagba/manifest.json'))?'defect':'unavailable','Проверьте версию и установку профиля проверок.')}
-  return facts
+  return facts.concat(reproduction(root,main))
 }
 
 export function renderFindings(facts:Finding[]){
