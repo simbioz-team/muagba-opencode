@@ -93,7 +93,15 @@ export async function githubRules(
   }
   if (info.protected !== true) throw new Error();
   const checks = info.protection?.required_status_checks?.contexts ?? [];
-  const rules = await api(`rules/branches/${name}`).catch(() => null);
+  let incomplete = "";
+  const rules = await api(`rules/branches/${name}`).catch((error) => {
+    incomplete =
+      [401, 403].includes(error?.status) ||
+      /HTTP (401|403)\b/.test(error?.stderr ?? "")
+        ? "отказ доступа к Rules"
+        : "Rules недоступны";
+    return null;
+  });
   const names = new Set<string>(checks);
   if (Array.isArray(rules))
     for (const rule of rules)
@@ -103,6 +111,9 @@ export async function githubRules(
     `защищена; обязательные проверки: ${[...names].join(", ") || "нет данных"}` +
     (Array.isArray(rules) && rules.some((r) => r.type === "pull_request")
       ? "; нужен PR"
+      : "") +
+    (!Array.isArray(rules)
+      ? `; неполные данные: ${incomplete || "неизвестный ответ Rules"}`
       : "")
   );
 }
@@ -194,6 +205,17 @@ export async function describeGit(
       const doc = parse(textFile(root, path)!, { maxAliasCount: 0 });
       const events = list(doc.on);
       const triggers = events.length ? events : Object.keys(doc.on);
+      const pr = doc.on?.pull_request;
+      const forTarget =
+        triggers.includes("pull_request") &&
+        !!base &&
+        (!pr?.branches ||
+          (list(pr.branches).includes(base) &&
+            !list(pr.branches).some((x) => x.startsWith("!")))) &&
+        !pr?.["branches-ignore"] &&
+        !pr?.paths &&
+        !pr?.["paths-ignore"] &&
+        !pr?.types;
       const labels = triggers.map((event) => {
         const filter = doc.on[event];
         const branches = list(filter?.branches),
@@ -215,7 +237,8 @@ export async function describeGit(
       });
       lines.push(`◆ ${file} · ${labels.join(" / ")}`);
       for (const [id, job] of Object.entries<any>(doc.jobs)) {
-        jobs.add(typeof job.name === "string" ? job.name : id);
+        if (forTarget && !job.if && !job.strategy && !job.uses && !job.needs)
+          jobs.add(typeof job.name === "string" ? job.name : id);
         const needs = list(job.needs);
         const steps = Array.isArray(job.steps) ? job.steps : [];
         const names = steps
@@ -260,7 +283,7 @@ export async function describeGit(
   for (const check of required) {
     if (!jobs.has(check))
       issues.push(
-        `delivery.merge.requiredChecks: «${check}» не найдено среди имён заданий CI. Сверьте внешний статус, матрицу и условия запуска до слияния.`,
+        `delivery.merge.requiredChecks: «${check}» — запуск для PR в ${base ?? "целевую ветку"} не подтверждён. Сверьте событие, фильтры, внешние статусы и условия задания.`,
       );
   }
   if (!files.length) lines.push("  ? Нет доступных заданий GitHub Actions");
@@ -300,6 +323,8 @@ export async function describeGit(
   );
   for (const [b, state] of results) {
     lines.push(`  GitHub · ${b}: ${state}`);
+    if (state.includes("неполные данные"))
+      issues.push(`GitHub · ${b}: ${state}. Проверьте доступ к Rules.`);
     if (state.startsWith("отказ доступа"))
       issues.push(
         `GitHub · ${b}: ${state}. Запросите доступ на чтение правил.`,

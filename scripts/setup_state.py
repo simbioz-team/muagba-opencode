@@ -2091,8 +2091,13 @@ PROBES = [
     Probe("selected.narta", "Э8", "проверены чтение задачи и маршрут Narta", kind=HUMAN,
           needs="narta", watch=["opencode.jsonc", "opencode.json", ".mcp.json"]),
     Probe("selected.managed", "Э8", "проверены модели, роли и ожидаемые запреты", kind=HUMAN,
-          needs="managed", watch=[".muagba/orchestration/routing.yaml", ".opencode/routing.json",
-                                  ".muagba/permissions/base.yaml", "opencode.jsonc", "opencode.json"]),
+          needs="managed", watch=[".muagba/config.yaml", ".muagba/defaults/config.yaml",
+                                  ".muagba/orchestration", ".muagba/defaults/orchestration",
+                                  ".muagba/permissions", ".muagba/defaults/permissions",
+                                  ".muagba/local/permissions.yaml", ".opencode/routing.json",
+                                  ".opencode/permissions.json", ".opencode/agents",
+                                  ".opencode/opencode.jsonc", ".opencode/opencode.json",
+                                  "opencode.jsonc", "opencode.json"]),
     Probe("selected.costs", "Э10", "проверены тарифы и полнота учёта", kind=HUMAN,
           needs="costs", watch=[".muagba/local/usage.yaml", ".muagba/orchestration/routing.yaml"]),
 ]
@@ -2171,17 +2176,28 @@ class State:
         path.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def fingerprint(ctx: Ctx, watch) -> dict:
+def fingerprint(ctx: Ctx, watch, *, contents=False) -> dict:
     """Отпечаток наблюдаемых файлов. Каталог сворачивается в список имён:
     важно не содержимое рецепта, а то, что он есть и не подменён."""
     out = {}
     for rel in watch:
         p = ctx.p(rel)
-        if p.is_dir():
+        if contents and any(q.is_symlink() for q in (p, *p.parents) if q.is_relative_to(ctx.root)):
+            raise StateError("Нельзя подтвердить настройки через символическую ссылку")
+        if contents and p.is_dir():
+            digest = hashlib.sha256()
+            for child in sorted(p.rglob("*")):
+                if child.is_symlink() or not (child.is_file() or child.is_dir()):
+                    raise StateError("Проверьте тип файла настроек")
+                if child.is_file():
+                    digest.update(str(child.relative_to(p)).encode() + b"\0")
+                    digest.update(hashlib.sha256(child.read_bytes()).digest())
+            out[rel] = digest.hexdigest()
+        elif p.is_dir():
             names = sorted(x.name for x in p.iterdir())
             out[rel] = hashlib.sha256("\n".join(names).encode()).hexdigest()[:8]
         elif p.exists():
-            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:8]
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:64 if contents else 8]
         else:
             out[rel] = None
     return out
@@ -2192,7 +2208,9 @@ def check_confirmation(probe: Probe, ctx: Ctx, state: State) -> V:
     if not rec:
         return V(FAIL, "требует подтверждения",
                  f"выполни и подтверди: setup_state.py confirm {probe.id}")
-    now = fingerprint(ctx, probe.watch)
+    if probe.id.startswith("selected.") and not (rec.get("note") or "").strip():
+        return bad("Нет наблюдения для выбранной возможности")
+    now = fingerprint(ctx, probe.watch, contents=probe.id.startswith("selected."))
     was = rec.get("fingerprint") or {}
     # Сверяем по нынешнему списку наблюдаемых, а не по объединению с
     # записанным. Иначе файл, снятый из наблюдения, числится изменённым
@@ -2596,11 +2614,14 @@ def cmd_confirm(ctx: Ctx, state: State, probe_id: str, note: str) -> int:
         print(f"{probe_id} — машинная проба, её нельзя закрыть словом. "
               f"Она пересчитывается при каждом запуске.")
         return 2
+    if probe_id.startswith("selected.") and not note.strip():
+        print(f"{probe_id}: укажите результат проверки в --note")
+        return 2
     if probe_id == PRESET_CONFIRMATION and not note.strip():
         print(f"{probe_id}: укажи, что владелец принял, в --note")
         return 2
     state.confirmed[probe_id] = {"at": today(), "note": note,
-                                 "fingerprint": fingerprint(ctx, probe.watch)}
+                                 "fingerprint": fingerprint(ctx, probe.watch, contents=probe_id.startswith("selected."))}
     state.save(ctx)
     print(f"подтверждено: {probe_id} ({probe.title})")
     if probe.watch:

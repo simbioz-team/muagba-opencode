@@ -82,6 +82,7 @@ export async function registerPipeline(
   night: (id: string) => boolean | Promise<boolean>,
   signal: AbortSignal,
   models?: () => Promise<CatalogModel[]>,
+  roles?: () => Promise<string[]>,
 ) {
   let undo: { sessionID: string; changes: Change[] } | undefined;
   let busy = false;
@@ -105,7 +106,10 @@ export async function registerPipeline(
         if (mode === "ready" || mode === "settings" || mode === "trial") {
           const catalog = await models?.().catch(() => undefined);
           if (mode === "trial") return send(trial(root, main, catalog));
-          const report = renderFindings(readiness(root, main, catalog));
+          const active = await roles?.().catch(() => undefined);
+          const report = renderFindings(
+            readiness(root, main, catalog, false, active),
+          );
           return send(
             mode === "settings"
               ? `${report}\n\n${inventory(root, main)}`
