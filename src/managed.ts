@@ -305,13 +305,20 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (attempt.status !== "running" || attempt.gateClaim) return true
     if (isBusy(info)) return true
     const delivery = attempt.dispatches?.at(-1)
+    const busy = info.time?.busy, idle = info.time?.idle, outcome = info.outcome
+    const stillIdle = async () => {
+      const latest = await getSession(sessionID).catch(()=>undefined)
+      return latest?.id === sessionID && !isBusy(latest) && latest.time?.busy === busy &&
+        latest.time?.idle === idle && latest.outcome === outcome &&
+        latest.location?.directory === attempt.directory && latest.agent === attempt.route.agent &&
+        modelName(latest.model) === modelName(attempt.route.model)
+    }
     if (worker.run.managed) {
       if (worker.run.stopped && observation === undefined) {
         await reconcileStopped([sessionID])
         return true
       }
       if (!delivery) return true
-      const busy = info.time?.busy, idle = info.time?.idle, outcome = info.outcome
       const bound = info.id === sessionID && info.projectID === projectID
       const rows = bound ? await history(sessionID).catch(() => []) : []
       let observed = correlate(rows,attempt.dispatches!)
@@ -322,13 +329,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       const matched = observed && observed.outcome === outcome ? observed : undefined
       const proceed = await transaction(async()=>{
         // A lock retry must also renew the session observation.
-        if (observation !== undefined) {
-          const latest = await getSession(sessionID).catch(()=>undefined)
-          if (latest?.id !== sessionID || isBusy(latest) || latest.time?.busy !== busy ||
-              latest.time?.idle !== idle || latest.outcome !== outcome ||
-              latest.location?.directory !== attempt.directory || latest.agent !== attempt.route.agent ||
-              modelName(latest.model) !== modelName(attempt.route.model)) return false
-        }
+        if (observation !== undefined && !await stillIdle()) return false
         return engine.observe(sessionID,delivery.id,matched,observation)
       })
       if (!proceed) return true
@@ -346,7 +347,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (!claim) {
       // Standalone runs have no dispatch history for reconcileStopped.
       if (!worker.run.managed && engine.worker(sessionID)?.run.stopped)
-        await transaction(()=>engine.finish(sessionID,"blocked","run-stopped"))
+        await transaction(async()=>{
+          if (idle && await stillIdle()) engine.finish(sessionID,"blocked","run-stopped")
+        })
       return true
     }
     const publish = async (outcome: GateOutcome) => {

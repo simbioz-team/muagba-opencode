@@ -31,7 +31,7 @@ function put(file, content) {
   writeFileSync(file, content)
 }
 
-async function fixture(t, gate) {
+async function fixture(t, gate, session) {
   const tmp = mkdtempSync(join(tmpdir(), "muagba-gate-recovery-"))
   const root = join(tmp, "main")
   const worker = join(tmp, "worker")
@@ -67,7 +67,7 @@ async function fixture(t, gate) {
     })
     return {projectID: "fixture", agent: attempt.route.agent, model: attempt.route.model, location: {directory: worker}}
   }
-  const plugin = managed(ctx, root, async () => [])
+  const plugin = managed({...ctx, session}, root, async () => [])
   let command
   plugin.register({add: tool => { if (tool.name === "muagba_run") command = tool.execute }})
   return {
@@ -78,13 +78,32 @@ async function fixture(t, gate) {
 
 test("a stopped standalone writer releases its slot only after idle without running a gate", async t => {
   let calls = 0
-  const f = await fixture(t, (_, res) => { calls++; res.end() })
+  let latest
+  const f = await fixture(t, (_, res) => { calls++; res.end() }, {get:async()=>latest})
   const id = "standalone"
-  const info = f.start(id)
+  const info = {...f.start(id), id, outcome:"succeeded"}
   const {epoch} = f.engine.control(scope, coordinator, "stop", {})
   await f.plugin.complete(id, {...info, time:{busy:3,idle:2}})
   assert.equal(f.engine.worker(id).attempt.status, "running")
-  await f.plugin.complete(id, {...info, time:{busy:3,idle:4}, outcome:"succeeded"})
+  const engine = f.plugin.engine
+  const locked = () => {
+    latest = {...info,time:{busy:3,idle:2}}
+    throw Object.assign(new Error("locked"), {code:"EEXIST",path:"execution.lock"})
+  }
+  for (const method of ["reserveGate","finish"]) {
+    const original = engine[method]
+    latest = {...info,time:{busy:1,idle:2}}
+    engine[method] = () => {
+      engine[method] = original
+      locked()
+    }
+    await f.plugin.complete(id, latest)
+    assert.equal(latest.time.busy,3)
+    assert.equal(f.engine.worker(id).attempt.status,"running")
+    assert.throws(()=>f.engine.control({...scope,epoch},coordinator,"close",{evidence:"busy"}),/active/)
+  }
+  latest = {...info,time:{busy:3,idle:4}}
+  await f.plugin.complete(id, latest)
   assert.equal(f.engine.worker(id).attempt.status, "blocked")
   assert.equal(calls, 0)
   const result = f.engine.control({...scope,epoch}, coordinator, "close", {evidence:"stopped"})
