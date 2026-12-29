@@ -5,7 +5,12 @@ import { treeState } from "../gate.ts";
 import { correlate, transcript } from "./history.ts";
 import type { Run } from "../orchestration.ts";
 
-type Criterion = { id: string; statement: string; verification_method: string };
+type Criterion = {
+  id: string;
+  statement: string;
+  verification_method: string;
+  confirmed_at?: string | null;
+};
 type Result = {
   id: string;
   revision: string;
@@ -35,11 +40,16 @@ export function snapshot(source: Source) {
   const ids = new Set<string>();
   if (!source.criteria.length) throw new Error("Уточните критерии приёмки");
   const criteria = source.criteria.map(
-    ({ id, statement, verification_method }) => {
+    ({ id, statement, verification_method, confirmed_at }) => {
       if (!id?.trim() || ids.has(id) || !statement?.trim())
         throw new Error("Нужны уникальные идентификаторы и текст критериев");
       ids.add(id);
-      return { id, statement, verification_method: verification_method ?? "" };
+      return {
+        id,
+        statement,
+        verification_method: verification_method ?? "",
+        confirmed_at: confirmed_at ?? null,
+      };
     },
   );
   const { task, head, independent } = source;
@@ -85,23 +95,33 @@ export function evaluate(
   }
   const acceptance = verified("acceptance");
   const review = verified("review");
+  function missing(c: Criterion, r: Result | undefined, proof?: string) {
+    if (!r) return "Нет результата";
+    if (r.revision !== revision) return "Версия изменилась";
+    if (!cell(r.method) || !cell(r.evidence))
+      return "Нет метода или доказательства";
+    if (
+      r.step &&
+      !proof?.split("\n").includes(`${c.id}: ${r.result}: ${r.evidence}`)
+    )
+      return "Нет подтверждения приёмщика для этой версии";
+    if (r.result !== "pass") return "";
+    if (c.verification_method === "human" && !c.confirmed_at)
+      return "Нет подтверждения человека";
+    if (independent && !r.step) return "Требуется независимая приёмка";
+    if (
+      /\b(e2e|tui|ui)\b|визуальн|экран/iu.test(c.verification_method) &&
+      !/\b(e2e|tui|ui|tmux|playwright)\b|визуальн|экран|терминал/iu.test(
+        r.method,
+      )
+    )
+      return "Требуется проверка пользовательского поведения";
+    return "";
+  }
   const rows = criteria.map((c, index) => {
     const r = byID.get(c.id);
     const step = acceptance.find((a) => a.id === r?.step);
-    const problem = !r
-      ? "Нет результата"
-      : r.revision !== revision
-        ? "Версия изменилась"
-        : !r.method?.trim() || !r.evidence?.trim()
-          ? "Нет метода или доказательства"
-          : r.step &&
-              !step?.evidence
-                ?.split("\n")
-                .includes(`${c.id}: ${r.result}: ${r.evidence}`)
-            ? "Нет подтверждения приёмщика для этой версии"
-            : independent && r.result === "pass" && !step
-              ? "Требуется независимая приёмка"
-              : "";
+    const problem = missing(c, r, step?.evidence);
     const result = problem || !r ? "unknown" : r.result;
     const checker = problem
       ? "—"
@@ -123,10 +143,11 @@ export function evaluate(
   });
   const count = (value: string) =>
     rows.filter((r) => r.result === value).length;
-  const ready =
-    count("pass") === rows.length &&
+  const routeComplete =
+    (!independent || acceptance.some(a=>a.evidence?.trim())) &&
     (!run || run.complete) &&
     (!run?.steps.some((s) => s.kind === "review") || review.length > 0);
+  const ready = count("pass") === rows.length && routeComplete;
   const table = [
     `Приёмка · ${cell(task)} · ${head.slice(0, 12)}`,
     "№ | Критерий | Метод | Результат | Доказательство | Проверяющий",
@@ -137,6 +158,7 @@ export function evaluate(
   ].join("\n");
   return {
     ready,
+    routeComplete,
     table,
     revision,
     results: rows.map(({ id, result }) => ({ id, result })),
@@ -180,12 +202,14 @@ export function criteriaTool(
   load: (
     input: any,
     sid: string,
+    number?: string,
   ) => (Run & { complete: boolean }) | undefined = () => undefined,
 ) {
   const cards = new Map<
     string,
     {
       criteria: Criterion[];
+      number?: string;
       fresh: boolean;
       table?: string;
       revision?: string;
@@ -195,6 +219,7 @@ export function criteriaTool(
   const key = (sid: string, id: string) =>
     JSON.stringify([sid, id.toLowerCase()]);
   const plans = new Map<string, string>();
+  const unavailable = new Set<string>();
   function current(worktree?: string) {
     let path = root;
     if (worktree) {
@@ -220,6 +245,7 @@ export function criteriaTool(
         !data?.fields?.id ||
         !Array.isArray(data.criteria)
       ) {
+        unavailable.add(event.sessionID);
         for (const [k, v] of cards)
           if (JSON.parse(k)[0] === event.sessionID) {
             v.fresh = false;
@@ -228,8 +254,20 @@ export function criteriaTool(
         return;
       }
       const k = key(event.sessionID, data.fields.id);
+      for (const [other, v] of cards) {
+        if (
+          JSON.parse(other)[1] === data.fields.id.toLowerCase() &&
+          JSON.stringify(v.criteria) !== JSON.stringify(data.criteria)
+        ) {
+          v.fresh = false;
+          v.table = undefined;
+        }
+      }
+      if (name(event).endsWith("_get_task"))
+        unavailable.delete(event.sessionID);
       cards.set(k, {
         criteria: data.criteria,
+        number: data.fields.key,
         fresh: name(event).endsWith("_get_task"),
       });
     },
@@ -268,12 +306,14 @@ export function criteriaTool(
           const card = cards.get(k);
           if (
             input.local &&
-            (card || /^T-\d+$|^[\da-f-]{36}$/i.test(input.task))
+            (card ||
+              unavailable.has(sessionID) ||
+              /^T-\d+$|^[\da-f-]{36}$/i.test(input.task))
           )
             throw new Error("Для карточки используйте get_task и UUID");
           if (!input.local && !card?.fresh)
             throw new Error("Требуется свежий get_task из Narta");
-          const run = load(input, sessionID);
+          const run = load(input, sessionID, card?.number);
           if (run?.narta && (input.local || run.narta.taskID !== input.task))
             throw new Error("Неверная карточка прогона");
           const source = {
@@ -290,6 +330,7 @@ export function criteriaTool(
             source.independent,
             !!input.local,
             input.worktree,
+            input.local && snapshot(source).criteria,
           ]);
           if (plans.has(k) && plans.get(k) !== plan)
             throw new Error("Маршрут проверки изменён");
@@ -324,6 +365,8 @@ export function criteriaTool(
               ? lines.join("\n")
               : "";
           }
+          if (current(input.worktree)!==source.head || (card && cards.get(k)!==card))
+            throw new Error("Состояние изменилось во время проверки")
           const report = evaluate(source, input.results, run);
           await ctx.session.synthetic({
             sessionID,
@@ -333,6 +376,7 @@ export function criteriaTool(
           });
           if (
             card &&
+            report.routeComplete &&
             input.results.length === source.criteria.length &&
             input.results.every(
               (r: Result) =>

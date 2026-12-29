@@ -392,13 +392,15 @@ export default Plugin.define({
     })
 
     const managedRun = managed(ctx, root, listModels, !!projectPermissions, main)
-    const criteria = criteriaTool(ctx, root, (input, sid) => {
+    const criteria = criteriaTool(ctx, root, (input, sid, number) => {
       if (!input.run && !input.assignment) {
         if (managedRun?.engine.binding(sid)) throw new Error("Укажите assignment и run")
         return
       }
       if (!managedRun) throw new Error("Нет управляемого прогона")
-      return managedRun.engine.control(input, sid, "status", input)
+      const binding = managedRun.engine.binding(sid)
+      const scope = binding && binding.task === number ? {...input,task:number} : input
+      return managedRun.engine.control(scope, sid, "status", input)
     })
     await ctx.tool.hook("execute.after", criteria.observe)
     await ctx.tool.hook("execute.before", criteria.before)

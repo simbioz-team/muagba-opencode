@@ -83,6 +83,26 @@ test("independent acceptance requires a different verified session and exact cri
   }
 });
 
+test("human, E2E and unfinished independent checks cannot be credited by the coordinator", () => {
+  for (const verification_method of ["human", "E2E"]) {
+    const s = {
+      ...source,
+      criteria: [{ ...criteria[0], verification_method }],
+    };
+    assert.equal(
+      evaluate(
+        s,
+        result(s).map((r) => ({ ...r, method: "unit", evidence: "ok" })),
+      ).ready,
+      false,
+    );
+  }
+  assert.equal(
+    evaluate({ ...source, independent: true }, []).routeComplete,
+    false,
+  );
+});
+
 test("Narta: fresh MCP card, actual table, submission and failure closed", async () => {
   const root = mkdtempSync(join(tmpdir(), "criteria-"));
   const git = (...args) => execFileSync("git", args, { cwd: root });
@@ -135,6 +155,8 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
       input: { task_id: task, summary: { checked } },
     });
   assert.throws(() => submit("tests passed"));
+  await call({ task: "local", local: criteria });
+  await assert.rejects(call({ task: "local", local: criteria.slice(1) }));
   await assert.rejects(call({ local: criteria }));
   read();
   const initial = await call({});
@@ -150,7 +172,19 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
   assert.equal(messages.at(-1).description, report.table);
   assert.throws(() => submit("tests passed"));
   submit(report.table);
+  plugin.observe({
+    sessionID: "other",
+    tool: "narta-agent_get_task",
+    status: "completed",
+    result: {
+      output: { data: { fields: { id: task }, criteria: criteria.slice(1) } },
+    },
+  });
+  assert.throws(() => submit(report.table));
+  read();
+  await call({ results });
   plugin.observe({ sessionID, tool: "narta-agent_get_task", status: "failed" });
+  await assert.rejects(call({ task: "another", local: criteria }));
   assert.throws(() => submit(report.table));
   read();
   await call({ results });
