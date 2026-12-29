@@ -1,6 +1,8 @@
 import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
 import { criteriaRun, criteriaTool } from "./orchestration/criteria.ts"
+import { criteriaTool } from "./orchestration/criteria.ts"
+import { journalAfterCompaction, journalKey, journalNotice } from "./orchestration/journal.ts"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -988,7 +990,7 @@ export default Plugin.define({
               try {
                 await ctx.session.instructions.entry.remove({
                   sessionID: data.sessionID,
-                  key: "muagba-journal",
+                  key: journalKey,
                 })
                 journalReminder.delete(data.sessionID)
                 if (existsSync(invariantsPath)) {
@@ -1006,10 +1008,8 @@ export default Plugin.define({
                 if (existsSync(join(root, "docs", "journal"))) {
                   await ctx.session.instructions.entry.put({
                     sessionID: data.sessionID,
-                    key: "muagba-journal",
-                    value:
-                      "После сжатия перечитай последнюю запись в `docs/journal/` — " +
-                      "что сделано, что осталось, следующий шаг — и продолжи с него.",
+                    key: journalKey,
+                    value: journalAfterCompaction,
                   })
                 }
               } catch {
@@ -1031,10 +1031,8 @@ export default Plugin.define({
             try {
               await ctx.session.instructions.entry.put({
                 sessionID,
-                key: "muagba-journal",
-                value:
-                  `Контекст вырос до ~${Math.round(used / 1000)}k токенов. ` +
-                  "Обнови `docs/journal/`: что сделано, что осталось, следующий шаг.",
+                key: journalKey,
+                value: journalNotice(Math.round(used / 1000)),
               })
               journalReminder.set(sessionID, Date.now())
               logEvent("journal_reminder", { session_id: sessionID, used })

@@ -2,6 +2,16 @@ import {execFile} from "node:child_process"
 import {createHash} from "node:crypto"
 import {promisify} from "node:util"
 import type {Dispatch} from "../orchestration.ts"
+import {isJournalNotice} from "./journal.ts"
+
+// A terminal tool error is an observation available to the worker. Only the
+// final response and matching idle outcome can establish successful delivery.
+function finishedTool({state}: any) {
+  if (state?.status === "completed") return true
+  return state?.status === "error" && state.input && typeof state.input === "object" &&
+    !Array.isArray(state.input) && typeof state.error?.type === "string" && state.error.type.trim() &&
+    typeof state.error.message === "string" && state.error.message.trim()
+}
 
 // The plugin SessionDomain does not expose message.list. Read only the
 // bound child's transcript, never include its contents in diagnostics.
@@ -43,6 +53,7 @@ export function correlate(rows: unknown[], deliveries: Dispatch[]) {
     const d = deliveries[index]
     if (!index && !pending && ["location-switched","agent-switched","model-switched"].includes(row.type)) continue
     if (row.type === "compaction" && !pending && !answer && index < deliveries.length) continue
+    if (pending && !answer && isJournalNotice(row)) continue
     if (row.type === "user") {
       if (pending || !d || row.id !== d.id || row.metadata?.dispatch !== d.id ||
           typeof row.text !== "string" || createHash("sha256").update(row.text).digest("hex") !== d.digest) return
@@ -50,7 +61,7 @@ export function correlate(rows: unknown[], deliveries: Dispatch[]) {
       outcome = undefined
     } else if (row.type === "assistant" && pending && !answer && Array.isArray(row.content)) {
       const tools = row.content.filter((p:any) => p?.type === "tool")
-      if (row.finish === "tool-calls" && tools.length && tools.every((t:any) => t.state?.status === "completed")) continue
+      if (row.finish === "tool-calls" && tools.length && tools.every(finishedTool)) continue
       if (row.finish !== "stop" || tools.length ||
           !row.content.some((p:any) => p?.type === "text" && typeof p.text === "string" && p.text.trim())) return
       answer = row.id
