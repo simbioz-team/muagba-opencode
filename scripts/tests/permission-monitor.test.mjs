@@ -154,6 +154,17 @@ ${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'wc -l src/private.md'}]
   }
 })
 
+test("an unmatched tail retains the project fallback for audit rows 70, 133–134 and 138–139",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'node --test *'}]\n")
+  const {layers}=policyForLaunch(root,"day")
+  for (const command of ["node --test scripts/tests/permission-update.test.mjs | tail -25",
+    "node --test scripts/tests/permission*.test.mjs scripts/tests/pipeline.test.mjs | tail -25",
+    "node --test scripts/tests/permission*.test.mjs scripts/tests/pipeline.test.mjs | tail -9"]) {
+    const result=await resolveOperation(layers,"shell",[command],"build",undefined,true)
+    assert.deepEqual(result,layers.decide("shell",command.split(" | ")[1],"build"))
+  }
+})
+
 test("file checks survive tabs, quoted neighbours and opaque pipelines",async t=>{
   for (const effect of ["ask","deny"]) {
     const {root}=fixture(t,`version: 1

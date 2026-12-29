@@ -118,7 +118,9 @@ export async function resolveOperation(layers: Layers, action: string, resources
         result = decision
     }
   }
-  if (!list || !result) return result!
+  // An unmatched stage delegates to the project hook. Adding another
+  // stage's trace would turn that fallback into an explicit policy ask.
+  if (!list || !result?.trace.length) return result!
   // Keep the decisive rule last, without losing other paths' provenance.
   for (const item of result.trace) evidence.delete(JSON.stringify(item))
   return {...result, trace:[...evidence.values(), ...result.trace]}
