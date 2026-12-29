@@ -89,6 +89,13 @@ async function command(root, answers, session = {}) {
     session: {
       synthetic: async (x) => {
         assert.equal(x.resume, false);
+        assert.deepEqual(
+          x.description.trim().split("\n"),
+          x.text
+            .trim()
+            .split("\n")
+            .filter((line) => !/^```(text|diff)?$/.test(line)),
+        );
         messages.push(x.text);
       },
       get: async () => ({ location: { directory: root }, ...session }),
