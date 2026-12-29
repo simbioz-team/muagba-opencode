@@ -21,6 +21,7 @@ import { registerConnectionPermissions } from "./permissions/connection-hooks.ts
 import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { permissionService } from "./permissions/service.ts"
 import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
+import { registerPipeline } from "./diagnostics/pipeline-command.ts"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { guardShell, policyHook, registerGuardControl } from "./permissions/guard-control.ts"
 import { environmentNames } from "./policy"
@@ -557,6 +558,7 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
+    await registerPipeline(ctx,root,main,id=>invalidPolicy || nightMode(id),controller.signal)
     watchGuards(root, () => ctx.agent.reload(), controller.signal)
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
