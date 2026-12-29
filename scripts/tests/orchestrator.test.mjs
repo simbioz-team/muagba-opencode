@@ -674,6 +674,10 @@ presets:
       await strict.complete(first.sessionID,child)
       assert.equal(strict.engine.worker(first.sessionID).attempt.reason,"reconciliation-required")
       rows.splice(4,1)
+      const missingRead = {type:"assistant",id:"read-error",finish:"tool-calls",
+        content:[{type:"tool",name:"read",state:{status:"error",input:{path:"node_modules"},
+          error:{type:"tool.execution",message:"File not found: node_modules"}}}]}
+      rows.splice(4,0,missingRead)
       await call("resume")
       const a = strict.engine.worker(first.sessionID).attempt
       assert.equal(a.status,"checking")
@@ -690,7 +694,9 @@ presets:
       await verify("plan",{steps:[{...review,needs:[]},
         {id:"acceptance",kind:"acceptance",risk:[],title:"Acceptance",needs:["review"]}]})
       const checked = await verify("dispatch",reviewJob)
-      await strict.complete(checked.sessionID,child)
+      rows.splice(1,0,missingRead)
+      await verify("resume")
+      assert.equal(strict.engine.worker(checked.sessionID).attempt.status,"checking")
       await verify("accept",{step:"review",attempt:1,evidence:"reviewed"})
       for (const [attempt,revision] of [[1,base],[2,reviewJob.base]]) {
         rows.length = 0
