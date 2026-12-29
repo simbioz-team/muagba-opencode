@@ -32,12 +32,19 @@ class Model(BaseHTTPRequestHandler):
                 subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=t@t",
                                 "commit", "-qm", "result"], cwd=tree, check=True)
         delta = {"role": "assistant", "content": getattr(self.server, "answer", "fixture evidence")}
+        review = any("local/review:" in str(m["content"]) for m in request["messages"]
+                     if m["role"] == "user")
+        if (review and self.server.managed and request.get("tools")
+                and not any(m["role"] == "tool" for m in request["messages"])):
+            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "missing-read",
+                     "type": "function", "function": {"name": "read",
+                     "arguments": json.dumps({"path": "missing-q159.txt"})}}]}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for data in [
             {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48}},
         ]:
             data.update(id="chatcmpl-fixture", object="chat.completion.chunk", created=1, model="test")
@@ -74,6 +81,10 @@ export default {id:"local.probe", async setup(ctx) {
             "models": {"test": {"name": "Fixture", "limit": {"context": 64000, "output": 4096}}}}},
     }))
     routing = project / ".opencode/routing.json"
+    if model.managed:
+        config = project / ".muagba/orchestration/config.yaml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("managed: true\n")
     routing.parent.mkdir(exist_ok=True)
     routing.write_text(json.dumps({"version": 1, "profiles": {
         name: {"normal": ["fixture/test"]} for name in ("standard", "advanced")}}))
@@ -123,9 +134,16 @@ export default {id:"local.probe", async setup(ctx) {
                 print(api("GET", worker), api("GET", worker + "/permission"))
                 raise
             assert outcome == "succeeded", outcome
+            if model.managed and step["id"] == "review":
+                messages = api("GET", worker + "/message")
+                assert any(p.get("name") == "read" and p["state"]["status"] == "error"
+                           for m in messages for p in m.get("content", [])), "missing Q-159 failure"
             result = run("resume")
             attempt = result["steps"][index]["attempts"][0]
             assert attempt["status"] == "checking", attempt
+            if model.managed and step["id"] == "review":
+                assert result["managed"] and attempt["dispatches"][0]["state"] == "answered"
+                print("PASS Q-159 managed review after read error and resume")
             if not index:
                 assert attempt["gate"] == "pass", attempt
                 base = attempt["head"]
@@ -205,6 +223,12 @@ with tempfile.TemporaryDirectory() as tmp:
         model.project = project
         Thread(target=model.serve_forever, daemon=True).start()
         try:
+            model.managed = False
             local_run(project, root / "local", model.server_port, model)
+            model.managed = True
+            model.answer = "fixture evidence"
+            model.project = root / "managed"
+            subprocess.run(["git", "init", "-q", model.project], check=True)
+            local_run(model.project, root / "managed-home", model.server_port, model)
         finally:
             model.shutdown()
