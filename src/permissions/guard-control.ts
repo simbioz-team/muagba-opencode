@@ -38,8 +38,8 @@ function requestsSwitch(event: any) {
       !command.slice(command.lastIndexOf("'") + 1).includes("*"))
     return false
   // Ignore only a diagnostic label before a membership test in literal stdin.
-  if (typeof command === "string" && literalProgram(command)?.[0] === "python3 -")
-    command = command.replace(/'guards (?:off|on) marker'(?=, *'[\w-]+' in \w+\))/g, "''")
+  if (typeof command === "string" && literalProgram(command)?.[0].endsWith("python3 -"))
+    command = command.replace(/(['"])guards (?:off|on) marker\1(?=,\s*(['"])[\w-]+\2\s+in\s+\w+\s*\))/g, "''")
   return typeof command === "string" && (guardCommand(command) ||
     /(?:\bguards|guards_switch\.py)["']?\s+["']?(?:on|off)\b/.test(command))
 }

@@ -43,8 +43,10 @@ def hook(install, value, code, file=False, env=None, reason=None):
     return result.stdout
 
 
-def test_marker_membership_is_not_a_write(install):
-    report = "python3 - <<'PY'\nprint('guards off marker', 'muagba-guards-off' in text)\nPY"
+@pytest.mark.parametrize("prefix", ["", "STATIC=1 "])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_marker_membership_is_not_a_write(install, prefix, quote):
+    report = prefix + f"python3 - <<'PY'\nprint('guards off marker', {quote}muagba-guards-off{quote} in text)\nPY"
     hook(install, report, 0)
     hook(install, report + "\ntouch .git/muagba-guards-off", 2)
     hook(install, report.replace("print(", "open('muagba-guards-off', 'w'); print("), 2)
