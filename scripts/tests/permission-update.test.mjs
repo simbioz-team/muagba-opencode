@@ -697,6 +697,36 @@ test("an inherited-only disabled checkout cannot acquire active MUAGBA rules",t=
   assert.equal(readSafe(root,"opencode.jsonc"),before)
 })
 
+test("declined initial permissions stay silent across disabled sessions with inherited rules",async t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  write("../opencode.jsonc",renderPermissions('{"permissions":[]}',[{action:"fixture",resource:"*",effect:"ask"}],[]))
+  write("opencode.jsonc",'{"permissions":[]}')
+  const first=updatePlan(root,supply)
+  assert.ok(first.display().some(r=>r.path==="opencode.jsonc" && available(r)))
+  first.commit(false,new Set(first.display().filter(r=>r.path!=="opencode.jsonc" && available(r))))
+  assert.equal(updatePlan(root,supply).pending,false)
+  const toggle=mode=>execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),mode],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  toggle("off")
+  const before=readSafe(root,"opencode.jsonc")
+  assert.match(before,/MUAGBA-INHERITED/)
+  assert.doesNotMatch(before,/MUAGBA-OFF/)
+  const messages=[]
+  for (const id of ["first","second"]) {
+    const ctx={command:{transform:cb=>cb({add:()=>{}})},session:{
+      synthetic:async x=>messages.push(x.text),get:async()=>({location:{directory:root}})}}
+    const notify=await registerPermissionUpdate(ctx,{root,main:root,inventory:async()=>[],pluginRoot,
+      signal:new AbortController().signal,night:()=>false,log:()=>{}})
+    await notify(id)
+    assert.deepEqual(messages,[])
+    assert.equal(updatePlan(root,supply).pending,false)
+    assert.equal(readSafe(root,"opencode.jsonc"),before)
+  }
+  toggle("on")
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
 test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{
   const {root,supply,write} = fixture(t)
   const next = structuredClone(supply)

@@ -260,9 +260,13 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         // Verify inherited rules with the switcher; never write the enabled view.
         const enabled = execFileSync("python3",["-B",join(PLUGIN_ROOT,"scripts/guards_switch.py"),"verify-off","--cwd",root],
           {input:before,encoding:"utf8",stdio:["pipe","pipe","pipe"],timeout:10000})
-        if (!before.includes("// MUAGBA-OFF ")) throw new Error()
-        installedRules(enabled,supply.template,baseline)
         const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
+        // An empty project may have declined every proposed permission.
+        // Only an existing managed array needs proof of its disabled rules.
+        if (!view.initial) {
+          if (!before.includes("// MUAGBA-OFF ")) throw new Error()
+          installedRules(enabled,supply.template,baseline)
+        }
         if (view.rows.some(r=>changed(r) && !declined(r)))
           block(config,"обновление правил отложено до включения ограничений (guards on)")
       } else {
