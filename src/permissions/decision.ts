@@ -11,6 +11,16 @@ export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
 export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
+// Only recognize path globs in simple, option-free file lists. Do not
+// broaden the parser used for saved approvals, publications or night grants.
+export function fileListStages(command: string) {
+  const [first, ...rest] = command.split("|")
+  const files = /^(?:wc -l|node --test(?: --test-reporter=dot)?|git add) +(.+)$/.exec(first.trim())?.[1]
+  if (!files?.includes("*") || files.includes("**") || /[\r\n]/.test(command) ||
+      files.split(/ +/).some(path=>!/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
+      rest.some(part=>!/^ *(?:head|tail) -\d+ *$/.test(part))) return null
+  return [first,...rest].map(part=>part.trim())
+}
 const policyPaths = [
   ...readFileSync(new URL("./defaults/policy-paths.txt",import.meta.url),"utf8").trim().split(/\r?\n/),
   marker.path,
@@ -19,10 +29,11 @@ const policyPaths = [
 // Each subject has its own ordered policy. A later subject cannot grant
 // access to a different file or command in the same tool invocation.
 export async function resolveOperation(layers: Layers, action: string, resources: string[],
-    role?: string, connection?: ResolveConnection): Promise<Decision> {
+    role?: string, connection?: ResolveConnection, daytime = false): Promise<Decision> {
   let result: Decision | undefined
   for (const resource of resources.length ? resources : ["*"]) {
-    const stages = action === "shell" ? shellParts(resource) : [resource]
+    const stages = action === "shell" ? shellParts(resource) ??
+      (daytime && role === "build" ? fileListStages(resource) : null) : [resource]
     for (const subject of new Set([resource, ...stages ?? []])) {
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.

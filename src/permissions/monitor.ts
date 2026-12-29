@@ -116,7 +116,7 @@ export function createMonitor(options: Options) {
           stage = "tool"
           const {action, resources} = toolSubjects(root, main, event)
           const role = event.agent ?? options.metadata(event.sessionID).role
-          result = await resolveOperation(layers, action, resources, role, connection)
+          result = await resolveOperation(layers, action, resources, role, connection, !await options.night(event.sessionID))
           if (result.effect === "deny") {
             stage = "policy"
             throw new Error(`MUAGBA: ${action} запрещено (${result.source}). Ограничение задано политикой. Передайте владельцу источник правила для проверки.`)
@@ -193,7 +193,7 @@ export function createMonitor(options: Options) {
         }
         if (layers && original !== "deny" && event.action !== "muagba_project_operation") {
           const role = event.agent ?? options.metadata(event.sessionID).role
-          result = await resolveOperation(layers, event.action, resources, role, connection)
+          result = await resolveOperation(layers, event.action, resources, role, connection, !unattended)
           // A native ask may be an explicit restriction. Only OpenCode can
           // discharge that request from its own saved permissions.
           if (!result.trace.length) result = undefined
@@ -242,7 +242,20 @@ export function createMonitor(options: Options) {
         event.message = "MUAGBA: ошибка проверки разрешений, доступ закрыт"
       }
       if (project && event.effect === "deny") projectCalls.delete(project)
-      record({...row, kind, source, stage:"evaluate", saved:saved && event.effect === "allow",
+      const reason = event.effect !== "ask" ? undefined :
+        event.action === "muagba_project_operation" ? "project-approval" :
+        original === "ask" ? "native-ask" :
+        result?.effect === "ask" ? "policy-ask" : "guard-ask"
+      if (reason && !event.message) {
+        event.message = reason === "native-ask"
+          ? "OpenCode запросил подтверждение. Проверьте правила проекта и область ответа «Всегда»."
+          : reason === "project-approval"
+            ? "MUAGBA: отдельное подтверждение операции проекта. Действует один раз."
+            : reason === "policy-ask"
+              ? "MUAGBA: подтверждение по правилам доступа. Проверьте /muagba-base/permission-explain."
+              : "MUAGBA: требуется дополнительная проверка операции."
+      }
+      record({...row, kind, source, reason, stage:"evaluate", saved:saved && event.effect === "allow",
         decision:kind === "deferred" ? "ask" : event.effect,
         rules: provenance(result)})
     }

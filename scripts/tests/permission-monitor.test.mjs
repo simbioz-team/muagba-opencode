@@ -5,7 +5,7 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {createMonitor} from "../../src/permissions/monitor.ts"
-import {policyForLaunch} from "../../src/permissions/decision.ts"
+import {fileListStages,policyForLaunch,resolveOperation} from "../../src/permissions/decision.ts"
 import {createAudit} from "../../src/permissions/audit.ts"
 import {registerProjectPermissions} from "../../src/project-permission-hooks.ts"
 
@@ -21,6 +21,42 @@ function fixture(t, policy, extra = {}) {
     defer:()=>assert.fail("unexpected defer"),...extra})
   return {root,monitor,audit}
 }
+
+test("daytime file lists preserve explicit restrictions and opaque syntax",async t=>{
+  const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'node --test *'}]
+ask: [{shell: 'wc -l private/*'}]
+deny: [{shell: 'tail -2'}]
+`)
+  const {layers}=policyForLaunch(root,"day")
+  const check=async(command,day=true,role="build")=>
+    (await resolveOperation(layers,"shell",[command],role,undefined,day)).effect
+  assert.equal(await check("wc -l src/pipeline*.ts scripts/tests/*pipeline*"),"allow")
+  assert.equal(await check("wc -l private/*.ts"),"ask")
+  assert.equal(await check("node --test scripts/tests/*.mjs | tail -2"),"deny")
+  assert.equal(await check("wc -l src/*.ts",false),"ask")
+  assert.equal(await check("wc -l src/*.ts",true,"researcher"),"ask")
+  for (const command of ["wc -l *.txt","wc -l ../*.txt","wc -l src/**/*.ts","wc -l src/$(id)*",
+    "wc -l src/* > out","wc -l src/* | sh","wc -l src/*; sh","wc -l src/*\nsh","node scripts/*.js"])
+    assert.equal(fileListStages(command),null,command)
+})
+
+test("questions identify the requesting layer without copying arguments to the audit",async t=>{
+  const rows=[]
+  const {monitor}=fixture(t,"version: 1\n",{write:row=>rows.push(row)})
+  for(const [action,original,reason,label] of [
+    ["shell","ask","native-ask","OpenCode"],
+    ["muagba_project_operation","ask","project-approval","MUAGBA"],
+    ["shell","allow","guard-ask","MUAGBA"],
+  ]){
+    const event={sessionID:"s",agent:"build",action,resources:["private-argument"],effect:original}
+    await monitor.evaluate(async e=>{e.effect="ask"})(event)
+    assert.equal(event.effect,"ask")
+    assert.ok(event.message.includes(label))
+    assert.equal(rows.at(-1).reason,reason)
+    assert.ok(!JSON.stringify(rows).includes("private-argument"))
+  }
+})
 
 test("service diagnostics validate all properties without overriding native restrictions",async t=>{
   for (const projectMode of [true,false]) {

@@ -58,6 +58,22 @@ test("explicit reset replaces custom decisions, checks freshness, repeats and ro
 const match=(action,value)=>rules.findLast(rule=>permissionMatches(rule.action,action) &&
   permissionMatches(rule.resource,value,true))
 
+test("read-only agent tools and exact diagnostics do not grant writes or arbitrary flags",()=>{
+  for (const action of ["describe_kind","goal_tree","search_tasks","get_task",
+    "allowed_statuses","task_history","read_project","read_question"]) {
+    assert.equal(match("narta-agent_"+action,"*").effect,"allow")
+    assert.equal(match("narta_"+action,"*").effect,"ask")
+  }
+  for (const action of ["narta-agent_update_task","narta-agent_confirm_criteria","narta-agent_get_task_extra",
+    "narta_confirm_criteria","opencode_worktree_remove","muagba_run"])
+    assert.equal(match(action,"*").effect,"ask")
+  for (const command of ["date -Is","opencode --version",".venv/bin/python --version",
+    "gh api user --jq '.login'","gh api rate_limit --jq .rate.remaining"]) {
+    assert.equal(match("shell",command).effect,"allow")
+    assert.equal(match("shell",command+" --method POST").effect,"ask")
+  }
+})
+
 test("upgrading a plain or generated release veto leaves listing available",()=>{
   const prior=[rules[0],{action:"shell",resource:"gh release *",effect:"deny"}]
   const {prefix,suffix}=permissionBlocks(prior,[],[],"\n")
