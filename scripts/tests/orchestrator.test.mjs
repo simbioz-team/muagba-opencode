@@ -740,7 +740,9 @@ presets:
         content:[{type:"tool",state:{status:"error",input:{},error:{type:"aborted",message:"cancelled"}}}]})
       await strict.complete(interrupted.sessionID,child)
       assert.equal(strict.engine.worker(interrupted.sessionID).attempt.reason,"reconciliation-required")
+      child.time = {busy:1}
       const stop = await recovery("stop")
+      child.time.idle = 2
       const finish = ()=>recovery("close",{epoch:stop.epoch,evidence:"Q-167: no credit"})
       rows.splice(1,0,{type:"user",id:"foreign"})
       await assert.rejects(finish(),/Workers still active/)
@@ -750,6 +752,51 @@ presets:
       assert.equal(recovered.complete,false)
       assert.equal(recovered.steps[0].attempts[0].status,"blocked")
       assert.equal(recovered.steps[0].attempts[0].reason,"run-stopped")
+      // The next coordinator must be able to use the sole worker slot
+      // after a missed idle notification, without taking over the old run.
+      rows.length = 0
+      const staleJob = await call("start",{run:"missed-idle",...reviewJob,steps:[{...review,needs:[]}]})
+      child.time = {busy:1}
+      const stopped = await call("stop",{run:"missed-idle"})
+      assert.equal(stopped.steps[0].attempts[0].status,"running")
+      coordinators.nextExpert = {...parent}
+      const other = async(action,body={})=>JSON.parse((await execute({...scope,task:"next-task",run:"next-expert",action,...body},
+        {sessionID:"nextExpert"})).content)
+      await other("plan",{steps:[{...review,needs:[]}]})
+      await assert.rejects(other("dispatch",reviewJob),/limit/)
+      child.time.idle = 2
+      rows.splice(1,0,{type:"user",id:"foreign"})
+      await assert.rejects(other("dispatch",reviewJob),/limit/)
+      rows.splice(1,1)
+      const nextJob = await other("dispatch",reviewJob)
+      const prior = strict.engine.worker(staleJob.sessionID)
+      assert.equal(prior.attempt.status,"blocked")
+      assert.equal(prior.attempt.reason,"run-stopped")
+      assert.equal(prior.run.coordinator,"boss")
+      assert.ok(!prior.run.closed)
+      assert.notEqual(nextJob.sessionID,staleJob.sessionID)
+      rows.splice(0,3)
+      child.time = {busy:1,idle:2}
+      const released = await other("stop")
+      assert.equal(released.steps[0].attempts[0].status,"blocked")
+      await other("close",{epoch:released.epoch,evidence:"stopped without acceptance"})
+      await call("close",{run:"missed-idle",epoch:stopped.epoch,evidence:"released after idle"})
+      for (const outcome of ["failed","interrupted"]) {
+        rows.length = 0
+        const run = `stopped-${outcome}`
+        await call("start",{run,...reviewJob,steps:[{...review,needs:[]}]})
+        child.time = {busy:1}
+        const {epoch} = await call("stop",{run})
+        rows.splice(1,1,{id:"aborted",type:"assistant",finish:"error",error:{type:"aborted"},
+          content:[{type:"tool",state:{status:"error",input:{},error:{type:"aborted",message:"cancelled"}}}]})
+        rows.at(-1).outcome = child.outcome = outcome
+        child.time.idle = 2
+        const status = await call("status",{run})
+        assert.equal(status.steps[0].attempts[0].status,"blocked")
+        assert.equal(status.steps[0].attempts[0].reason,outcome)
+        assert.equal(status.complete,false)
+        await call("close",{run,epoch,evidence:"terminal failure, no credit"})
+      }
     } finally {ctx.session.prompt=saved}
   })
   rmSync(yamlRoot,{recursive:true})

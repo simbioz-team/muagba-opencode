@@ -251,6 +251,11 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     hasState: store.hasState,
     snapshot: store.snapshot,
     directWorkers: () => loadHistory().direct ?? [],
+    stoppedWorkers: (target?: Run) => (target ? [target] : loadHistory().runs).flatMap(run =>
+      run.managed && run.stopped && !run.closed ? run.steps.flatMap(step => {
+        const a = current(step)
+        return a?.status === "running" && !a.gateClaim && a.sessionID ? [a.sessionID] : []
+      }) : []),
     reserveDirect(limit: number) {
       return update(state => {
         checkWorkerLimit(state, limit)
@@ -472,7 +477,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         }
         if (["failed","interrupted"].includes(result.outcome)) {
           d.state = "failed"
-          Object.assign(a,{status:"failed",reason:result.outcome,ended:Date.now()})
+          Object.assign(a,{status:w.run.stopped ? "blocked" : "failed",reason:result.outcome,ended:Date.now()})
         }
         return false
       })
