@@ -304,5 +304,9 @@ export function createMonitor(options: Options) {
         request:data.requestID, answer:data.reply, at:event.created, id:event.id})
     }
   }
-  return {before, evaluate, observe, finish, connection}
+  function externalRead(path: string, role: string) {
+    const decision = layers?.decide("external_directory",path,role)
+    return decision?.effect === "allow" && !!decision.trace.length
+  }
+  return {before, evaluate, observe, finish, connection, externalRead}
 }

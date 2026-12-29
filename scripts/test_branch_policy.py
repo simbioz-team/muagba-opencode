@@ -261,7 +261,7 @@ class GitPush(BranchPolicyTest):
         rules["protected"].append("stable")
         config.write_text(json.dumps(rules))
         self.assertEqual(self.verdict(cmd), "allow")
-        for name in rules["protected"]:
+        for name in [*rules["protected"], "master"]:
             self.assertEqual(self.verdict(f"git push origin HEAD:refs/heads/{name}"), "deny")
         self.assertEqual(self.verdict("gh pr create --head misc/topic --base develop"), "allow")
         self.assertEqual(self.verdict("gh pr create --head misc/topic --base main"), "ask")
@@ -269,7 +269,7 @@ class GitPush(BranchPolicyTest):
         with mock.patch.object(delivery_hooks, "project_file", return_value=config), \
              mock.patch.object(delivery_hooks, "load", return_value=branch_rules.load(self.repo)), \
              mock.patch.object(delivery_hooks, "check_remote_head"):
-            for name in ["misc/topic", "main", "develop", "stable"]:
+            for name in ["misc/topic", "main", "develop", "stable", "master"]:
                 with mock.patch("sys.stdin", io.StringIO(f"HEAD abc refs/heads/{name} def\n")):
                     if name == "misc/topic":
                         delivery_hooks.main(["pre-push", "origin"])

@@ -37,7 +37,8 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from branch_rules import Rules, RulesError, RulesNotFound, check_remote_head, load, match_branch, targets_branch
+from branch_rules import (Rules, RulesError, RulesNotFound, check_remote_head, explicit_destinations,
+                          load, match_branch, protected_destinations)
 
 # Подстановка выполняется и внутри двойных кавычек — лексер её не видит.
 SUBST = ("`", "$(")
@@ -63,19 +64,13 @@ def is_work_branch(branch: str | None, rules: Rules) -> bool:
 
 
 def publishable(branch: str | None, rules: Rules) -> bool:
-    if not branch or branch in rules.protected:
+    if not branch or protected_destinations(rules, {branch}):
         return False
     return is_work_branch(branch, rules) or bool((rules.delivery or {}).get("allowUnprotected"))
 
 
-def explicit_destinations(args: list[str]) -> set[str]:
-    positional = [a for a in args if not a.startswith("-")]
-    refspecs = positional if any(a.startswith("--repo=") for a in args) else positional[1:]
-    return {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/") for spec in refspecs}
-
-
 def protected_push(destinations: set[str], rules: Rules) -> dict | None:
-    blocked = {name for name in rules.protected if targets_branch(destinations, name)}
+    blocked = protected_destinations(rules, destinations)
     if blocked:
         return decision(rules.publication["effects"]["protectedPush"],
                         "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))

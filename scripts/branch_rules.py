@@ -241,6 +241,17 @@ def push_protected(rules: Rules) -> set[str]:
     return set(rules.protected) | set(p["landProtected"]) | set(p["additionalPushProtected"])
 
 
+def explicit_destinations(args: list[str]) -> set[str]:
+    positional = [a for a in args if not a.startswith("-")]
+    refspecs = positional if any(a.startswith("--repo=") for a in args) else positional[1:]
+    return {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/") for spec in refspecs}
+
+
+def protected_destinations(rules: Rules, targets: set[str]) -> set[str]:
+    protected = push_protected(rules) if (rules.delivery or {}).get("allowUnprotected") else rules.protected
+    return {name for name in protected if targets_branch(targets, name)}
+
+
 def delivery_target(rules: Rules, name: str) -> bool:
     return (name not in rules.publication["landProtected"]
             and match_branch(rules, name)[1] in rules.publication["targetKinds"])
@@ -572,7 +583,7 @@ def worktree_add(args: list[str], policy: dict) -> list[str]:
     raise RulesError("worktree add: требуется разрешённый явный режим (-b <ветка> или --detach)")
 
 
-def created_branches(command: str, strict=False) -> list[str]:
+def created_branches(command: str, strict=False, *, rules: Rules | None = None) -> list[str]:
     """Имена веток, которые команда создаёт.
 
     Составная команда разбирается общим лексером `shell_split.py`, а не
@@ -604,6 +615,12 @@ def created_branches(command: str, strict=False) -> list[str]:
             continue
         sub, args = argv[i], argv[i + 1:]
         if policy and sub in policy["blockedCommands"]:
+            # branch_policy verifies the actual destinations with Git, and
+            # pre-push checks the final refs. Keep the explicit veto here too.
+            if sub == "push" and rules and (rules.delivery or {}).get("allowUnprotected"):
+                if blocked := protected_destinations(rules, explicit_destinations(args)):
+                    raise RulesError("пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
+                continue
             flags = args[:-2] if args[-2:-1] == ["--"] else args[:-1]
             read_head = (sub == "symbolic-ref" and policy["allowHeadRead"] and args[-1:] == ["HEAD"]
                          and set(flags) <= {"-q", "--quiet", "--short", "--recurse", "--no-recurse"})
@@ -701,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "project-guard" and not rules.from_project and rules.publication["guardWithoutProject"] == "skip":
             return 0
         try:
-            for name in created_branches(sys.stdin.read(), rules.delivery is not None):
+            for name in created_branches(sys.stdin.read(), rules.delivery is not None, rules=rules):
                 if not match_branch(rules, name)[0]:
                     raise RulesError(_reason_branch(rules, name))
         except RulesError as e:

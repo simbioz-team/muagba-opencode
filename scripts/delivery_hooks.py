@@ -73,7 +73,7 @@ def main(args):
                 raise RulesError(f"delivery: запрещена публикация {ref} вне веток приёмника")
             name = ref.removeprefix(scope["branchPrefix"])
             if rules.delivery.get("allowUnprotected") and args[1] == rules.delivery.get("remote"):
-                if name in rules.protected:
+                if name in push_protected(rules):
                     raise RulesError(f"защищённая ветка: {name}")
                 check_remote_head(rules, args[1], name)
                 continue
