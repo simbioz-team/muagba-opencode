@@ -85,12 +85,13 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
       layers.set(key,source(key,"layer"))
     }
   }
-  for (const {kind,name,fallback,canAllow,projectMode} of inventory) {
+  for (const {kind,name,fallback,projectMode} of inventory) {
     if (!/^[\w-][\w.-]*$/.test(name)) continue
     const key = `${kind === "mcp" ? "mcp" : "plugins"}/${name}`
     if (fallback) fallbacks.set(key,fallback)
     if (projectMode) modes.set(key,projectMode)
-    layers.set(key,`${source(key,kind === "mcp" && canAllow ? "mcp" : "connection").trimEnd()}\n`)
+    // Connection status affects runtime access and confirmation, never the supplied file.
+    layers.set(key,`${source(key,kind === "mcp" ? "mcp" : "connection").trimEnd()}\n`)
   }
   const file=`${directory}/update.yaml`
   const directives=lstatSync(join(plugin,file),{throwIfNoEntry:false}) ? parseConfiguration(read(file),file) : {remove:[]}

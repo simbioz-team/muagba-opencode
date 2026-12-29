@@ -637,13 +637,36 @@ test("installed boundaries, both modes, role, personal override, rollback and pa
   assert.throws(()=>updatePlan(root,next,true).apply(),/Конфликт/)
 })
 
+test("MCP reconnect changes runtime access without reinstalling accepted profiles",t=>{
+  const {root}=fixture(t)
+  const names=["narta","narta-agent"]
+  const state=status=>connectionPermissions(root,[],names.map(name=>({name,status:{status}})),
+    new Map(names.map(name=>[name,{type:"remote",url:"https://example.test/mcp"}])))
+  const supply=status=>permissionSupply(pluginRoot,state(status).connections)
+  updatePlan(root,supply("connected")).apply(true)
+  for (const [status,effect] of [["failed","ask"],["disabled","deny"],["connected","allow"]]) {
+    const plan=updatePlan(root,supply(status))
+    assert.equal(plan.pending,false,`${status}: ${plan.diff.join("\n")}`)
+    assert.equal(plan.count,0)
+    for (const name of names) assert.equal(state(status).decision(`${name}_get_task`,["*"]).effect,effect)
+  }
+  const changed=supply("failed")
+  changed.layers.set("mcp/narta","version: 1\ndeny: [{tool: narta_get_task}]\n")
+  const plan=updatePlan(root,changed)
+  assert.ok(plan.pending && plan.diff.some(line=>line.includes("mcp/narta.yaml")))
+})
+
 test("MCP endpoint changes do not prevent rollback; plugin profile grants nothing",t=>{
   const {root} = fixture(t)
   const inventory = url=>connectionPermissions(root,
     [{id:"fixture",source:{type:"package",target:"package",version:"1"},state:{status:"active"}}],
     [{name:"db",status:{status:"connected"}}],new Map([["db",{type:"remote",url}]]))
   // Reproduce the 0.7.2 supply, including its explicit empty rule list.
-  const supply = url=>permissionSupply(pluginRoot,inventory(url).connections.map(c=>({...c,canAllow:false})))
+  const supply = url=>{
+    const old=permissionSupply(pluginRoot,inventory(url).connections)
+    old.layers.set("mcp/db","version: 1\nrules: []\n")
+    return old
+  }
   const effect = url=>inventory(url).decision("db_list",["*"]).effect
   assert.equal(effect("old"),"allow")
   const p = updatePlan(root,supply("old"))
@@ -676,7 +699,8 @@ test("old empty installed profiles do not force confirmation",t=>{
   const inventory = (url="original",status="connected")=>connectionPermissions(root,[],
     names.map(name=>({name,status:{status}})),new Map(names.map(name=>[name,{type:"remote",url}])))
   const decide = (name,...args)=>inventory(...args).decision(`${name}_get_task`,["*"]).effect
-  const old = permissionSupply(pluginRoot,inventory().connections.map(c=>({...c,canAllow:false})))
+  const old = permissionSupply(pluginRoot,inventory().connections)
+  for (const name of names) old.layers.set(`mcp/${name}`,"version: 1\nrules: []\n")
   old.version = "0.7.2"
   updatePlan(root,old).apply(true)
   const supply = ()=>permissionSupply(pluginRoot,inventory().connections)
