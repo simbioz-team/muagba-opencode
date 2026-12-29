@@ -163,6 +163,10 @@ def late_connection(root):
         wait_status("connected")
         api("POST", f"{path}/{stale['id']}/reply", {"answer": {"decision": "apply"}})
         ticket.result()
+        # Wait for the stale decision to finish before requesting the next plan.
+        WAIT(lambda: any("Изменились условия обновления" in i["payload"].get("text", "")
+                         for i in api("GET", f"session/{sid}/inbox") if i["type"] == "synthetic"),
+             "stale confirmation rejected")
         assert not (project / profile).exists() and not (project / BASE).exists()
 
         ticket = pool.submit(offer)
@@ -177,6 +181,25 @@ def late_connection(root):
         ticket.result()
         installed = (project / profile).read_text()
         assert "version: 1" in installed and "identity:" not in installed
+        stamp = (project / profile).stat().st_mtime_ns
+        for _ in range(2):
+            api("POST", "location/reload")
+            wait_status("connected")
+            for action, expected in (("disconnect", "disabled"), ("connect", "connected")):
+                api("POST", f"experimental/mcp/late/{action}" + location)
+                wait_status(expected)
+                # This fixture intentionally rejected the rest of the supply. Inspect
+                # the MCP proposal independently of unrelated configuration conflicts.
+                inbox = f"session/{sid}/inbox"
+                seen = {i["id"] for i in api("GET", inbox)}
+                api("POST", f"session/{sid}/command", {"name": COMMAND, "text": "check"})
+                report = WAIT(lambda: next((i["payload"]["text"] for i in api("GET", inbox)
+                                           if i["type"] == "synthetic" and i["id"] not in seen), None),
+                              "updated permission report")
+                assert "Изменений файлов:" in report and profile not in report, report
+                assert not api("GET", path)
+                assert (project / profile).read_text() == installed
+                assert (project / profile).stat().st_mtime_ns == stamp
 
 
 def main():
