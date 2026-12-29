@@ -30,7 +30,8 @@ import { directDispatch, managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
 import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
-import { readTaskProgress } from "./task-progress"
+import { progressSource, readTaskProgress } from "./task-progress"
+import { assignmentStore, readerFor } from "./progress/narta.ts"
 import {
   looksLikeQuestion,
   recordGateFailure,
@@ -88,9 +89,11 @@ export default Plugin.define({
     } catch { invalidReason = "permissions.json"; invalidPolicy = true }
     const projectID = ctx.location.project?.id
     const pluginRoot = PLUGIN_ROOT
+    const assignments = assignmentStore(readerFor(main))
+    await ctx.tool.hook("execute.after", assignments.observe)
     await ctx.rpc.register(Progress, {
       snapshot: async (input) => {
-        const { sessionID, feature } = input as { sessionID: string; feature?: string }
+        const { sessionID, feature, links } = input as { sessionID: string; feature?: string; links?: string[] }
         if (feature !== undefined && !/^\d{3}$/.test(feature)) return { progress: null }
         let session = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!session || (projectID ? session.projectID !== projectID : session.location?.directory !== root)) {
@@ -104,7 +107,12 @@ export default Plugin.define({
           session = parent
         }
         const directory = session.location?.directory ?? root
-        return { progress: readTaskProgress(directory, session.id, feature) }
+        const source = progressSource(directory)
+        const cards = await assignments.snapshot(sessionID, source.runs, links, source.usage)
+        if (cards.length) return { progress: null, assignments: cards }
+        if (session.id !== sessionID && source.runs.some(run => run.coordinator === session.id && run.narta))
+          return { progress: null }
+        return { progress: readTaskProgress(directory, session.id, feature, source) }
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
