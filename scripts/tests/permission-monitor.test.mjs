@@ -136,6 +136,29 @@ test("quoted stdin uses the explicit interpreter grant for one daytime command",
   await assert.rejects(restricted.check("shell",python),/запрещено/)
 })
 
+test("only explicit build rules admit API pipelines, listings and test logs",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'ls *'}, {shell: 'node *'}]\n")
+  const sample="ls -ld /tmp/test-*"
+  const check=(cmd,day=true)=>resolveOperation(policyForLaunch(root,"day").layers,"shell",[cmd],"build",undefined,day)
+  assert.equal((await check(sample)).effect,"ask")
+  mkdirSync(join(root,".muagba/permissions/roles"))
+  writeFileSync(join(root,".muagba/permissions/roles/build.yaml"),`version: 1
+allow: [{shell: 'opencode *'}, {shell: 'python3 *'}, {shell: 'ls *'}, {shell: 'node *'}, {shell: 'head *'}]
+deny: [{shell: 'head -c 10'}]
+`)
+  const api='opencode api get "/api/session/$OPENCODE_SESSION_ID/message?limit=100"'
+  const log="node --test scripts/tests/a.mjs > /tmp/test.log 2>&1"
+  for (const cmd of [sample,api+" | head -c 400",api+" | python3 -c 'print(1)'",log]) {
+    assert.equal((await check(cmd)).effect,"allow",cmd)
+    assert.equal((await check(cmd,false)).effect,"ask",cmd)
+    assert.equal((await check(cmd+"; other")).effect,"ask",cmd)
+  }
+  assert.equal((await check(api+" | head -c 10")).effect,"deny")
+  for (const cmd of [api.replace("$OPENCODE_SESSION_ID","$(other)"),api+" | sh",log.replace("/tmp/","../"),
+    log.replace("a.mjs","$(other)"),"ls -lh ~/other/*"])
+    assert.equal((await check(cmd)).effect,"ask",cmd)
+})
+
 test("each operand retains its own restriction and personal override",async t=>{
   for (const effect of ["ask","deny"]) {
     const {root}=fixture(t,`version: 1
