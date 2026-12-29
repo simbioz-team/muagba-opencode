@@ -143,7 +143,7 @@ test("only explicit build rules admit API pipelines, listings and test logs",asy
   assert.equal((await check(sample)).effect,"ask")
   mkdirSync(join(root,".muagba/permissions/roles"))
   writeFileSync(join(root,".muagba/permissions/roles/build.yaml"),`version: 1
-allow: [{shell: 'opencode *'}, {shell: 'python3 *'}, {shell: 'ls *'}, {shell: 'node *'}, {shell: 'head *'}, {shell: 'git diff *'}, {shell: 'git merge-base *'}]
+allow: [{shell: 'opencode *'}, {shell: 'python3 *'}, {shell: 'ls *'}, {shell: 'node *'}, {shell: 'head *'}, {shell: 'git diff *'}, {shell: 'git merge-base *'}, {shell: 'git log *'}]
 deny: [{shell: 'head -c 10'}]
 `)
   const api='opencode api get "/api/session/$OPENCODE_SESSION_ID/message?limit=100"'
@@ -152,7 +152,7 @@ deny: [{shell: 'head -c 10'}]
   assert.equal((await check(diff.replace("merge-base","push"))).effect,"ask")
   for (const cmd of [sample,api+" | head -c 400",api+" | python3 -c 'print(1)'",log,diff,
     "git diff --stat origin/main -- .github/workflows package*.json","python3 ~/tools/test.py --preview",
-    "ls -d ~/develop/*opencode* ~/develop/*/*opencode*"]) {
+    "git log -8 --oneline --first-parent release/v0.9.0~3","ls -d ~/develop/*opencode* ~/develop/*/*opencode*"]) {
     assert.equal((await check(cmd)).effect,"allow",cmd)
     assert.equal((await check(cmd,false)).effect,"ask",cmd)
     assert.equal((await check(cmd+"; other")).effect,"ask",cmd)
