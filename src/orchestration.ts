@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { blocksDirectDispatch } from "./permissions/delegation.ts"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
-import type { GateFailure } from "./gate.ts"
+import type { GateCheck, GateFailure } from "./gate.ts"
 import { gateInputs } from "./gate-inputs.ts"
 import type { RuntimePaths } from "./shared/runtime-paths.ts"
 import { orchestrationStore } from "./shared/orchestration-store.ts"
@@ -26,6 +26,8 @@ type Attempt = {
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
+  checks?: GateCheck[]
+  previousGates?: {gate: string; head?: string; checks?: GateCheck[]}[]
   gateInputKey?: string
   gateClaim?: {id: string; owner?: ProcessOwner}
   startOwner?: ProcessOwner
@@ -43,6 +45,7 @@ export type Run = Scope & {
 type Direct = {id: string; owner: ProcessOwner; sessionID?: string}
 type State = { runs: Run[]; direct?: Direct[] }
 export type GateOutcome = {
+  checks?: GateCheck[]
   status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure; inputKey?: string
 }
 type GateReceipt = Scope & GateOutcome & {
@@ -221,7 +224,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     if (status === "checking" && (!directory || !inputKey || gateInputs(directory) !== inputKey)) {
       Object.assign(w.attempt, {status: "blocked", gate: "inputs-changed", head, ended})
     } else {
-      Object.assign(w.attempt, {status, gate, head, gateFailure, ended, gateInputKey: inputKey})
+      Object.assign(w.attempt, {status, gate, head, gateFailure, ended, checks: receipt.checks, gateInputKey: inputKey})
     }
     return true
   }
@@ -415,6 +418,8 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           if (!run.managed || a.status !== "checking" || previous?.state !== "answered" ||
               previous.id !== continuation.previous || a.gateClaim) throw new Error("Stale or unresolved dispatch")
           capacity(state,w.step,a.route,continuation.policy,continuation.settings)
+          if (a.gate) (a.previousGates ??= []).push({gate: a.gate, head: a.head, checks: a.checks})
+          delete a.checks
           delete a.gate
           delete a.head
           delete a.ended

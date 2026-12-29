@@ -334,7 +334,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const gate = result.timedOut ? "timeout" : result.skipped ? "no-check" :
       !result.ok ? "block" : !sameTree ? "tree-or-commit" : !unchanged ? "inputs-changed" : "pass"
     await publish({status: passed ? "checking" : "blocked", gate, head: after.head,
-      gateFailure: failure, inputKey: passed ? inputs : undefined})
+      gateFailure: failure, checks: result.checks, inputKey: passed ? inputs : undefined})
     return true
   }
   return {

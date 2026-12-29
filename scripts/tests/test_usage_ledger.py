@@ -70,6 +70,13 @@ def report(rows, filters, parents, format):
         )
         return p.stdout if kwargs.get("format") == "csv" else json.loads(p.stdout)
 
+    def test_monitor_scopes_live_and_legacy_rows(self):
+        self.call("append", rows=[ROW, dict(ROW, id="foreign", sessionID="other")], config={"rate": 2})
+        args = {"from": 10, "sessions": ["s"], "rows": [ROW, dict(ROW, id="older", at=9)]}
+        calls = self.call("monitor", **args)["calls"]
+        self.assertEqual([row["id"] for row in calls], ["a"])
+        self.assertEqual(calls[0]["estimatedUSD"], 2)
+
     def test_snapshot_and_legacy(self):
         self.stub_report()
         self.call("append", rows=[ROW], config={"rate": 2})

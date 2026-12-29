@@ -447,5 +447,9 @@ export function usageService(options: Options, run = ledger) {
       return { content };
     },
   };
-  return { request, tool, record, tracker };
+  async function monitor(sessions: string[], from: number, rows: unknown[]) {
+    await writes;
+    return JSON.parse(await run(paths, { action: "monitor", sessions, from, rows })).calls;
+  }
+  return { request, tool, record, tracker, monitor };
 }

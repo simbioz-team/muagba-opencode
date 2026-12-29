@@ -10,9 +10,10 @@ export type Card = {
   key: string
   title: string
   status: string
+  waiting?: string
   done: number
   total: number
-  steps: { position: number; title: string; state: string }[]
+  steps: { id?: string; position: number; title: string; state: string; round?: number }[]
   at: number
 }
 
@@ -59,7 +60,11 @@ export function cardFrom(data: any, at: number): Card | undefined {
   return {
     id: fields.id, key: fields.key, title: fields.title, status, at,
     done: progress.done, total: progress.total,
-    steps: plan.map(({ position, title, state }) => ({ position, title, state })),
+    ...(typeof progress.waiting === "string" ? { waiting: progress.waiting } : {}),
+    steps: plan.map(({ id, position, title, state, round }) => ({
+      position, title, state, ...(uuid.test(id) ? { id } : {}),
+      ...(Number.isSafeInteger(round) && round > 0 ? { round } : {}),
+    })),
   }
 }
 
