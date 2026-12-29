@@ -34,7 +34,7 @@ export function buildStages(command: string) {
   if (/^python3 ~\/(?:[\w.-]+\/)*[\w.-]+\.py --preview$/.test(command) ||
       /^git log -\d+ --oneline --first-parent [\w./-]+~\d+$/.test(command) ||
       /^ls -d ~\/develop\/\*opencode\* ~\/develop\/\*\/\*opencode\*$/.test(command) ||
-      /^git diff --stat [\w./-]+ -- (?:[\w./-]+ )*package\*\.json$/.test(command)) return [command]
+      /^git diff --stat [\w][\w./-]* --(?: [\w.][\w./*-]*)+$/.test(command)) return [command]
   const diff = /^git diff --stat \$\((git merge-base [\w./-]+ [\w./-]+)\) [\w./-]+(?: \| head -\d+)?$/.exec(command)
   if (diff) return [...command.split(" | "),diff[1]]
   const api = /^opencode api get (?:\/api\/session\/\$OPENCODE_SESSION_ID|"\/api\/(?:experimental\/)?session\/\$OPENCODE_SESSION_ID(?:\/(?:log|message))?(?:\?[a-z]+=\d+(?:&follow=false)?)?")(?= \||$)/.exec(command)

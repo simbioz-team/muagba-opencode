@@ -150,8 +150,10 @@ deny: [{shell: 'head -c 10'}]
   const log="node --test scripts/tests/a.mjs > /tmp/test.log 2>&1"
   const diff = "git diff --stat $(git merge-base origin/main origin/develop) origin/main | head -32"
   assert.equal((await check(diff.replace("merge-base","push"))).effect,"ask")
+  assert.equal((await check("git diff --stat --output=out -- src/*")).effect,"ask")
   for (const cmd of [sample,api+" | head -c 400",api+" | python3 -c 'print(1)'",log,diff,
     "git diff --stat origin/main -- .github/workflows package*.json","python3 ~/tools/test.py --preview",
+    "git diff --stat origin/develop..HEAD -- .github scripts/release* tests/e2e",
     "git log -8 --oneline --first-parent release/v0.9.0~3","ls -d ~/develop/*opencode* ~/develop/*/*opencode*"]) {
     assert.equal((await check(cmd)).effect,"allow",cmd)
     assert.equal((await check(cmd,false)).effect,"ask",cmd)
