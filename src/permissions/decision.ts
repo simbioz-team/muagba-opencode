@@ -15,6 +15,16 @@ const rank = { allow: 0, ask: 1, deny: 2 }
 // broaden the parser used for saved approvals, publications or night grants.
 const fileCommand = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/s
 
+// A quoted delimiter makes stdin literal. Require its first occurrence on
+// a line of its own to end the entire input; never absorb a second command.
+export function literalProgram(command: string) {
+  const header = /^(python3 -|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
+  if (!header || /[\r\0]/.test(command)) return null
+  const lines = command.slice(header[0].length).split("\n")
+  if (lines.at(-1) === "") lines.pop()
+  return lines.indexOf(header[2]) === lines.length - 1 && lines.length > 0 ? [header[1]] : null
+}
+
 export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
   const files = fileCommand.exec(first.trim())?.[2]
@@ -97,7 +107,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
   const list = inputs.some(input=>input.operands.size > 0)
   for (const {resource, operands} of inputs) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
-    const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) : null)
+    const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) ?? literalProgram(resource) : null)
     // Keep whole-command and stage restrictions. Also check each operand
     // in isolation so a neighbouring path cannot hide a restricted file.
     for (const subject of new Set([resource, ...stages ?? [], ...operands])) {

@@ -122,6 +122,20 @@ async function project(t, yaml, extra) {
   return {check,audit,hooks,requests:()=>requests}
 }
 
+test("quoted stdin uses the explicit interpreter grant for one daytime command",async t=>{
+  const rules = "version: 1\nallow: [{shell: 'python3 *'}, {shell: 'node *'}]\n"
+  const safe = await project(t,rules)
+  const python = "python3 - <<'PY'\nprint('ok')\nPY"
+  for (const command of [python, "node --input-type=module - <<'JS'\nconsole.log(1)\nJS\n"])
+    assert.deepEqual(await safe.check("shell",command),[0,"allow"])
+  for (const command of [python+"\nother\nPY",python.replace("'PY'","PY"),python+"\nother"]) {
+    const p = await project(t,rules)
+    assert.ok((await p.check("shell",command))[0] > 0)
+  }
+  const restricted = await project(t,rules+"deny: [{shell: 'python3 -'}]\n")
+  await assert.rejects(restricted.check("shell",python),/запрещено/)
+})
+
 test("each operand retains its own restriction and personal override",async t=>{
   for (const effect of ["ask","deny"]) {
     const {root}=fixture(t,`version: 1

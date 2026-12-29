@@ -7,7 +7,7 @@ import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeo
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import { fileListStages, type Decision } from "./permissions/decision.ts"
+import { fileListStages, literalProgram, type Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
 import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
@@ -34,9 +34,9 @@ function defaultEffect(tool: string, resources: string[], isNight: boolean) {
 const key = (session: string, call: { id?: string; messageID?: string }) =>
   JSON.stringify([session, call.messageID, call.id])
 
-function shellRequest(resources: string[]) {
+function shellRequest(resources: string[], programs = false) {
   const raw = [...new Set(resources.map(resource => resource.trim()))]
-  const parsed = raw.map(shellParts)
+  const parsed = raw.map(command => shellParts(command) ?? (programs ? literalProgram(command) : null))
   const stages = [...new Set(parsed.flatMap(parts => parts ?? []))]
   return {subjects: [...new Set([...raw, ...stages])], stages,
     complete: parsed.length > 0 && parsed.every(parts => parts !== null)}
@@ -112,7 +112,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string) {
     const projectRule = projectRuleEffect(policy, tool)
 
-    const {subjects, stages, complete} = shellRequest(resources)
+    const {subjects, stages, complete} = shellRequest(resources, !isNight && agent === "build" && fallback === "allow")
     if (projectRule === "deny" || (isNight && nightDenied(subjects, tool, nightFiles))) return "deny"
     const decisions = await Promise.all((subjects.length ? subjects : ["*"]).map(async subject =>
       [subject, resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject),
