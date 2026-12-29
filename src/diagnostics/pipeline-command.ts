@@ -135,7 +135,10 @@ export async function registerPipeline(
             const { fixes } = localPipeline(root, main);
             if (!fixes.length) return await inspect();
             await send(
-              fixes.map((f, i) => `${i + 1}. ${f.description}`).join("\n"),
+              [
+                "Необязательные изменения профиля. Выберите только нужные для вашего проекта.",
+                ...fixes.map((f, i) => `${i + 1}. ${f.description}`),
+              ].join("\n"),
             );
             const selected = await askForm(
               ctx,

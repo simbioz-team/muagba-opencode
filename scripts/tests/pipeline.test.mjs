@@ -14,12 +14,43 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { registerPipeline } from "../../src/diagnostics/pipeline-command.ts";
+import { githubRules } from "../../src/diagnostics/pipeline-git.ts";
 import {
   renderPipeline,
   workflowPath,
 } from "../../src/diagnostics/pipeline.ts";
 
 const source = fileURLToPath(new URL("../../", import.meta.url));
+test("GitHub: only matching branch, empty active rules and explicit classic protection absence confirm a gap", async () => {
+  const check = (rules, message, name = "main") =>
+    githubRules("org/demo", "main", async (path) => {
+      if (path === "branches/main") return { name, protected: false };
+      if (path === "rules/branches/main") return rules;
+      assert.equal(path, "branches/main/protection");
+      throw { stdout: JSON.stringify({ status: "404", message }) };
+    });
+  assert.equal(await check([], "Branch not protected"), "нет защиты");
+  assert.notEqual(await check([], "Not Found"), "нет защиты");
+  assert.notEqual(
+    await check([{ type: "pull_request" }], "Branch not protected"),
+    "нет защиты",
+  );
+  assert.notEqual(await check(null, "Branch not protected"), "нет защиты");
+  await assert.rejects(check([], "Branch not protected", "other"));
+});
+
+test("tag delivery, unknown access, affected scope and distinct readiness are not confirmed defects", async (t) => {
+  const { root } = fixture(t);
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(
+    join(root, ".github/workflows/deploy.yml"),
+    "on: {push: {tags: ['v*.*.*']}}\njobs: {deploy: {environment: production, steps: []}}\n",
+  );
+  const audit = await renderPipeline(root, root, "audit");
+  assert.match(audit, /Нет подтверждённых проблем/);
+  assert.match(audit, /Фактический пропуск не установлен/);
+  assert.doesNotMatch(audit, /не распознаны|Деплой не распознан/);
+});
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "pipeline-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -205,7 +236,10 @@ jobs:
 test("unknown group and malformed profile are diagnosed; legacy scripts never execute", async (t) => {
   const { root, file } = fixture(t);
   writeFileSync(file, "task_completed: {group: ghost}\n");
-  assert.match(await renderPipeline(root, root, "audit"), /ghost/);
+  assert.match(
+    await renderPipeline(root, root, "audit"),
+    /Подтверждённые проблемы\n1\. .*ghost отсутствует в groups.yaml/,
+  );
   writeFileSync(file, "invalid: [");
   writeFileSync(join(root, ".opencode/check.sh"), "make lint\nexit 1");
   const report = await renderPipeline(root, root, "");

@@ -22,7 +22,12 @@ export function textFile(root: string, path: string) {
   return readFileSync(file, "utf8");
 }
 
-export type Report = { lines: string[]; issues: string[]; details: string[] };
+export type Report = {
+  lines: string[];
+  issues: string[];
+  notes: string[];
+  details: string[];
+};
 const list = (x: unknown): string[] =>
   Array.isArray(x)
     ? x.filter((s) => typeof s === "string")
@@ -46,8 +51,10 @@ async function output(root: string, tool: string, args: string[]) {
   return stdout.trim();
 }
 
-export async function githubRules(repo: string, branch: string) {
-  const api = async (suffix: string) =>
+export async function githubRules(
+  repo: string,
+  branch: string,
+  api = async (suffix: string) =>
     JSON.parse(
       await output(process.cwd(), "gh", [
         "api",
@@ -57,10 +64,33 @@ export async function githubRules(repo: string, branch: string) {
         "GET",
         `repos/${repo}/${suffix}`,
       ]),
-    );
+    ),
+) {
   const name = encodeURIComponent(branch);
   const info = await api(`branches/${name}`);
-  if (info.protected === false) return "нет защиты";
+  if (info.name !== branch) throw new Error();
+  if (info.protected === false) {
+    const [active, absent] = await Promise.all([
+      api(`rules/branches/${name}`).catch(() => null),
+      api(`branches/${name}/protection`).then(
+        () => false,
+        (error) => {
+          try {
+            const response = JSON.parse(error.stdout);
+            return (
+              response.message === "Branch not protected" &&
+              String(response.status) === "404"
+            );
+          } catch {
+            return false;
+          }
+        },
+      ),
+    ]);
+    return Array.isArray(active) && !active.length && absent
+      ? "нет защиты"
+      : "protected=false; отсутствие защиты не подтверждено другими запросами";
+  }
   if (info.protected !== true) throw new Error();
   const checks = info.protection?.required_status_checks?.contexts ?? [];
   const rules = await api(`rules/branches/${name}`).catch(() => null);
@@ -82,7 +112,7 @@ export async function describeGit(
   report: Report,
   lookup = githubRules,
 ) {
-  const { lines, issues, details } = report;
+  const { lines, notes: issues, details } = report;
   const path = ".opencode/branch-rules.json";
   let rules;
   try {
@@ -172,7 +202,8 @@ export async function describeGit(
           event === "push"
         )
           for (const b of branches) if (/^[\w./-]+$/.test(b)) targets.add(b);
-        if (event === "release") release = true;
+        if (event === "release" || (event === "push" && tags.length))
+          release = true;
         return [
           event,
           ...branches,
@@ -230,7 +261,7 @@ export async function describeGit(
     );
   if (!release || !deploy)
     issues.push(
-      `${folder}/: ${!release ? "триггер release не найден. " : ""}${!deploy ? "Деплой не распознан." : ""} Проверьте публикацию тега и путь до production.`,
+      `${folder}/: ${!release ? "События release или push по тегу не распознаны. " : ""}${!deploy ? "Деплой не распознан." : ""} Путь поставки требует сверки.`,
     );
   if (!repo || repo.endsWith("/..") || repo.endsWith("/.") || !targets.size) {
     issues.push(
@@ -253,8 +284,12 @@ export async function describeGit(
   for (const [b, state] of results) {
     lines.push(`  GitHub · ${b}: ${state}`);
     if (state === "нет защиты")
+      report.issues.push(
+        `GitHub → ${repo} → Settings → Rules → ${b}: protected=false, rules/branches пуст, protection: 404 Branch not protected. GitHub не требует успешного CI через защиту ветки. Настройте обязательный PR и проверки.`,
+      );
+    if (state.startsWith("protected=false"))
       issues.push(
-        `GitHub → ${repo} → Settings → Rules → ${b}: слияние может обойти CI. Настройте обязательный PR и проверки.`,
+        `GitHub · ${b}: ${state}. Проверьте права и доступность Rules.`,
       );
     if (state === "нет данных")
       issues.push(

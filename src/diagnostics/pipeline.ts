@@ -45,14 +45,14 @@ export type Fix = {
 export const workflowPath = ".muagba/checks/workflow.yaml";
 
 function roles(root: string, main: string, report: Report) {
-  const { lines, issues, details } = report;
+  const { lines, notes, details } = report;
   try {
     const owner = readOrchestrationSettings(main)?.managed ? main : root;
     const settings = readOrchestrationSettings(owner);
     const routing = effectiveRouting(owner, settings);
     const preset = routing && resolvePreset(routing.policy);
     if (!routing) {
-      issues.push(
+      notes.push(
         "Роли недоступны: проверьте .muagba/orchestration/routing.yaml или .opencode/routing.json.",
       );
       lines.push("Нет активного маршрута. Возможные роли по правилам MUAGBA:");
@@ -88,7 +88,7 @@ function roles(root: string, main: string, report: Report) {
     );
   } catch {
     lines.push("  ? Вызовы агентов не определены");
-    issues.push(
+    notes.push(
       "Ошибка настроек ролей: сверьте .muagba/manifest.json и .muagba/orchestration/*.yaml. Вызовы не определены.",
     );
   }
@@ -96,7 +96,7 @@ function roles(root: string, main: string, report: Report) {
 
 function profile(root: string, report: Report) {
   if (mechanisms(root)?.checks === "legacy") {
-    report.issues.push(
+    report.notes.push(
       ".muagba/config.yaml: mechanisms.checks = legacy. Проверьте состав проверок в .opencode/check.sh.",
     );
     return;
@@ -125,18 +125,19 @@ function profile(root: string, report: Report) {
 function checkpoints(data: Profile, report: Report, fixes: Fix[]) {
   const { groups, checks, workflow, readiness } = data;
   const { lines, details, issues } = report;
+  const configured = Object.keys(checks).length > 0;
   const valid = (group: string) =>
     Object.hasOwn(groups, group) &&
     groups[group].length > 0 &&
     groups[group].every((id) => Object.hasOwn(checks, id));
-  if (!Object.keys(checks).length)
-    issues.push(
+  if (!configured)
+    report.notes.push(
       ".muagba/checks/checks.yaml: нет команд. Добавьте проверки и назначьте их группам.",
     );
   for (const [group, ids] of Object.entries(groups)) {
-    if (!valid(group))
+    if (!valid(group) && (configured || ids.length))
       issues.push(
-        `.muagba/checks/groups.yaml · ${group}: ${
+        `.muagba/checks/groups.yaml · ${group}: планировщик отклонит профиль — ${
           ids.length
             ? `нет описания ${ids.filter((id) => !Object.hasOwn(checks, id)).join(", ")} в checks.yaml`
             : "добавьте проверки в пустую группу"
@@ -145,9 +146,9 @@ function checkpoints(data: Profile, report: Report, fixes: Fix[]) {
   }
   for (const [level, rule] of Object.entries(readiness)) {
     details.push(`Допуск ${level} → ${rule.group}`);
-    if (!valid(rule.group))
+    if (!Object.hasOwn(groups, rule.group))
       issues.push(
-        `.muagba/checks/readiness.yaml · ${level}: проверьте группу ${rule.group}.`,
+        `.muagba/checks/readiness.yaml · ${level}: ${rule.group} отсутствует в groups.yaml. Планировщик отклонит профиль. Укажите существующую группу.`,
       );
   }
   const draw = (event: string, { group, scope }: Rule) => {
@@ -165,9 +166,9 @@ function checkpoints(data: Profile, report: Report, fixes: Fix[]) {
     );
     for (let i = 0; i < labels.length; i += 3)
       lines.push(`  ${labels.slice(i, i + 3).join(" · ")}`);
-    if (!valid(group))
+    if (!Object.hasOwn(groups, group))
       issues.push(
-        `${workflowPath} · ${event}: группа ${group} недоступна. Укажите существующую группу.`,
+        `${workflowPath} · ${event}: группа ${group} отсутствует в groups.yaml. Планировщик отклонит профиль. Укажите существующую группу.`,
       );
     const expected =
       event === "merge_to_main"
@@ -177,19 +178,27 @@ function checkpoints(data: Profile, report: Report, fixes: Fix[]) {
           : undefined;
     if (
       expected &&
-      expected !== group &&
+      valid(expected) &&
+      valid(group) &&
+      groups[expected].some((id) => !ids.includes(id)) &&
       Object.hasOwn(readiness, event === "merge_to_main" ? "release" : "merge")
     ) {
-      const description = `${event}: группа ${group} отличается от допуска ${expected}. Сверьте состав перед слиянием.`;
-      issues.push(`${workflowPath} · ${description}`);
+      const missing = groups[expected].filter((id) => !ids.includes(id));
+      const description = `${event}: в группе ${group} нет проверок из допуска ${expected}: ${missing.join(", ")}. Событие и допуск могут использовать разные наборы.`;
+      report.notes.push(`${workflowPath} ↔ readiness.yaml · ${description}`);
       // Never propose dropping an existing check, even a non-blocking one.
       if (valid(expected) && ids.every((id) => groups[expected].includes(id)))
         fixes.push({ event, field: "group", value: expected, description });
     }
-    if (event === "merge_to_main" && scope === "affected") {
+    if (
+      event === "merge_to_main" &&
+      scope === "affected" &&
+      valid(group) &&
+      ids.some((id) => checks[id].paths?.length)
+    ) {
       const description =
-        "merge_to_main: affected может пропустить проверки выпуска. Предлагается scope: all.";
-      issues.push(`${workflowPath} · ${description}`);
+        "merge_to_main: выбран scope: affected. Если нужна вся группа независимо от файлов, выберите scope: all. Фактический пропуск не установлен.";
+      report.notes.push(`${workflowPath} · ${description}`);
       if (valid(group))
         fixes.push({ event, field: "scope", value: "all", description });
     }
@@ -262,6 +271,7 @@ export function localPipeline(root: string, main = root) {
   const report: Report = {
     lines: ["ЛОКАЛЬНО · план, не история запусков"],
     issues: [],
+    notes: [],
     details: [],
   };
   const fixes: Fix[] = [];
@@ -272,10 +282,12 @@ export function localPipeline(root: string, main = root) {
     const linked = launcher
       ?.split("\n")
       .some((line) =>
-        /^\s*[^#\s].*\s-m\s+src\.checks\.(entry|workflow)\b/.test(line),
+        /^\s*exec\s+(?:[\w./-]+\/)?python[0-9.]*\s+(?:-B\s+)?-m\s+src\.checks\.(entry|workflow)\b/.test(
+          line,
+        ),
       );
     if (!linked) {
-      report.issues.push(
+      report.notes.push(
         `${launcher ? path : ".opencode/check.sh"}: ${launcher ? "собственный скрипт" : "файл отсутствует"}. Подключение профиля не подтверждено.`,
       );
       if (launcher) {
@@ -289,14 +301,15 @@ export function localPipeline(root: string, main = root) {
       }
     }
     if (!existsSync(join(root, ".muagba/manifest.json"))) {
-      report.issues.push(
+      report.notes.push(
         ".muagba/manifest.json: профиль YAML не установлен. Проверьте проектный скрипт перед миграцией.",
       );
       return { report, fixes };
     }
     const data = profile(root, report);
     if (data) checkpoints(data, report, fixes);
-    if (!linked) fixes.length = 0;
+    if (!linked) report.notes.push(...report.issues.splice(0));
+    if (!linked || report.issues.length) fixes.length = 0;
   } catch (e) {
     const file = String(e).match(
       /(?:\.muagba\/)?(?:defaults\/)?(?:checks\/)?[\w-]+\.(?:yaml|json)/,
@@ -304,7 +317,7 @@ export function localPipeline(root: string, main = root) {
     const reason = String(e).match(
       /MUAGBA [\d.]+ несовместима с конфигурацией [\d.]+/,
     )?.[0];
-    report.issues.push(
+    report.notes.push(
       `Не удалось загрузить проверки: ${file ?? ".muagba/manifest.json"}. ${reason ?? "Сверьте версии, YAML и .muagba/defaults/checks/ с манифестом."}`,
     );
     fixes.length = 0;
@@ -327,9 +340,15 @@ export async function renderPipeline(
       : []),
     "",
     "Проблемы и рекомендации",
+    "Подтверждённые проблемы",
     ...report.issues.map((s, i) => `${i + 1}. ${s}`),
-    ...(!report.issues.length
-      ? ["По доступным данным проблем не обнаружено."]
+    ...(!report.issues.length ? ["Нет подтверждённых проблем."] : []),
+    ...(report.notes.length
+      ? [
+          "",
+          "Ограничения проверки и варианты настройки",
+          ...report.notes.map((s) => `• ${s}`),
+        ]
       : []),
     "",
     "Что определяет код MUAGBA",
@@ -337,7 +356,7 @@ export async function renderPipeline(
     "• src/routing.ts: усиление роли при риске — ограничение безопасности. Если проект должен менять этот выбор, правило следует вынести в конфигурацию (§3.3).",
     "• Фиксированные merge_to_develop и merge_to_main в src/checks/plan.py ограничивают настройку веток. Сверьте соответствие в .github/workflows/ (§3.2).",
     fixes.length
-      ? `Доступно исправлений: ${fixes.length}. /muagba-pipeline fix · ${join(root, workflowPath)}`
+      ? `Доступно необязательных изменений: ${fixes.length}. /muagba-pipeline fix · ${join(root, workflowPath)}`
       : "Автоматических исправлений нет.",
   ];
   return lines
