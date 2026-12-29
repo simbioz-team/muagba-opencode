@@ -40,6 +40,17 @@ export async function transcript(sessionID: string) {
   return rows
 }
 
+function isCatalogUpdate(row: Record<string,any>) {
+  const source = "core/codemode"
+  const {notice, instructionSources: sources, instructionDelta: delta} = row.metadata ?? {}
+  return row.type === "system" && notice === "instructions" &&
+    Array.isArray(sources) && sources.length === 1 && sources[0] === source &&
+    delta && Object.keys(delta).length === 1 && typeof delta[source] === "string" &&
+    /^[a-f0-9]{64}$/.test(delta[source]) && row.description === `Instructions updated: ${source}` &&
+    typeof row.text === "string" && row.text.startsWith(
+      "Code Mode catalog updated.\n\nAdded or updated tools (replaces any earlier signature):\n- tools.")
+}
+
 export function correlate(rows: unknown[], deliveries: Dispatch[]) {
   const ids = new Set<string>()
   let index = 0
@@ -53,7 +64,7 @@ export function correlate(rows: unknown[], deliveries: Dispatch[]) {
     const d = deliveries[index]
     if (!index && !pending && ["location-switched","agent-switched","model-switched"].includes(row.type)) continue
     if (row.type === "compaction" && !pending && !answer && index < deliveries.length) continue
-    if (pending && !answer && isJournalNotice(row)) continue
+    if (pending && !answer && (isJournalNotice(row) || isCatalogUpdate(row))) continue
     if (row.type === "user") {
       if (pending || !d || row.id !== d.id || row.metadata?.dispatch !== d.id ||
           typeof row.text !== "string" || createHash("sha256").update(row.text).digest("hex") !== d.digest) return

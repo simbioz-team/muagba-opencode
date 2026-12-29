@@ -716,6 +716,22 @@ presets:
       assert.deepEqual(local.deliveries.map(d=>d.step),["review","acceptance","acceptance"])
       assert.ok(local.spending)
       await verify("close")
+      rows.length = 0
+      const stale = (action,body={})=>call(action,{...body,run:"stopped-worker"})
+      const old = await stale("start",{...reviewJob,steps:[{...review,needs:[]}]})
+      const {epoch} = await stale("stop")
+      const close = ()=>stale("close",{epoch,evidence:"cancelled after dispatch"})
+      child.time = {busy:1}
+      await assert.rejects(close(),/Workers still active/)
+      child.time.idle = 2
+      rows.splice(1,0,{type:"user",id:"foreign"})
+      await assert.rejects(close(),/Workers still active/)
+      rows.splice(1,1)
+      const closed = await close()
+      assert.equal(closed.closed,true)
+      assert.equal(closed.complete,false)
+      assert.equal(closed.steps[0].attempts[0].sessionID,old.sessionID)
+      assert.equal(closed.steps[0].attempts[0].status,"blocked")
     } finally {ctx.session.prompt=saved}
   })
   rmSync(yamlRoot,{recursive:true})
