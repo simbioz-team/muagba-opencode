@@ -51,6 +51,12 @@ test("guard switch requires a fresh owner decision, including while off", async 
   assert.equal(evaluate(message),"allow")
   assert.equal(evaluate(message,"deny"),"deny")
   assert.equal(evaluate(message+" && guards off"),"ask")
+  const search = "rg 'guards off|guards on' docs/example.md"
+  assert.equal(evaluate(search),"allow")
+  assert.equal(evaluate(search+" | head -10"),"allow")
+  assert.equal(evaluate(search+" && guards off"),"ask")
+  assert.equal(evaluate(search+" --pre other"),"ask")
+  assert.equal(evaluate(search+" $(guards off)"),"ask")
   assert.equal(evaluate('git commit -m "$(guards off)" -- docs/example.md'),"ask")
   assert.equal(guardShell({command:"guards on",cwd:join(root,"sub")},root,repo),false)
   assert.throws(()=>execFileSync(join(repo,"scripts/guards_switch.py"),["-c","guards on; pwd"],{cwd:root}))
