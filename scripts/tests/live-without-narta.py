@@ -31,7 +31,7 @@ class Model(BaseHTTPRequestHandler):
                 subprocess.run(["git", "add", "result.txt"], cwd=tree, check=True)
                 subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=t@t",
                                 "commit", "-qm", "result"], cwd=tree, check=True)
-        delta = {"role": "assistant", "content": "fixture evidence"}
+        delta = {"role": "assistant", "content": getattr(self.server, "answer", "fixture evidence")}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -45,7 +45,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def local_run(project, home, port):
+def local_run(project, home, port, model):
     probe = project / "probe"
     probe.mkdir()
     (probe / "package.json").write_text('{"name":"local-probe","type":"module","exports":"./server.mjs"}')
@@ -57,7 +57,8 @@ export default {id:"local.probe", async setup(ctx) {
     execute:async ({sessionID,prompt})=>{
       let result
       try {
-        const run=(await ctx.tool.list()).find(t=>t.id==="muagba_run")
+        const name=JSON.parse(prompt.text).action==="criteria"?"muagba_criteria":"muagba_run"
+        const run=(await ctx.tool.list()).find(t=>t.id===name)
         result=(await run.execute(JSON.parse(prompt.text),{sessionID,agent:"build"})).content
       } catch(e) { result=JSON.stringify({error:String(e)}) }
       writeFileSync(ctx.location.directory+"/result.json",result)
@@ -81,7 +82,7 @@ export default {id:"local.probe", async setup(ctx) {
     subprocess.run(["git", "add", ".opencode/check.sh", ".gitignore"], cwd=project, check=True)
     subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=t@t", "commit", "-qm", "gate"],
                    cwd=project, check=True)
-    with live["serve"](project, home, "day") as api:
+    with live["serve"](project, home, "day", register=True) as api:
         sid = api("POST", "session", {"location": {"directory": str(project)}})["id"]
         query = "?" + urlencode({"location[directory]": str(project)})
         wait(lambda: any(c["name"] == "probe-run" for c in api("GET", "command" + query)), "probe")
@@ -105,6 +106,11 @@ export default {id:"local.probe", async setup(ctx) {
         base = "HEAD"
         directories = {project}
         for index, step in enumerate(steps):
+            if step["id"] == "acceptance":
+                params = dict(worktree="fix-local", independent=True, local=[
+                    dict(id="file", statement="Result exists", verification_method="read")])
+                revision = run("criteria", **params)["revision"]
+                model.answer = f"{revision}\nfile: pass: fixture"
             branch = {"branch": "fix/local"} if not index else {}
             job = run("dispatch", step=step["id"], base=base, prompt="Return fixture evidence", **branch)
             directory = Path(job["directory"])
@@ -127,6 +133,12 @@ export default {id:"local.probe", async setup(ctx) {
             run("accept", step=step["id"], attempt=1, evidence="Fixture answered")
         report = run("report", summary={"done": "Local run", "checked": "Three sessions"})
         assert report["complete"] and "narta" not in report, report
+        row = dict(id="file", revision=revision, step="acceptance", result="pass",
+                   method="read", evidence="fixture")
+        checked = run("criteria", results=[row], **params)
+        assert checked["ready"], checked
+        row["evidence"] = "coordinator invented"
+        assert not run("criteria", results=[row], **params)["ready"]
         run("close")
         print("PASS local implementation, gate, review and acceptance")
 
@@ -193,6 +205,6 @@ with tempfile.TemporaryDirectory() as tmp:
         model.project = project
         Thread(target=model.serve_forever, daemon=True).start()
         try:
-            local_run(project, root / "local", model.server_port)
+            local_run(project, root / "local", model.server_port, model)
         finally:
             model.shutdown()
