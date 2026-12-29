@@ -7,7 +7,7 @@ import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeo
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import { fileListStages, literalProgram, type Decision } from "./permissions/decision.ts"
+import { buildStages, fileListStages, type Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
 import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
@@ -36,7 +36,7 @@ const key = (session: string, call: { id?: string; messageID?: string }) =>
 
 function shellRequest(resources: string[], programs = false) {
   const raw = [...new Set(resources.map(resource => resource.trim()))]
-  const parsed = raw.map(command => shellParts(command) ?? (programs ? literalProgram(command) : null))
+  const parsed = raw.map(command => shellParts(command) ?? (programs ? buildStages(command) : null))
   const stages = [...new Set(parsed.flatMap(parts => parts ?? []))]
   return {subjects: [...new Set([...raw, ...stages])], stages,
     complete: parsed.length > 0 && parsed.every(parts => parts !== null)}

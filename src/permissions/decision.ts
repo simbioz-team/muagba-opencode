@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
+import { connectionPolicyDir } from "./connection-rules.ts"
 import { loadLayers, personalPermissions } from "./layers.ts"
 import { tools } from "./project-defaults.ts"
 import marker from "../configuration/update-marker.json" with { type: "json" }
@@ -23,6 +24,29 @@ export function literalProgram(command: string) {
   const lines = command.slice(header[0].length).split("\n")
   if (lines.at(-1) === "") lines.pop()
   return lines.indexOf(header[2]) === lines.length - 1 && lines.length > 0 ? [header[1]] : null
+}
+
+// Only fixed forms from the daytime build workflow. Keep the original text
+// for policy matching; a variable never supplies a program, flag or pipe.
+export function buildStages(command: string) {
+  const literal = literalProgram(command)
+  if (literal) return literal
+  const api = /^opencode api get (?:\/api\/session\/\$OPENCODE_SESSION_ID|"\/api\/(?:experimental\/)?session\/\$OPENCODE_SESSION_ID(?:\/(?:log|message))?(?:\?[a-z]+=\d+(?:&follow=false)?)?")(?= \||$)/.exec(command)
+  if (api) {
+    const tail = command.slice(api[0].length)
+    if (!tail) return [api[0]]
+    if (/^ \| (?:head -c \d+|python3 -c '[^'\r\0]*')$/.test(tail))
+      return [api[0],tail.slice(3)]
+  }
+  if (/^(?:ls -l[hd] (?:\/tmp\/[\w.*-]+(?: \/tmp\/[\w.*-]+)*|~\/\.local\/share\/opencode(?:\/[\w.*-]+)?)|git ls-files \.opencode\/\*)(?: \| (?:head|tail) -\d+)?$/.test(command))
+    return command.split(" | ")
+  const log = / > \/tmp\/[A-Za-z0-9][\w.-]*\.log 2>&1$/.exec(command)
+  if (log) {
+    const check = command.slice(0,log.index)
+    if (/^(?:make setup$|node --test |python3 tests\/e2e\/|MUAGBA_GATE_BASE=[a-f0-9]{7,40} \.\/\.opencode\/check\.sh --ready$)/.test(check) &&
+        shellParts(check)?.length === 1) return [check]
+  }
+  return null
 }
 
 export function fileListStages(command: string) {
@@ -107,7 +131,8 @@ export async function resolveOperation(layers: Layers, action: string, resources
   const list = inputs.some(input=>input.operands.size > 0)
   for (const {resource, operands} of inputs) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
-    const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) ?? literalProgram(resource) : null)
+    const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) ?? literalProgram(resource) ??
+      (layers.decide(action,resource,role).source === `${connectionPolicyDir}/roles/build.yaml` ? buildStages(resource) : null) : null)
     // Keep whole-command and stage restrictions. Also check each operand
     // in isolation so a neighbouring path cannot hide a restricted file.
     for (const subject of new Set([resource, ...stages ?? [], ...operands])) {
