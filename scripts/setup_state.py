@@ -1920,6 +1920,13 @@ def pr_dry_baseline(c: Ctx) -> V:
 M = "docs/product/mission.md"
 PRESET_CONFIRMATION = "setup.presets"
 
+PERMISSION_INPUTS = (".muagba/config.yaml", ".muagba/defaults/config.yaml",
+                     ".muagba/permissions", ".muagba/defaults/permissions",
+                     ".muagba/local/permissions.yaml", ".opencode/permissions.json",
+                     ".opencode/mcp-permissions", ".opencode/agents",
+                     ".opencode/opencode.jsonc", ".opencode/opencode.json",
+                     "opencode.jsonc", "opencode.json", ".mcp.json")
+
 PROBES = [
     Probe("git.repo", "Э0", "это git-репозиторий", run=pr_git_repo),
     Probe("git.ignore", "Э0", "агентские записи в .gitignore",
@@ -2089,15 +2096,10 @@ PROBES = [
           watch=[".opencode/check.sh"], fills=("выбор задачи для прогона", None)),
     Probe("dry.baseline", "Э11", "база зафиксирована", run=pr_dry_baseline),
     Probe("selected.narta", "Э8", "проверены чтение задачи и маршрут Narta", kind=HUMAN,
-          needs="narta", watch=["opencode.jsonc", "opencode.json", ".mcp.json"]),
+          needs="narta", watch=PERMISSION_INPUTS),
     Probe("selected.managed", "Э8", "проверены модели, роли и ожидаемые запреты", kind=HUMAN,
-          needs="managed", watch=[".muagba/config.yaml", ".muagba/defaults/config.yaml",
-                                  ".muagba/orchestration", ".muagba/defaults/orchestration",
-                                  ".muagba/permissions", ".muagba/defaults/permissions",
-                                  ".muagba/local/permissions.yaml", ".opencode/routing.json",
-                                  ".opencode/permissions.json", ".opencode/agents",
-                                  ".opencode/opencode.jsonc", ".opencode/opencode.json",
-                                  "opencode.jsonc", "opencode.json"]),
+          needs="managed", watch=PERMISSION_INPUTS + (".muagba/orchestration",
+                                  ".muagba/defaults/orchestration", ".opencode/routing.json")),
     Probe("selected.costs", "Э10", "проверены тарифы и полнота учёта", kind=HUMAN,
           needs="costs", watch=[".muagba/local/usage.yaml", ".muagba/orchestration/routing.yaml"]),
 ]

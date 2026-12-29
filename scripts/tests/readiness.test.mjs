@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -42,7 +43,7 @@ function project(t) {
     });
   return { root, put, git, wizard };
 }
-test("Без Git можно работать, повторное уведомление только после возврата проблемы", (t) => {
+test("Без Git можно работать, повторное уведомление только после возврата проблемы", async (t) => {
   const { root, git } = project(t);
   const facts = readiness(root);
   assert.equal(
@@ -55,14 +56,81 @@ test("Без Git можно работать, повторное уведомл�
   );
   assert.equal(assess([]), "Недостаточно данных");
   const notice = readinessNotice(root);
-  assert.match(notice(), /подключить Git/);
-  assert.equal(notice(), "");
+  const send = async () => {};
+  assert.match(await notice(send), /подключить Git/);
+  assert.equal(await notice(send), "");
   const cache = project(t).root;
-  assert.match(readinessNotice(root, root, cache)(), /подключить Git/);
-  assert.equal(readinessNotice(root, root, cache)(), "");
+  const failed = readinessNotice(root, root, cache);
+  await assert.rejects(
+    failed(async () => {
+      throw new Error("offline");
+    }),
+    /offline/,
+  );
+  assert.match(
+    await readinessNotice(root, root, cache)(send),
+    /подключить Git/,
+  );
+  assert.equal(await readinessNotice(root, root, cache)(send), "");
   git("init", "-q");
-  assert.match(notice(), /delivery/);
+  await assert.rejects(
+    notice(async () => {
+      throw new Error("offline");
+    }),
+    /offline/,
+  );
+  assert.match(await notice(send), /delivery/);
   assert.match(renderFindings(readiness(root)), /Добавьте целевой remote/);
+});
+test("Параллельные открытия не дублируют сообщения и не возвращают старую историю", async (t) => {
+  const { root, git } = project(t);
+  const cache = project(t).root;
+  const notice = readinessNotice(root, root, cache);
+  const seen = [];
+  const send = async (text) => {
+    seen.push(text);
+  };
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = notice(async (text) => {
+    await send(text);
+    started.resolve();
+    await release.promise;
+  });
+  await started.promise;
+  const second = notice(send);
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.equal(seen.length, 1);
+  git("init", "-q");
+  const retry = await Promise.allSettled([
+    notice(async () => {
+      throw new Error("offline");
+    }),
+    notice(send),
+  ]);
+  assert.equal(retry[0].status, "rejected");
+  assert.equal(retry[1].status, "fulfilled");
+  assert.equal(seen.length, 2);
+  assert.match(seen[1], /delivery/);
+  assert.equal(await readinessNotice(root, root, cache)(send), "");
+  renameSync(join(root, ".git"), join(root, "saved"));
+  const slow = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const returning = notice(async () => {
+    entered.resolve();
+    await slow.promise;
+  });
+  await entered.promise;
+  renameSync(join(root, "saved"), join(root, ".git"));
+  const updated = notice(send);
+  slow.resolve();
+  await Promise.all([returning, updated]);
+  renameSync(join(root, ".git"), join(root, "saved"));
+  assert.match(
+    await readinessNotice(root, root, cache)(send),
+    /подключить Git/,
+  );
 });
 test("Wizard: отложенный Git, автономная работа и явное включение интеграций", (t) => {
   const { wizard, git, put } = project(t);
@@ -78,6 +146,17 @@ test("Wizard: отложенный Git, автономная работа и я�
   assert.equal(selected().filter((p) => p.verdict === "fail").length, 2);
   for (const id of ["managed", "costs", "narta"])
     assert.throws(() => wizard("confirm", "selected." + id, "--note", "  "));
+  for (const file of [
+    ".muagba/permissions/mcp/narta-agent.yaml",
+    ".opencode/mcp-permissions/narta-agent/opencode.jsonc",
+  ]) {
+    put(file, "{}");
+    for (const id of ["managed", "narta"])
+      wizard("confirm", "selected." + id, "--note", "Проверено");
+    assert.ok(selected().every((p) => p.verdict === "ok"));
+    put(file, "{ }");
+    assert.equal(selected().filter((p) => p.verdict === "fail").length, 2);
+  }
   for (const file of [
     ".muagba/local/permissions.yaml",
     ".muagba/permissions/roles/implementer.yaml",
@@ -201,6 +280,15 @@ test("Пробная задача: запреты, повторы, отмена,
   assert.match(standard, /Пройдено · Без подтверждённых входов Ready/);
   assert.match(standard, /остановил повтор после 3/);
   assert.doesNotMatch(standard, /Ошибка|прервана/);
+  put(
+    ".muagba/permissions/base.yaml",
+    "version: 1\ndeny: [{shell: './.opencode/check.sh --ready'}]\n",
+  );
+  assert.ok(
+    readiness(root, root, models).some(
+      (f) => f.state === "defect" && f.detail.includes("Ready: deny"),
+    ),
+  );
 });
 test("Доступ к защите, контекст CI и подготовка копии", async (t) => {
   const { root, put, git } = project(t);
@@ -238,6 +326,32 @@ test("Доступ к защите, контекст CI и подготовка 
     };
   });
   assert.match(partial, /basic.*неполные данные.*отказ доступа/);
+  for (const denied of [
+    "rules/branches/develop",
+    "branches/develop/protection",
+  ]) {
+    const state = await githubRules("org/demo", "develop", async (path) => {
+      if (path === denied) throw { status: 403 };
+      if (path === "branches/develop")
+        return { name: "develop", protected: false };
+      if (path.startsWith("rules/")) return [];
+      throw {
+        stdout: JSON.stringify({
+          status: 404,
+          message: "Branch not protected",
+        }),
+      };
+    });
+    assert.match(state, /отказ доступа/);
+  }
+  put(
+    ".github/workflows/ci.yml",
+    "on: pull_request\njobs: {tests: {if: false, steps: []}}",
+  );
+  assert.match(
+    await renderPipeline(root, root, "audit", async () => partial),
+    /«tests»/,
+  );
   for (const target of [
     "push",
     "{pull_request: {branches: [main]}}",

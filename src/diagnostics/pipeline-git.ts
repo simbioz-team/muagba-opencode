@@ -51,6 +51,18 @@ async function output(root: string, tool: string, args: string[]) {
   return stdout.trim();
 }
 
+function accessDenied(error: any) {
+  if (
+    [401, 403].includes(Number(error?.status)) ||
+    /HTTP (401|403)\b/.test(error?.stderr ?? "")
+  )
+    return true;
+  try {
+    return [401, 403].includes(Number(JSON.parse(error.stdout).status));
+  } catch {
+    return false;
+  }
+}
 export async function githubRules(
   repo: string,
   branch: string,
@@ -70,11 +82,16 @@ export async function githubRules(
   const info = await api(`branches/${name}`);
   if (info.name !== branch) throw new Error();
   if (info.protected === false) {
+    let denied = false;
     const [active, absent] = await Promise.all([
-      api(`rules/branches/${name}`).catch(() => null),
+      api(`rules/branches/${name}`).catch((error) => {
+        denied ||= accessDenied(error);
+        return null;
+      }),
       api(`branches/${name}/protection`).then(
         () => false,
         (error) => {
+          denied ||= accessDenied(error);
           try {
             const response = JSON.parse(error.stdout);
             return (
@@ -87,6 +104,8 @@ export async function githubRules(
         },
       ),
     ]);
+    if (denied)
+      return "отказ доступа; protected=false, отсутствие защиты не подтверждено";
     return Array.isArray(active) && !active.length && absent
       ? "нет защиты"
       : "protected=false; отсутствие защиты не подтверждено другими запросами";
@@ -95,11 +114,9 @@ export async function githubRules(
   const checks = info.protection?.required_status_checks?.contexts ?? [];
   let incomplete = "";
   const rules = await api(`rules/branches/${name}`).catch((error) => {
-    incomplete =
-      [401, 403].includes(error?.status) ||
-      /HTTP (401|403)\b/.test(error?.stderr ?? "")
-        ? "отказ доступа к Rules"
-        : "Rules недоступны";
+    incomplete = accessDenied(error)
+      ? "отказ доступа к Rules"
+      : "Rules недоступны";
     return null;
   });
   const names = new Set<string>(checks);
@@ -237,7 +254,13 @@ export async function describeGit(
       });
       lines.push(`◆ ${file} · ${labels.join(" / ")}`);
       for (const [id, job] of Object.entries<any>(doc.jobs)) {
-        if (forTarget && !job.if && !job.strategy && !job.uses && !job.needs)
+        if (
+          forTarget &&
+          !Object.hasOwn(job, "if") &&
+          !job.strategy &&
+          !job.uses &&
+          !job.needs
+        )
           jobs.add(typeof job.name === "string" ? job.name : id);
         const needs = list(job.needs);
         const steps = Array.isArray(job.steps) ? job.steps : [];
@@ -314,8 +337,7 @@ export async function describeGit(
       .map(async (b) => [
         b,
         await lookup(repo, b).catch((error) =>
-          [401, 403].includes(error?.status) ||
-          /HTTP (401|403)\b/.test(error?.stderr ?? "")
+          accessDenied(error)
             ? "отказ доступа; защита не проверена"
             : "нет данных",
         ),
