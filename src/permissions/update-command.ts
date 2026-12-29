@@ -16,6 +16,7 @@ type Options = {
   night:(id:string)=>boolean|Promise<boolean>
   log:(event:string,meta:Record<string,unknown>)=>void
   signal:AbortSignal
+  afterUpdate?:(sessionID:string)=>Promise<void>
 }
 
 function summary(p:Plan) {
@@ -101,6 +102,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
           if ((await plan()).id !== p.id || await night(sessionID) || signal.aborted)
             return await send(sessionID,"Условия обновления изменились. Проверьте новый план.")
           const result = p.commit(p.auto,new Set(p.automaticRows),true)
+          if(result.count) await options.afterUpdate?.(sessionID).catch(()=>record(source,"notification_failed"))
           record(source,"applied",p)
           await send(sessionID,[`Обновлено автоматически. Файлов: ${result.count}.`,
              ...result.report,result.count?"Выполните /reload.":""].join("\n"))
@@ -159,6 +161,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         return await send(sessionID,"Изменились условия обновления. Повторите проверку.")
       }
       const result = rollback ? p.apply() : p.commit(enable,selected)
+      if(result.count) await options.afterUpdate?.(sessionID).catch(()=>record(source,"notification_failed"))
       record(source,!rollback && !selected.size?"rejected":"applied",{...p,count:result.count})
       const skipped = rows.filter(r=>r.blocked || (available(r) && !selected.has(r)))
       const status = rollback ? "Откат выполнен" : !selected.size ? "Все изменения отклонены" :

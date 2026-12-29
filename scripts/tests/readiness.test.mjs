@@ -1,0 +1,199 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { diagnose } from "../../src/diagnostics/index.ts";
+import {
+  assess,
+  inventory,
+  readiness,
+  readinessNotice,
+  renderFindings,
+} from "../../src/diagnostics/readiness.ts";
+import { trial } from "../../src/diagnostics/trial.ts";
+import { renderPipeline } from "../../src/diagnostics/pipeline.ts";
+import { registerPipeline } from "../../src/diagnostics/pipeline-command.ts";
+
+const source = resolve(import.meta.dirname, "../..");
+function project(t) {
+  const root = mkdtempSync(join(tmpdir(), "ready-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const put = (file, text) => {
+    mkdirSync(resolve(root, file, ".."), { recursive: true });
+    writeFileSync(join(root, file), text);
+  };
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const wizard = (...args) =>
+    execFileSync("python3", [join(source, "scripts/setup_state.py"), ...args], {
+      cwd: root,
+      encoding: "utf8",
+    });
+  return { root, put, git, wizard };
+}
+test("Без Git можно работать, повторное уведомление только после возврата проблемы", (t) => {
+  const { root, git } = project(t);
+  const facts = readiness(root);
+  assert.equal(
+    assess(facts.filter((f) => f.operation === "Обычная работа")),
+    "Есть рекомендации",
+  );
+  assert.equal(
+    assess(facts.filter((f) => f.operation === "Публикация")),
+    "Недостаточно данных",
+  );
+  assert.equal(assess([]), "Недостаточно данных");
+  const notice = readinessNotice(root);
+  assert.match(notice(), /подключить Git/);
+  assert.equal(notice(), "");
+  git("init", "-q");
+  assert.match(notice(), /delivery/);
+  assert.match(renderFindings(readiness(root)), /Добавьте целевой remote/);
+});
+test("Wizard: отложенный Git, автономная работа и явное включение интеграций", (t) => {
+  const { wizard, git } = project(t);
+  const stage = (id) => JSON.parse(wizard("--json", "--stage", id)).stages[0];
+  wizard("trait", "git=false");
+  wizard("trait", "narta=false");
+  assert.equal(stage("Э0").closed, true);
+  const selected = () =>
+    stage("Э8").probes.filter((p) => p.id.startsWith("selected."));
+  assert.ok(selected().every((p) => p.verdict === "skip"));
+  wizard("trait", "narta=true");
+  wizard("trait", "managed=true");
+  assert.equal(selected().filter((p) => p.verdict === "fail").length, 2);
+  git("init", "-q");
+  assert.equal(stage("Э0").closed, false);
+});
+test("Настройки: переопределение, отсутствие секретов, YAML и недоступная модель", async (t) => {
+  const { root, put } = project(t);
+  for (const path of [
+    "defaults/checks",
+    "defaults/config.yaml",
+    "manifest.json",
+    "config.yaml",
+    "checks",
+  ])
+    cpSync(join(source, ".muagba", path), join(root, ".muagba", path), {
+      recursive: true,
+    });
+  put(
+    ".muagba/checks/checks.yaml",
+    "repository:\n  timeout: 77\n  command: [echo, TOP_SECRET]\n",
+  );
+  put(
+    ".muagba/orchestration/routing.yaml",
+    "active: test\npresets:\n  test:\n    profiles:\n      standard:\n        normal: [p/m]\n",
+  );
+  const text = inventory(root);
+  assert.match(text, /repository\/timeout = 77 ← .muagba\/checks/);
+  assert.doesNotMatch(text, /TOP_SECRET/);
+  assert.match(text, /Маршрут: yaml/);
+  assert.equal(
+    (await diagnose(root, { subsystem: "orchestration" })).results[0].status,
+    "unavailable",
+  );
+  assert.ok(
+    readiness(root, root, []).some(
+      (f) => f.source === "yaml" && f.state === "defect",
+    ),
+  );
+  put(".muagba/manifest.json", "{}");
+  assert.match(inventory(root), /проверьте схему/);
+});
+test("Пробная задача: запреты, повторы, отмена, сбой и отсутствие записей", async (t) => {
+  const { root, put } = project(t);
+  assert.match(trial(root), /нужен маршрут/);
+  assert.match(trial(root), /Пройдено · После изменения кода зачёт утрачен/);
+  assert.match(trial(root), /Пройдено · Самопроверка/);
+  put(
+    ".opencode/routing.json",
+    JSON.stringify({
+      version: 1,
+      profiles: { standard: { normal: ["p/m"] } },
+      limits: { attempts: 2 },
+    }),
+  );
+  put(".opencode/check.sh", "touch SHOULD_NOT_RUN");
+  const before = () => readdirSync(root, { recursive: true }).sort();
+  const files = before();
+  let command, result;
+  await registerPipeline(
+    {
+      command: { transform: (fn) => fn({ add: (c) => (command = c) }) },
+      session: {
+        synthetic: ({ text }) => {
+          result = text;
+        },
+      },
+    },
+    root,
+    root,
+    () => false,
+    new AbortController().signal,
+    async () => [{ id: "m", providerID: "p", capabilities: { tools: true } }],
+  );
+  for (const [text, pattern] of [
+    ["ready", /Готовность проекта/],
+    ["settings", /Маршрут: legacy/],
+    ["trial", /Устаревший запрос/],
+  ]) {
+    await command.execute({ sessionID: "test", prompt: { text } });
+    assert.match(result, pattern);
+  }
+  for (const name of [
+    "Превышение бюджета",
+    "Возврат",
+    "Повтор",
+    "Сбой",
+    "Лимит",
+    "Нет ответа",
+    "Активный исполнитель",
+    "После прерывания",
+  ])
+    assert.ok(result.includes(name));
+  assert.doesNotMatch(result, /Ошибка|прервана/);
+  assert.deepEqual(before(), files);
+});
+test("Доступ к защите, контекст CI и подготовка копии", async (t) => {
+  const { root, put, git } = project(t);
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", "https://github.com/org/demo.git");
+  put("Makefile", "setup:\n\tnpm ci\n");
+  git("add", "Makefile");
+  git(
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "-qm",
+    "init",
+  );
+  const rules = JSON.parse(
+    readFileSync(join(source, "template/.opencode/branch-rules.json")),
+  );
+  rules.delivery.merge = { method: "merge", requiredChecks: ["tests"] };
+  put(".opencode/branch-rules.json", JSON.stringify(rules));
+  put(".github/workflows/ci.yml", "on: push\njobs: {lint: {steps: []}}");
+  put("opencode.jsonc", "// PRIVATE");
+  const report = await renderPipeline(root, root, "audit", async () => {
+    throw { status: 403 };
+  });
+  assert.match(report, /отказ доступа/);
+  assert.match(report, /«tests»/);
+  const summary = renderFindings(readiness(root));
+  assert.match(summary, /make setup/);
+  assert.match(summary, /Права: Файлы отличаются/);
+  assert.doesNotMatch(summary, /PRIVATE/);
+});
