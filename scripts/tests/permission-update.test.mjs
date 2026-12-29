@@ -605,6 +605,37 @@ function fixture(t) {
   return {root,write,supply}
 }
 
+test("guards off: repeated checks preserve the disabled file and still detect edits",t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  const toggle=mode=>execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),mode],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  updatePlan(root,supply).apply()
+  const original=readSafe(root,"opencode.jsonc")
+  const state=readSafe(root,"@state")
+  toggle("off")
+  const disabled=readSafe(root,"opencode.jsonc")
+  assert.match(disabled,/^\/\/ MUAGBA-OFF /m)
+  for (let n=0;n<6;n++) {
+    const plan=updatePlan(root,supply)
+    assert.deepEqual(plan.conflicts,[])
+    assert.equal(plan.pending,false)
+    assert.equal(plan.count,0)
+  }
+  assert.equal(readSafe(root,"@state"),state)
+  assert.equal(readSafe(root,"opencode.jsonc"),disabled)
+  const newer={...supply,template:supply.template.replace('"allow"','"ask"')}
+  assert.ok(updatePlan(root,newer).conflicts.some(c=>c.includes("отложено")))
+  write("opencode.jsonc",disabled.replace("// MUAGBA-OFF ",""))
+  assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+  write("opencode.jsonc",disabled.replace('"action"', '"changed"'))
+  assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+  write("opencode.jsonc",disabled)
+  toggle("on")
+  assert.equal(readSafe(root,"opencode.jsonc"),original)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
 test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{
   const {root,supply,write} = fixture(t)
   const next = structuredClone(supply)

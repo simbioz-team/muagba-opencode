@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
+import { guardsOff } from "../config.ts"
 import { parseConfiguration, validateConfiguration, planConfigurationUpdate, writeOverrideValue, type ConfigurationProposal } from "../configuration/index.ts"
 import { readGeneralConfiguration } from "../configuration/general.ts"
 import { installedPolicyDir, connectionPolicyDir, legacyMcpPolicyDir, profileFallback, type ProfileMode } from "./connection-rules.ts"
@@ -189,6 +190,21 @@ export function resetPlan(root:string,supply:Supply,linked=false) {
   }}
 }
 
+// Inspect the enabled view only. Never write it back over disabled rules.
+function disabledRulesPending(before:string,supply:Supply,previous:Revision|undefined,remove:Set<string>) {
+  const {array} = permissionDocument(before)
+  if (!array) throw new Error()
+  const body = before.slice(array.start,array.end)
+  if (/^[ \t]*\{/m.test(body)) throw new Error()
+  const restored = body.replace(/^\/\/ MUAGBA-OFF (?=[ \t]*\{)/gm,"")
+  if (restored === body) throw new Error()
+  const enabled = before.slice(0,array.start)+restored+before.slice(array.end)
+  const baseline = previous?.fingerprint || undefined
+  installedRules(enabled,supply.template,baseline)
+  const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
+  return view.rows.some(changed) || view.render(()=>true)!==enabled
+}
+
 export function updatePlan(root:string,supply:Supply,rollback=false) {
   const raw = readSafe(root,stateKey)
   const saved:State = raw === null ? {auto:false} : JSON.parse(raw)
@@ -247,20 +263,25 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       files:{...previous?.files},preserved:{...previous?.preserved},rules:activeTemplate(root,supply.template)}
     try {
       if (before === null) throw new Error()
-      json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove)
-      const after = json.render(()=>true)
-      parts.set(config,json)
-      rows.push(...json.rows)
-      if (json.edited && json.rows.some(changed)) {
-        const reason = json.initial ? "первое добавление permissions; выберите все строки «Границы» вместе" :
-          json.rows.find(r=>r.conflict)?.conflict ?? "ручные правки"
-        const grant = json.rows.some(r=>r.label==="База * *" && r.after==="allow" && changed(r))
-        conflicts.push(`${config}: ${reason}${grant ? ". Внимание: общее разрешение * * → allow" : ""}`)
+      if (before.includes("// MUAGBA-OFF ") && guardsOff(root)) {
+        if (disabledRulesPending(before,supply,previous,remove))
+          block(config,"обновление правил отложено до включения ограничений (guards on)")
+      } else {
+        json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove)
+        const after = json.render(()=>true)
+        parts.set(config,json)
+        rows.push(...json.rows)
+        if (json.edited && json.rows.some(changed)) {
+          const reason = json.initial ? "первое добавление permissions; выберите все строки «Границы» вместе" :
+            json.rows.find(r=>r.conflict)?.conflict ?? "ручные правки"
+          const grant = json.rows.some(r=>r.label==="База * *" && r.after==="allow" && changed(r))
+          conflicts.push(`${config}: ${reason}${grant ? ". Внимание: общее разрешение * * → allow" : ""}`)
+        }
+        compatible = json.compatible
+        changes.push({path:config,before,after,expectedMode:configImage.mode})
+        diff.push(...json.diff)
+        if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
       }
-      compatible = json.compatible
-      changes.push({path:config,before,after,expectedMode:configImage.mode})
-      diff.push(...json.diff)
-      if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
     } catch {
       if (active) block(config,"не удалось подтвердить границы или происхождение правил; файл сохранён")
     }
