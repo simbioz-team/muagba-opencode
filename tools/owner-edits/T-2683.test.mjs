@@ -26,6 +26,18 @@ test("report access is limited to one reviewed file in both policies", () => {
   }
 })
 
+test("temporary worktree reads cannot grant extra Git arguments", () => {
+  const dir="/home/test/.local/share/opencode/worktree/project/review"
+  for (const tail of ["status -sb","diff --stat","diff -- opencode.jsonc"]) {
+    for (const path of [dir,dir+" other",dir+"\tother","/tmp other "+dir]) {
+      const command=`git -C ${path} ${tail}`
+      assert.equal(config.findLast(r=>r.action==="shell" && permissionMatches(r.resource,command,true))?.effect,
+        path===dir?"allow":"ask",command)
+      assert.equal(profile.allow.some(r=>r.shell && ruleMatches(r.shell,command)),false)
+    }
+  }
+})
+
 test("setup uses the daytime build fallback, without a permanent role grant", () => {
   assert.equal(native("muagba_setup_configuration"), "allow")
   assert.equal(granted("muagba_setup_configuration"), false)
