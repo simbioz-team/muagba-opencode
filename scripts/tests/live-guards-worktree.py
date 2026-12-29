@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as temp:
                     expected[label] = decision
                     api("POST", f"session/{sid}/command", {"name": "probe-permission",
                         "text": json.dumps({"action": action, "label": label,
-                                            "resource": "git tag probe" if action == "shell" else "*"})})
+                                            "resource": "git push --no-verify origin work" if action == "shell" else "*"})})
                 live["assert_results"](d, expected)
             if not disabled:
                 assert (main / "opencode.jsonc").read_text() == config

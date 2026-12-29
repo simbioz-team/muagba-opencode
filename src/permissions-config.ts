@@ -45,6 +45,44 @@ function document(text: string) {
 
 export { document as permissionDocument }
 
+// Explicit factory reset only. Keep comments and settings outside the replaced arrays.
+export function resetPermissionArrays(text:string, template:string) {
+  const {syntax,array,value}=document(text)
+  const target=document(template).array!
+  const body=template.slice(target.start,target.end)
+  const edits:{start:number;end:number;body:string}[]=[]
+  if (array) edits.push({...array,body})
+  else {
+    const start=syntax[0].index+1
+    edits.push({start,end:start,body:`\n  "permissions":[${body}]${Object.keys(value).length?",":""}\n`})
+  }
+  const stack:string[]=[]
+  for (const [i,t] of syntax.entries()) {
+    if (t[0]==="}" || t[0]==="]") stack.pop()
+    if (t[0]!=="{" && t[0]!=="[") continue
+    const key=syntax[i-1]?.[0]===":" ? JSON.parse(syntax[i-2][0]) : ""
+    if (stack.length===3 && stack[1]==="agents" && key==="permissions") {
+      if (t[0]!=="[") throw Error("Ожидался массив разрешений агента")
+      let level=1
+      for (let j=i+1;j<syntax.length;j++) {
+        if (syntax[j][0]==="[") level++
+        if (syntax[j][0]==="]" && --level===0) {
+          edits.push({start:t.index+1,end:syntax[j].index,body:""})
+          break
+        }
+      }
+    }
+    stack.push(key)
+  }
+  for (const edit of edits.sort((a,b)=>b.start-a.start))
+    text=text.slice(0,edit.start)+edit.body+text.slice(edit.end)
+  const result=document(text).value
+  for (const agent of Object.values(result.agents ?? {}))
+    if (agent?.permissions!==undefined && (!Array.isArray(agent.permissions) || agent.permissions.length))
+      throw Error("Не удалось очистить разрешения агента")
+  return text
+}
+
 export function readPermissionRules(text: string): Rule[] | undefined {
   const list = document(text).value.permissions
   if (list === undefined) return

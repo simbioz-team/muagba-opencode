@@ -76,8 +76,8 @@ done < "$HERE/write_cases.tsv"
 # --- cmd_danger: разрушительные команды по argv, а не по упоминанию ---------
 while IFS=$'\t' read -r want command; do
   [ -z "${want:-}" ] && continue
-  printf '{"tool_input":{"command":%s},"cwd":"."}' \
-    "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$command")" \
+  # Проверяем включённую защиту в песочнице независимо от guards off в дереве разработчика.
+  python3 -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$command" "$SANDBOX" \
     | bash "$SCRIPTS/guard-bash.sh" >/dev/null 2>&1
   code=$?
   got=OK; [ "$code" -eq 2 ] && got=BLOCK

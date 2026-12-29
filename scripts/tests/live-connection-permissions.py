@@ -152,7 +152,7 @@ def check_permissions(project, request, policy_version):
     (installed / "narta-agent.yaml").write_text(f"version: 1\nidentity: sha256:{identity}\n")
     call(a, "narta-agent_read", "agent after update")
     call(a, "narta-agent_read", "agent repeated")
-    call(a, "shell", "mandatory deny", "git tag probe")
+    call(a, "shell", "mandatory deny", "git push --no-verify origin feature/probe")
     call(a, "shell", "branch checker veto", "git push origin HEAD:stable", admission=True)
     call(a, "shell", "native branch veto", "git push origin HEAD:stable")
     call(a, "fixture_day_blocked", "day profile deny")
@@ -228,7 +228,7 @@ def check_switch(project, request, mode):
     probe("legacy_fixture_remove", "deny")
     probe("read", "deny", ".env")
     probe("edit", "deny", ".opencode/permissions.json", admission=True)
-    probe("shell", "deny", "git tag probe")
+    probe("shell", "deny", "git push --no-verify origin feature/probe")
     probe("shell", "deny", "git push origin HEAD:stable", admission=True)
     agent_switch("off", "reject")
     agent_switch("off", "once")
@@ -245,14 +245,14 @@ def check_switch(project, request, mode):
         probe("read", "allow", ".env")
         probe("edit", "allow", ".opencode/permissions.json", admission=True)
         probe("narta_read", "allow")
-        probe("shell", "allow", "git tag probe")
+        probe("shell", "allow", "git push --no-verify origin feature/probe")
         probe("shell", "allow", "git push origin HEAD:stable", admission=True)
     finally:
         switch("on")
     probe("read", "deny", ".env")
     probe("edit", "deny", ".opencode/permissions.json", admission=True)
     probe("legacy_fixture_remove", "deny")
-    probe("shell", "deny", "git tag probe")
+    probe("shell", "deny", "git push --no-verify origin feature/probe")
     probe("shell", "deny", "git push origin HEAD:stable", admission=True)
     assert_results(project, expected)
 
@@ -290,11 +290,13 @@ def check_night(project, request):
 
 
 @contextmanager
-def serve(project, root, mode):
+def serve(project, root, mode, *, register=False, bin_dir=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
+    if bin_dir:
+        env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
     root.mkdir()
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root.parent / "data"),
                XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
@@ -325,6 +327,13 @@ def serve(project, root, mode):
              "--log-level", "warn", "--print-logs"], cwd=project, env=env, stdout=out, stderr=out)
     try:
         wait(lambda: request("GET", "info"), f"{mode} OpenCode API")
+        if register:
+            registration = root / "state/opencode/service.json"
+            registration.parent.mkdir(parents=True, exist_ok=True)
+            with registration.open("x") as stream:
+                registration.chmod(0o600)
+                json.dump({"pid": process.pid, "password": env["OPENCODE_PASSWORD"],
+                           "url": f"http://127.0.0.1:{port}"}, stream)
         yield request
     except Exception:
         print(log.read_text())

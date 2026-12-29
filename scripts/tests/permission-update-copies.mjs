@@ -37,7 +37,7 @@ for (const source of projects) {
       const custom='version: 1\nask: [{shell: "fixture *"}]\ndeny: [{shell: "fixture logs *"}, {shell: "fixture logs *"}]\n'
       fs.writeFileSync(join(root,file),custom)
       supply.remove=[{shell:"fixture logs *"}]
-      supply.template=supply.template.replace('"pwd"', '"fixture new"')
+      supply.template=supply.template.replace('"pwd *"', '"fixture new"')
       supply.layers.set("base",'version: 1\nallow: [{shell: "fixture read"}]\n')
       const p=updatePlan(root,supply)
       const rows=p.display().filter(available)
@@ -53,7 +53,7 @@ for (const source of projects) {
       const removed=["apply","reject_except"].includes(decision)
       assert.equal(loadLayers(root,"day").decide("shell","fixture logs a").effect,removed?"ask":"deny")
       const rules=readPermissionRules(read("opencode.jsonc"))
-      assert.ok(rules.some(r=>r.resource==="pwd"))
+      assert.ok(rules.some(r=>r.resource==="pwd *"))
       assert.equal(rules.some(r=>r.resource==="fixture new"),["apply","apply_except"].includes(decision))
       assert.equal(updatePlan(root,supply).pending,false,"repeated offer")
       if (chosen.size) updatePlan(root,supply,true).apply()
