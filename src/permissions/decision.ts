@@ -13,7 +13,7 @@ export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
-const fileCommand = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/
+const fileCommand = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/s
 
 export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
@@ -64,6 +64,8 @@ function listChecks(command: string) {
       if (char === quote) quote = ""
     } else if (char === "'" || char === '"') {
       quote = char
+    } else if (char === "&" && /[<>]$/.test(word)) {
+      // File descriptor duplication (2>&1, <&0) stays in this word.
     } else if ("|;&\n".includes(char)) {
       stage()
       continue
@@ -88,15 +90,16 @@ export async function resolveOperation(layers: Layers, action: string, resources
     role?: string, connection?: ResolveConnection, daytime = false): Promise<Decision> {
   let result: Decision | undefined
   const evidence = new Map<string,Decision["trace"][number]>()
-  let list = false
-  for (const resource of resources.length ? resources : ["*"]) {
+  const inputs = (resources.length ? resources : ["*"]).map(resource=>({
+    resource, operands: action === "shell" && daytime && role === "build"
+      ? listChecks(resource) : new Set<string>()
+  }))
+  const list = inputs.some(input=>input.operands.size > 0)
+  for (const {resource, operands} of inputs) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
     const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) : null)
     // Keep whole-command and stage restrictions. Also check each operand
     // in isolation so a neighbouring path cannot hide a restricted file.
-    const operands = action === "shell" && daytime && role === "build"
-      ? listChecks(resource) : new Set<string>()
-    list ||= operands.size > 0
     for (const subject of new Set([resource, ...stages ?? [], ...operands])) {
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.

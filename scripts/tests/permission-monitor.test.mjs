@@ -174,7 +174,7 @@ ${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'tail -2'}]
     const {layers}=policyForLaunch(root,"day")
     const check=async command=>resolveOperation(layers,"shell",[command],"build",undefined,true)
     for (const sep of [" ","\t","  \t "]) {
-      for (const neighbour of [".gitignore","./README.md","'two | words'","имя.txt","docs/*.md"]) {
+      for (const neighbour of [".gitignore","./README.md","'two | words'",'"two\nwords"',"имя.txt","docs/*.md"]) {
         for (const args of [`src/config.ts${sep}${neighbour}`,`${neighbour}${sep}src/config.ts`,
           `${neighbour}${sep}src/*.ts`,`src/*.ts${sep}${neighbour}`]) {
           for (const prefix of ["wc -l ",`wc${sep}-l${sep}`]) {
@@ -192,6 +192,24 @@ ${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'tail -2'}]
       }
     }
     assert.equal((await check("wc -l 'text | tail -2' README.md")).effect,"allow")
+  }
+})
+
+test("descriptor duplication creates no stage and personal provenance survives resource ordering",async t=>{
+  const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'head *'}]
+deny: [{shell: 'tail -2'}]
+`)
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,".muagba/local/permissions.yaml"),"version: 1\nallow: [{shell: 'tail -2'}]\n")
+  const {layers}=policyForLaunch(root,"day")
+  const {check}=await project(t,"version: 1\nallow: [{shell: 'wc *'}, {shell: 'head *'}]\n")
+  for (const suffix of [""," | head -1"])
+    assert.deepEqual(await check("shell","wc -l docs/a.md 2>&1"+suffix),[0,"allow"])
+  for (const resources of [["head -1","tail -2","wc -l docs/*.md"],["wc -l docs/*.md","head -1","tail -2"]]) {
+    const result=await resolveOperation(layers,"shell",resources,"build",undefined,true)
+    assert.equal(result.effect,"allow")
+    assert.equal(result.source,".muagba/local/permissions.yaml")
   }
 })
 
