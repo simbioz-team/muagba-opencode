@@ -44,19 +44,11 @@ export type Fix = {
 };
 export const workflowPath = ".muagba/checks/workflow.yaml";
 
-function roles(root: string, main: string, report: Report) {
-  const { lines, notes, details } = report;
-  try {
+export function pipelinePlan(root: string, main = root) {
     const owner = readOrchestrationSettings(main)?.managed ? main : root;
     const settings = readOrchestrationSettings(owner);
     const routing = effectiveRouting(owner, settings);
     const preset = routing && resolvePreset(routing.policy);
-    if (!routing) {
-      notes.push(
-        "Роли недоступны: проверьте .muagba/orchestration/routing.yaml или .opencode/routing.json.",
-      );
-      lines.push("Нет активного маршрута. Возможные роли по правилам MUAGBA:");
-    }
     const labels = {
       lookup: "Поиск",
       research: "Исследование",
@@ -68,13 +60,27 @@ function roles(root: string, main: string, report: Report) {
       review: "Ревью",
       acceptance: "Приёмка",
     };
+    const stage = (kind: typeof kinds[number], risk: string[] = []) => ({
+      label: labels[kind], agent: select({ kind, risk }, false, settings?.roles).agent,
+    });
+    return { owner, settings, routing, preset, stage };
+}
+
+function roles(root: string, main: string, report: Report) {
+  const { lines, notes, details } = report;
+  try {
+    const { owner, settings, routing, preset, stage } = pipelinePlan(root, main);
+    if (!routing) {
+      notes.push(
+        "Роли недоступны: проверьте .muagba/orchestration/routing.yaml или .opencode/routing.json.",
+      );
+      lines.push("Нет активного маршрута. Возможные роли по правилам MUAGBA:");
+    }
     if (routing) lines.push(`Роли по плану задачи · профиль ${preset.name}`);
     for (const kind of kinds) {
-      const choose = (risk: string[]) =>
-        select({ kind, risk }, false, settings?.roles).agent;
-      const normal = choose([]),
-        elevated = choose(["risk"]);
-      const line = `  ${labels[kind]} → ${normal}${normal === elevated ? "" : ` (риск → ${elevated})`}`;
+      const { label, agent: normal } = stage(kind);
+      const elevated = stage(kind, ["risk"]).agent;
+      const line = `  ${label} → ${normal}${normal === elevated ? "" : ` (риск → ${elevated})`}`;
       if (["lookup", "mechanical", "diagnosis", "fix"].includes(kind))
         details.push(line);
       else lines.push(line);

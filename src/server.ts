@@ -33,6 +33,7 @@ import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
 import { progressSource, readTaskProgress } from "./task-progress"
 import { assignmentStore, readerFor } from "./progress/narta.ts"
+import { collectMonitor } from "./progress/source.ts"
 import {
   looksLikeQuestion,
   recordGateFailure,
@@ -94,12 +95,15 @@ export default Plugin.define({
     await ctx.tool.hook("execute.after", assignments.observe)
     await ctx.rpc.register(Progress, {
       snapshot: async (input) => {
-        const { sessionID, feature, links } = input as { sessionID: string; feature?: string; links?: string[] }
+        const { sessionID, feature, links, monitor } = input as {
+          sessionID: string; feature?: string; links?: string[]; monitor?: boolean
+        }
         if (feature !== undefined && !/^\d{3}$/.test(feature)) return { progress: null }
         let session = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!session || (projectID ? session.projectID !== projectID : session.location?.directory !== root)) {
           return { progress: null }
         }
+        const current = session
         while (session.parentID) {
           const parent = await ctx.session.get({ sessionID: session.parentID }).catch(() => undefined)
           if (!parent || (projectID ? parent.projectID !== projectID : parent.location?.directory !== root)) {
@@ -110,10 +114,13 @@ export default Plugin.define({
         const directory = session.location?.directory ?? root
         const source = progressSource(directory)
         const cards = await assignments.snapshot(sessionID, source.runs, links, source.usage)
-        if (cards.length) return { progress: null, assignments: cards }
-        if (session.id !== sessionID && source.runs.some(run => run.coordinator === session.id && run.narta))
-          return { progress: null }
-        return { progress: readTaskProgress(directory, session.id, feature, source) }
+        const delegated = session.id !== sessionID && source.runs.some(run => run.coordinator === session.id && run.narta)
+        const progress = cards.length || delegated ? null : readTaskProgress(directory, session.id, feature, source)
+        return {
+          progress, ...(cards.length ? { assignments: cards } : {}),
+          ...(monitor ? { monitor: await collectMonitor(current, source, cards, progress, root,
+            query => ctx.session.list(query), usage?.monitor, main) } : {}),
+        }
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {

@@ -1,6 +1,9 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { createResource, createSignal, For, Show } from "solid-js"
 import { NartaTasks } from "./progress/tasks"
+import { Monitor } from "./progress/panel"
+import type { Row } from "./progress/monitor"
+import type { View } from "./progress/navigation"
 import type { Assignment } from "./progress/narta"
 import { Progress } from "./progress-rpc"
 import { watchUpdateForms } from "./permissions/update-forms.tsx"
@@ -14,6 +17,7 @@ type ProgressSnapshot = {
   sessionID: string
   progress: TaskProgress | null
   assignments?: Assignment[]
+  monitor?: Row[]
   error: boolean
   directory?: string
 }
@@ -80,25 +84,50 @@ export default Plugin.define({
       return route.type === "session" ? route.sessionID : undefined
     }
     const selected = new Map<string, string>()
+    const [views, setViews] = createSignal(new Map<string, View>())
+    const offsets = new Map<string, NonNullable<View["scroll"]>>()
+    const view = (session: string): View => {
+      if (!offsets.has(session)) offsets.set(session, new Map())
+      return { scroll: offsets.get(session), expanded: new Map(), ...views().get(session) }
+    }
+    const saveView = (session: string, state: View) => setViews(old => new Map(old).set(session, state))
     const links = new Map<string, Set<string>>()
     const [choices, setChoices] = createSignal(new Map<string, { id: string; expanded: boolean }>())
-    const select = (session: string, id: string, expanded: boolean) =>
+    const select = (session: string, id: string, expanded: boolean) => {
+      const cursor = `task:${id}`
+      saveView(session, { cursor, expanded: new Map(view(session).expanded).set("tasks", true).set(cursor, expanded) })
       setChoices(old => new Map(old).set(session, { id, expanded }))
+    }
     const cards = (session: string) => snapshot.latest?.sessionID === session ? snapshot.latest.assignments : undefined
+    function mode(full: boolean) {
+      const session = activeSession()
+      if (!session) return
+      const items = cards(session)
+      const id = items?.find(x => view(session).cursor?.startsWith(`task:${x.id}`))?.id ??
+        choices().get(session)?.id ?? items?.find(x => x.card?.status === "in_progress")?.id ?? items?.[0]?.id
+      const expanded = new Map<string, boolean>([["session", full], ["tasks", true], ["agents", true]])
+      if (id) {
+        expanded.set(`task:${id}`, full)
+        setChoices(old => new Map(old).set(session, { id, expanded: full }))
+      }
+      saveView(session, { expanded, cursor: id ? `task:${id}` : "tasks" })
+    }
     const [snapshot, { refetch }] = createResource<ProgressSnapshot, string>(activeSession, async (sessionID, previous) => {
       const owner = context.data.session.root(sessionID)
       const location = (owner && context.data.session.get(owner)?.location) ||
         context.data.session.get(sessionID)?.location || context.location
       try {
         const result = await context.client.rpc(Progress).snapshot(
-          { sessionID, feature: selected.get(sessionID), links: [...(links.get(sessionID) ?? [])] },
+          { sessionID, feature: selected.get(sessionID), links: [...(links.get(sessionID) ?? [])],
+            monitor: context.ui.panel.current()?.name === "muagba.progress" },
           { location, signal: AbortSignal.timeout(8_000) },
-        ) as Pick<ProgressSnapshot, "progress" | "assignments">
+        ) as Pick<ProgressSnapshot, "progress" | "assignments" | "monitor">
         return { sessionID, ...result, error: false, directory: location?.directory }
       } catch {
         const last = previous.value
         return { sessionID, progress: last?.sessionID === sessionID ? last.progress : null,
           assignments: last?.sessionID === sessionID ? last.assignments : undefined,
+          monitor: last?.sessionID === sessionID ? last.monitor : undefined,
           error: true, directory: location?.directory }
       }
     })
@@ -109,21 +138,37 @@ export default Plugin.define({
     const refresh = setInterval(() => {
       if (activeSession() && !snapshot.loading) void refetch()
     }, 3_000)
+    let pending: ReturnType<typeof setTimeout>
+    const unsubscribe = context.data.on("session.usage.updated", event => {
+      const panel = context.ui.panel.current()
+      if (!panel || pending || !context.data.session.family(panel.sessionID).includes(event.data.sessionID)) return
+      pending = setTimeout(() => {
+        pending = undefined
+        if (!snapshot.loading && activeSession() === panel.sessionID) void refetch()
+      }, 750)
+    })
 
     context.ui.slot({
       prepend: "sidebar.content",
       render: (sidebar) => (
+        <box flexDirection="column">
+        <box onMouseDown={() => { context.ui.panel.open("muagba.progress"); void refetch() }}>
+          <text>{`MUAGBA · активны ${context.data.session.family(sidebar.sessionID)
+            .filter(id => context.data.session.status(id) === "running").length} · /progress`}</text>
+        </box>
         <Show when={progress(sidebar.sessionID)} fallback={
           <Show when={cards(sidebar.sessionID)?.length}>
             <NartaTasks sidebar items={cards(sidebar.sessionID)} selected={choices().get(sidebar.sessionID)?.id}
               error={snapshot.latest?.error} select={id => {
                 select(sidebar.sessionID, id, true)
                 context.ui.panel.open("muagba.progress")
+                void refetch()
               }} />
           </Show>
         }>
           {(data) => <TaskList progress={data()} compact={compact()} sidebar />}
         </Show>
+        </box>
       ),
     })
 
@@ -131,6 +176,14 @@ export default Plugin.define({
       append: "session.panel",
       render: (panel) => (
         <Show when={panel.name === "muagba.progress"}>
+          <Show keyed when={snapshot.latest?.sessionID === panel.sessionID && snapshot.latest?.monitor?.length && panel.sessionID}>
+            {session => (
+            <Monitor rows={snapshot.latest.monitor} width={panel.width} focused={panel.focused}
+              focus={() => panel.focus()} error={snapshot.latest.error}
+              view={view(session)} update={v => saveView(session, v)} />
+            )}
+          </Show>
+          <Show when={snapshot.latest?.sessionID !== panel.sessionID || !snapshot.latest?.monitor?.length}>
           <scrollbox flexGrow={1} paddingLeft={1}>
             <Show when={snapshot.latest?.error}>
               <text wrapMode="word">Не удалось обновить задачи Muagba. Повторяю запрос…</text>
@@ -152,6 +205,7 @@ export default Plugin.define({
             </Show>
             </Show>
           </scrollbox>
+          </Show>
         </Show>
       ),
     })
@@ -181,9 +235,7 @@ export default Plugin.define({
             const value = String(input ?? "").trim()
             if (value === "compact" || value === "full") {
               await update((draft) => { draft.compact = value === "compact" })
-              const session = activeSession()
-              const choice = choices().get(session)
-              if (choice) select(session, choice.id, value === "full")
+              mode(value === "full")
               return
             }
             if (value === "off") {
@@ -212,8 +264,8 @@ export default Plugin.define({
             }
             if (task) select(sessionID, task.id, true)
             if (value === "auto") selected.delete(sessionID)
-            void refetch()
             context.ui.panel.open("muagba.progress")
+            void refetch()
           },
         },
         {
@@ -222,10 +274,11 @@ export default Plugin.define({
           group: "MUAGBA",
           run: async () => {
             await update((draft) => { draft.compact = !draft.compact })
+            mode(!compact())
           },
         },
       ],
     }))
-    return () => { stopForms(); clearInterval(refresh) }
+    return () => { unsubscribe(); clearTimeout(pending); stopForms(); clearInterval(refresh) }
   },
 })

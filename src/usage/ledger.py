@@ -171,6 +171,12 @@ def dispatch(db: sqlite3.Connection, request: dict) -> dict | str:
             return prepare(db, request["model"], request.get("catalog", {}), config)
     if action == "append":
         return append(db, request["rows"], config)
+    if action == "monitor":
+        from reports import _valid
+
+        wanted = set(request["sessions"])
+        rows = read_calls(db, request["rows"], {"from": request["from"]})
+        return {"calls": [row for row in rows if _valid(row) and row.get("sessionID") in wanted]}
     if action == "report":
         from reports import report
 
