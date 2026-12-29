@@ -471,7 +471,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         const a = w?.attempt
         const d = a?.dispatches?.at(-1)
         if (!w || !a || a !== current(w.step) || a.status !== "running" || a.gateClaim || !d || d.id !== id) return false
-        if (w.run.stopped && (observation === undefined || a.observation !== observation)) return false
+        if (w.run.stopped && w.run.managed && (observation === undefined || a.observation !== observation)) return false
         if (!result) {
           a.reason = "reconciliation-required"
           return false
