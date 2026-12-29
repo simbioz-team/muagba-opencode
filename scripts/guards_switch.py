@@ -308,12 +308,18 @@ def main() -> int:
             return 2
         sys.argv[1:] = [match[1]]
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["off", "on", "status", "notice"])
+    ap.add_argument("cmd", choices=["off", "on", "status", "notice", "verify-off"])
     ap.add_argument("--cwd", default=os.getcwd())
     a = ap.parse_args()
     if a.cmd == "notice":
         return cmd_notice()
     cwd = Path(a.cwd).resolve()
+    if a.cmd == "verify-off":
+        original = sys.stdin.buffer.read()
+        if not is_off(cwd) or render_rules(cwd, original, True, False) != original:
+            return 1
+        sys.stdout.buffer.write(render_rules(cwd, original, False, False))
+        return 0
     if a.cmd == "status":
         return cmd_status(cwd)
     common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")

@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { guardsOff } from "../config.ts"
+import { execFileSync } from "node:child_process"
+import { guardsOff, PLUGIN_ROOT } from "../config.ts"
 import { parseConfiguration, validateConfiguration, planConfigurationUpdate, writeOverrideValue, type ConfigurationProposal } from "../configuration/index.ts"
 import { readGeneralConfiguration } from "../configuration/general.ts"
 import { installedPolicyDir, connectionPolicyDir, legacyMcpPolicyDir, profileFallback, type ProfileMode } from "./connection-rules.ts"
 import { loadLayers } from "./layers.ts"
 import layerSchema from "./layers.schema.json" with { type: "json" }
 import connectionSchema from "./connection-rules.schema.json" with { type: "json" }
-import { disabledView, installedRules, jsonRows, legacyMcpRemovals } from "./update-jsonc.ts"
+import { installedRules, jsonRows, legacyMcpRemovals } from "./update-jsonc.ts"
 import { yamlRows, entries } from "./update-yaml.ts"
 import { available, changed, formatRows, row, safePlanLine, SelectionError, subjectKey, previewRemovals, type Row, type History, type Part } from "./update-rows.ts"
 import profileSchema from "./launch-profile.schema.json" with { type: "json" }
@@ -112,6 +113,7 @@ function removals(supply:Supply) {
 // Include project and personal overrides in the approval, never in the report.
 function context(root:string,paths=new Set<string>()) {
   const digest = createHash("sha256")
+  digest.update(guardsOff(root)?"off":"on")
   function visit(path:string) {
     const file = join(root,path)
     const info = lstatSync(file,{throwIfNoEntry:false})
@@ -142,6 +144,7 @@ function layer(text:string, path:string) {
 
 // A reset is never inferred from an upgrade, even on first installation.
 export function resetPlan(root:string,supply:Supply,linked=false) {
+  if (guardsOff(root)) throw new SelectionError("Восстановление разрешений доступно после guards on.")
   const raw=readSafe(root,stateKey)
   const saved:State=raw===null?{auto:false}:JSON.parse(raw)
   const paths=new Set<string>()
@@ -227,6 +230,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     if (!saved.undo) conflicts.push("Нет обновления для отката")
     else {
       for (const item of saved.undo.changes) {
+        if (item.path===config && guardsOff(root)) conflicts.push(`${config}: откат доступен после guards on`)
         const current = readSafeImage(root,item.path)
         const expectedMode = item.after === null ? undefined : item.targetMode ?? item.expectedMode
         if (current.text !== item.after || (expectedMode !== undefined && current.mode !== expectedMode))
@@ -251,9 +255,13 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       files:{...previous?.files},preserved:{...previous?.preserved},rules:activeTemplate(root,supply.template)}
     try {
       if (before === null) throw new Error()
-      if (before.includes("// MUAGBA-OFF ") && guardsOff(root)) {
+      if (guardsOff(root)) {
         const baseline = previous?.fingerprint || undefined
-        const enabled = disabledView(before,supply.template,baseline)
+        // Verify inherited rules with the switcher; never write the enabled view.
+        const enabled = execFileSync("python3",["-B",join(PLUGIN_ROOT,"scripts/guards_switch.py"),"verify-off","--cwd",root],
+          {input:before,encoding:"utf8",stdio:["pipe","pipe","pipe"],timeout:10000})
+        if (!before.includes("// MUAGBA-OFF ")) throw new Error()
+        installedRules(enabled,supply.template,baseline)
         const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
         if (view.rows.some(r=>changed(r) && !declined(r)))
           block(config,"обновление правил отложено до включения ограничений (guards on)")

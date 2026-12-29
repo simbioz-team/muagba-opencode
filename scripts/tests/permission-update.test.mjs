@@ -628,6 +628,8 @@ test("guards off: repeated checks preserve the disabled file and still detect ed
   assert.ok(updatePlan(root,newer).conflicts.some(c=>c.includes("отложено")))
   write("opencode.jsonc",disabled.replace("// MUAGBA-OFF ",""))
   assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+  write("opencode.jsonc",original)
+  assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
   write("opencode.jsonc",disabled.replace('"action"', '"changed"'))
   assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
   write("opencode.jsonc",disabled)
@@ -638,6 +640,12 @@ test("guards off: repeated checks preserve the disabled file and still detect ed
 
 test("disabled update preserves local and inherited rules and previously declined changes",t=>{
   const {root,write,supply}=fixture(t)
+  const configHome=process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME=join(root,"isolated")
+  t.after(()=>{
+    if (configHome===undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME=configHome
+  })
   execFileSync("git",["init","-q"],{cwd:root})
   const personal=["allow","ask","deny"].map((effect,i)=>({action:"shell",resource:`custom-${i}`,effect}))
   write("opencode.jsonc",renderPermissions(JSON.stringify({permissions:personal}),readPermissionRules(supply.template),[]))
@@ -651,16 +659,42 @@ test("disabled update preserves local and inherited rules and previously decline
     {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
   const disabled=readSafe(root,"opencode.jsonc")
   assert.deepEqual(readPermissionRules(disabled),personal)
-  const inherited='\n{"action": "read", "resource": "*.env", "effect": "ask"}, // MUAGBA-INHERITED\n'
-  for (const header of ["",inherited.repeat(73)]) {
-    const data=disabled.replace(/"permissions":\s*\[/,"$&"+header)
-    if (header) assert.notEqual(data,disabled)
-    write("opencode.jsonc",data)
+  const inherited=Array.from({length:73},(_,i)=>({action:"fixture",resource:`rule-${i}`,effect:"ask"}))
+  for (const parent of [false,true]) {
+    if (parent) {
+      write("../opencode.jsonc",renderPermissions('{"permissions":[]}',inherited,[]))
+      execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),"off"],
+        {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+    }
+    const data=readSafe(root,"opencode.jsonc")
+    if (parent) assert.equal(data.match(/MUAGBA-INHERITED/g)?.length,73)
     const p=updatePlan(root,newer)
     assert.deepEqual(p.conflicts,[])
     assert.equal(p.pending,false)
     assert.equal(readSafe(root,"opencode.jsonc"),data)
+    if (parent) {
+      const tampered=data.replace('"effect": "allow"','"effect": "ask"')
+      assert.notEqual(tampered,data)
+      write("opencode.jsonc",tampered)
+      assert.ok(updatePlan(root,newer).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+    }
   }
+})
+
+test("an inherited-only disabled checkout cannot acquire active MUAGBA rules",t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  write("../opencode.jsonc",renderPermissions('{"permissions":[]}',[{action:"fixture",resource:"*",effect:"ask"}],[]))
+  write("opencode.jsonc",'{"permissions":[]}')
+  execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),"off"],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  const before=readSafe(root,"opencode.jsonc")
+  assert.match(before,/MUAGBA-INHERITED/)
+  assert.doesNotMatch(before,/MUAGBA-OFF/)
+  const p=updatePlan(root,supply)
+  assert.ok(!p.display().some(r=>r.path==="opencode.jsonc" && available(r)))
+  p.commit(false,new Set(p.display().filter(available)))
+  assert.equal(readSafe(root,"opencode.jsonc"),before)
 })
 
 test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{

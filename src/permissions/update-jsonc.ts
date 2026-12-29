@@ -207,28 +207,6 @@ export function legacyMcpRemovals(path:string,text:string,remove:Set<string>) {
   return {rows:rows.filter(changed),render}
 }
 
-// Reconstruct the switcher's view for comparison only. Inherited entries
-// precede the array contents; user rules between generated blocks stay live.
-export function disabledView(text:string,template:string,known?:string) {
-  const {array,content} = inspect(text)
-  const inherited = /\r?\n\{"action": "(?:[^"\\\r\n]|\\.)*", "resource": "(?:[^"\\\r\n]|\\.)*", "effect": "(?:ask|allow|deny)"\}, \/\/ MUAGBA-INHERITED\r?\n/y
-  let start = 0
-  while (inherited.test(content)) start = inherited.lastIndex
-  const body = content.slice(start)
-  const restored = body.replace(/^\/\/ MUAGBA-OFF (?=[ \t]*\{)/gm,"")
-  if (restored === body) return conflict()
-  const enabled = text.slice(0,array.start)+restored+text.slice(array.end)
-  const {sections,overridesRanges} = plan(enabled,template,known)
-  const ranges = [...sections,...(overridesRanges ?? []).filter(r=>r.name==="Подключения")]
-  let expected = enabled
-  for (const {start,end} of ranges.sort((a,b)=>b.start-a.start)) {
-    const disabled = enabled.slice(start,end).replace(/^(?=[ \t]*\{)/gm,"// MUAGBA-OFF ")
-    expected = expected.slice(0,start)+disabled+expected.slice(end)
-  }
-  if (expected !== text.slice(0,array.start)+body+text.slice(array.end)) return conflict()
-  return enabled
-}
-
 export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[],remove=new Set<string>()) {
   const document = permissionDocument(text)
   // A layers-only update stores the fallback guard, not a JSONC baseline.
