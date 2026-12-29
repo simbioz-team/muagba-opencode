@@ -290,7 +290,7 @@ def check_night(project, request):
 
 
 @contextmanager
-def serve(project, root, mode, *, register=False, bin_dir=None):
+def serve(project, root, mode, *, register=False, bin_dir=None, environment=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -302,6 +302,7 @@ def serve(project, root, mode, *, register=False, bin_dir=None):
                HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root.parent / "data"),
                XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
                OPENCODE_PASSWORD="local-permission-test-only", MUAGBA_MODE=mode)
+    env.update(environment or {})
     authentication = base64.b64encode(f"opencode:{env['OPENCODE_PASSWORD']}".encode()).decode()
 
     def request(method, path, body=None):

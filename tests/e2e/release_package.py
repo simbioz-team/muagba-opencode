@@ -7,24 +7,31 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import sqlite3
 import subprocess
 import tempfile
 import threading
 from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import monotonic
 from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+LIVE = runpy.run_path(str(ROOT / "scripts/tests/live-connection-permissions.py"))
+SERVE, WAIT = LIVE["serve"], LIVE["wait"]
 PACKAGE = "muagba-opencode"
 BASELINE = "v0.6.1"
 BASELINE_COMMIT = "5bd338d8b93b09409899458111a0fc4b22d9efb6"
 CONFIGURED = "v0.7.0"
 CONFIGURED_COMMIT = "e85397936d1d91d36fa9ad8b91311e744b099462"
+PREVIOUS = "v0.8.0"
+PREVIOUS_COMMIT = "51251a58984ff73001cc6fea52b7ca168a38b08a"
 OPENCODE_VERSION = "2.6.7"
 SETUP = "muagba_setup_configuration"
+UPDATE = "muagba-base/permissions-update"
 POLICY = ".opencode/permissions.json"
 USER_FILE = "user-note.txt"
 USER_TEXT = "User-edited note: keep me through the release update."
@@ -151,16 +158,60 @@ def provider(steps):
         require(completed == list(range(len(steps) + 1)), f"Incomplete provider dialogue: {completed}")
 
 
-def session(env, project, plugin, steps, phase):
-    start = monotonic()
-    runtime_root = project / (".opencode" if (project / ".opencode").is_dir() else ".claude") / "muagba-root"
-    with provider(steps) as endpoint:
-        # Use the same tracked provider config through the lifecycle; only the
-        # plugin source changes at upgrade, and Git restores it on rollback.
-        run(env | {"FIXTURE_ENDPOINT": endpoint}, project,
-            "opencode", "run", "--standalone", "--auto", phase, timeout=50)
+@contextmanager
+def live_project(env, project, phase):
+    with tempfile.TemporaryDirectory(prefix="opencode-", dir=project.parent) as directory:
+        with SERVE(project, Path(directory) / "service", "day", environment=env) as api:
+            sid = api("POST", "session", {"title": phase, "location": {"directory": str(project)}})["id"]
+            yield api, sid
+
+
+def update_form(api, sid, title):
+    path = f"session/{sid}/form"
+    form, = WAIT(lambda: api("GET", path), title)
+    require(form["title"] == title and form["metadata"]["muagbaPermissionPlan"],
+            f"Unexpected update form: {form}")
+    return form
+
+
+def answer_form(api, sid, form, decision):
+    api("POST", f"session/{sid}/form/{form['id']}/reply", {"answer": {"decision": decision}})
+
+
+def plugin_root_marker(project):
+    config_directory = ".opencode" if (project / ".opencode").is_dir() else ".claude"
+    return project / config_directory / "muagba-root"
+
+
+def verify_plugin(runtime_root, plugin, phase):
     require(Path(runtime_root.read_text(encoding="utf-8").strip()).resolve() == plugin,
             f"{phase}: OpenCode did not load the expected npm installation {plugin}")
+
+
+def session(env, project, plugin, steps, phase, *, dismiss_update=False):
+    start = monotonic()
+    runtime_root = plugin_root_marker(project)
+    with provider(steps) as endpoint:
+        model_env = env | {"FIXTURE_ENDPOINT": endpoint}
+        # Use the same tracked provider config through the lifecycle; only the
+        # plugin source changes at upgrade, and Git restores it on rollback.
+        if dismiss_update:
+            with live_project(model_env, project, phase) as (api, sid):
+                # Settle the update notice before starting the fixture dialogue.
+                # A notice inserted during generation can restart the model turn.
+                with ThreadPoolExecutor() as pool:
+                    pending = pool.submit(api, "POST", f"session/{sid}/command",
+                                          {"name": UPDATE, "text": "offer"})
+                    form = update_form(api, sid, "Обновить управляемые файлы проекта?")
+                    answer_form(api, sid, form, "cancel")
+                    pending.result()
+                WAIT(lambda: "Обновление не применено." in json.dumps(
+                    api("GET", f"session/{sid}/inbox"), ensure_ascii=False), "cancelled update notice")
+                api("POST", f"session/{sid}/prompt", {"text": phase})
+                api("POST", f"experimental/session/{sid}/wait")
+        else:
+            run(model_env, project, "opencode", "run", "--standalone", "--auto", phase, timeout=50)
+    verify_plugin(runtime_root, plugin, phase)
     print(f"PASS {phase} ({monotonic() - start:.1f}s)", flush=True)
 
 
@@ -199,6 +250,12 @@ def check_configuration(env, project, plugin, version, *, fresh=False):
         require("defaults/config.yaml" in (config / "config.yaml").read_text(encoding="utf-8"),
                 "Project config does not link to local defaults")
     run(env, project, "git", "check-ignore", ".muagba/local/demo.yaml")
+
+
+def check_empty_profile(env, project):
+    plan = json.loads(run(env, project, "./.opencode/check.sh", "--explain-json", timeout=60))
+    require(plan["status"] == "not_configured" and plan["event"] == "manual" and not plan["checks"],
+            f"The package did not install a portable empty checks profile: {plan}")
 
 
 def git(env, project, *args):
@@ -296,7 +353,7 @@ def configured_upgrade(env, root, candidate, version, clean_project):
     expected = json.dumps(read_json(manifest), separators=(",", ":"))
     report = ("muagba_cost", {"format": "detail", "until": 2}, "legacy-release-call")
     session(env, project, candidate, [(SETUP, {}, expected), *checks, report],
-            f"Upgrade from {CONFIGURED} to npm {version}")
+            f"Upgrade from {CONFIGURED} to npm {version}", dismiss_update=True)
     preserved()
     require(manifest.read_bytes() == migrated_manifest, "Upgrade rewrote the reviewed manifest")
     check_configuration(env, project, candidate, version)
@@ -311,6 +368,88 @@ def configured_upgrade(env, root, candidate, version, clean_project):
     check_configuration(env, project, baseline, CONFIGURED[1:], fresh=True)
     require(len(journal.read_bytes()) > len(history[journal]), "Rollback did not resume journaling")
     require(recorded_calls(database) == calls, "Rollback changed candidate SQLite calls")
+
+
+def previous_release_upgrade(env, root, candidate, version):
+    baseline = released_package(env, root, "previous", PREVIOUS, PREVIOUS_COMMIT)
+    project = root / "previous-project"
+    git(env, root, "init", "-q", project)
+    configure(project, baseline)
+    (project / ".opencode").mkdir()
+    session(env, project, baseline, [(SETUP, {}, PREVIOUS[1:])], f"Initialize {PREVIOUS}")
+    check_configuration(env, project, baseline, PREVIOUS[1:], fresh=True)
+    config = project / ".muagba"
+    manifest = config / "manifest.json"
+    with (config / "config.yaml").open("a", encoding="utf-8") as settings:
+        settings.write("\n# Preserve this project customization.\n")
+    local = config / "local/demo.yaml"
+    local.parent.mkdir(exist_ok=True)
+    local.write_text("# Private settings\n", encoding="utf-8")
+    preserved = {path: path.read_bytes() for path in (config / "config.yaml", local)}
+    before_manifest = manifest.read_bytes()
+    launcher = project / ".opencode/check.sh"
+    resolver = project / ".opencode/plugin-root"
+    before_resolver = resolver.read_bytes()
+    require(not launcher.exists(), f"{PREVIOUS} already has the planner launcher")
+
+    def profile_update(*args):
+        return json.loads(run(env, candidate, candidate / ".venv/bin/python", "-B", "-m",
+                              "src.checks.update", "--project", project, *args))
+
+    configure(project, candidate)
+    before_config = (project / "opencode.jsonc").read_bytes()
+    runtime_root = plugin_root_marker(project)
+    with live_project(env, project, f"Upgrade from {PREVIOUS}") as (api, sid), ThreadPoolExecutor() as pool:
+        command = f"session/{sid}/command"
+        request = pool.submit(api, "POST", command, {"name": UPDATE, "text": ""})
+        form = update_form(api, sid, "Обновить управляемые файлы проекта?")
+        verify_plugin(runtime_root, candidate, "Upgrade candidate")
+        plan = form["metadata"]["muagbaPermissionPlan"]
+        require(any(line.startswith("[БЛОК]") and ".opencode/check.sh ·" in line
+                    and "резолвер" in line for line in plan.splitlines()),
+                "The update did not explain why the old resolver prevented automatic planner installation")
+        require(manifest.read_bytes() == before_manifest and not launcher.exists(),
+                "Package swap wrote the planned configuration before consent")
+        answer_form(api, sid, form, "apply")
+        request.result()
+        check_configuration(env, project, candidate, version)
+        require(not launcher.exists(), "The blocked launcher was installed by the common update")
+        require(local.read_bytes() == preserved[local], "Upgrade changed local settings")
+        require(b"# Preserve this project customization.\n" in (config / "config.yaml").read_bytes(),
+                "Upgrade removed the project comment")
+
+        updated_manifest = manifest.read_bytes()
+        run(env, candidate, "uv", "sync", "--locked", "--no-dev", timeout=60)
+        preview = profile_update("preview")
+        require(preview["operation"] == "transition" and not launcher.exists(),
+                "Checks preview did not preserve the current project")
+        result = profile_update("apply", "--confirm", preview["approval"])
+        require(result["status"] == "applied", f"Checks transition did not apply: {result}")
+        check_empty_profile(env, project)
+        print(f"PASS update from {PREVIOUS} and approved checks transition to npm {version}", flush=True)
+
+        preview = profile_update("preview-rollback")
+        result = profile_update("rollback", "--confirm", preview["approval"])
+        require(result["status"] == "rolled_back" and not launcher.exists()
+                and manifest.read_bytes() == updated_manifest,
+                "Checks rollback did not restore the common update state")
+
+        request = pool.submit(api, "POST", command, {"name": UPDATE, "text": "rollback"})
+        form = update_form(api, sid, "Откатить обновление MUAGBA?")
+        answer_form(api, sid, form, "apply")
+        request.result()
+    require(manifest.read_bytes() == before_manifest and not launcher.exists(),
+            "Rollback did not restore the manifest and launcher state")
+    require(resolver.read_bytes() == before_resolver, "Rollback did not restore the previous resolver")
+    require((project / "opencode.jsonc").read_bytes() == before_config,
+            "Rollback did not restore the previous OpenCode configuration")
+    for path, contents in preserved.items():
+        require(path.read_bytes() == contents, f"Rollback did not restore {path}")
+    configure(project, baseline)
+    session(env, project, baseline, [("read", {"path": str(manifest)}, PREVIOUS[1:])],
+            f"Return to {PREVIOUS}")
+    check_configuration(env, project, baseline, PREVIOUS[1:], fresh=True)
+    print(f"PASS rollback to {PREVIOUS}", flush=True)
 
 
 def main():
@@ -340,11 +479,10 @@ def main():
         configure(clean, candidate)
         setup = (SETUP, {}, version)
         require(not (clean / ".muagba").exists(), "Install fixture is not clean")
-        session(env, clean, candidate, [setup], "Clean project: initialize from npm candidate")
+        session(env, clean, candidate, [setup], "Clean project: initialize from npm candidate",
+                dismiss_update=True)
         check_configuration(env, clean, candidate, version, fresh=True)
-        plan = json.loads(run(env, clean, "./.opencode/check.sh", "--explain-json", timeout=60))
-        require(plan["status"] == "not_configured" and plan["event"] == "manual" and not plan["checks"],
-                f"Clean package did not install a portable empty checks profile: {plan}")
+        check_empty_profile(env, clean)
 
         baseline = released_package(env, root, "baseline", BASELINE, BASELINE_COMMIT)
 
@@ -377,22 +515,35 @@ def main():
         git(env, project, "add", "opencode.jsonc", POLICY, USER_FILE, ".opencode/check.sh")
         git(env, project, "commit", "-qm", f"Working project on {BASELINE}")
         configure(project, candidate)
-        session(env, project, candidate, checks, "Existing project: swap package without updating configuration")
+        session(env, project, candidate, checks, "Existing project: swap package without updating configuration",
+                dismiss_update=True)
         check_legacy()
-        require(not manifest.exists(), "Swapping packages implicitly updated project configuration")
-        session(env, project, candidate, [setup, *checks], "Existing project: explicitly update and retain policy")
+        # Equivalent defaults may be registered automatically. They must not
+        # activate orchestration, layered permissions or a new checks launcher.
+        config = project / ".muagba/config.yaml"
+        if config.exists():
+            lines = [line.strip() for line in config.read_text(encoding="utf-8").splitlines()]
+            require(not [line for line in lines if line and not line.startswith("#") and line != "{}"],
+                    "Package swap implicitly activated a new mechanism")
+        for path in (".muagba/permissions/base.yaml", ".muagba/checks"):
+            require(not (project / path).exists(), f"Package swap implicitly installed {path}")
+        session(env, project, candidate, [setup, *checks], "Existing project: explicitly update and retain policy",
+                dismiss_update=True)
         check_legacy()
         check_configuration(env, project, candidate, version)
 
         audit = {p: p.read_bytes() for p in (project / ".opencode/logs/permission-audit").glob("*.jsonl")}
         require(any(audit.values()), "Missing audit log in original project log directory")
         rollback(env, project, baseline, BASELINE)
-        require(not (project / ".muagba").exists(), "Git rollback did not restore legacy configuration")
+        restored = project / ".muagba"
+        require(not (restored.exists() and any(path.name != "runtime" for path in restored.iterdir())),
+                "Git rollback did not restore legacy configuration")
         for path, data in audit.items():
             require(path.read_bytes() == data, "Rollback changed the permission audit")
         session(env, project, baseline, checks, f"Rollback: restored {BASELINE} project and policy")
         check_legacy()
         configured_upgrade(env, root, candidate, version, clean)
+        previous_release_upgrade(env, root, candidate, version)
     print(f"PASS release package install, upgrade and rollback ({monotonic() - start:.1f}s)", flush=True)
 
 
