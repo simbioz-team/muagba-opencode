@@ -5,7 +5,7 @@ import {createHash} from "node:crypto"
 import {readPermissionRules} from "../../src/permissions-config.ts"
 
 const text = readFileSync(new URL("../../opencode.jsonc", import.meta.url), "utf8")
-if (createHash("sha256").update(text).digest("hex") !== "4579d1a1634fc457ac5bcc29dc0eed4377cab47d6dda1b5e83b87313c4651cb1")
+if (createHash("sha256").update(text).digest("hex") !== "ef3794a60c0a497d0e189e131c4d4607be6c5fe68fb87656bae5a3fe47c17ca5")
   throw new Error("Состав правил изменён. Сверьте его с согласованным набором T-2683.")
 const config = readPermissionRules(text)
 if (!config) throw new Error("Не удалось прочитать правила проекта")

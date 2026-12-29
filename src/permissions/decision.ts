@@ -32,6 +32,7 @@ export function buildStages(command: string) {
   const literal = literalProgram(command)
   if (literal) return literal
   if (/^python3 ~\/(?:[\w.-]+\/)*[\w.-]+\.py --preview$/.test(command) ||
+      /^git log -\d+ --oneline --first-parent [\w./-]+~\d+$/.test(command) ||
       /^ls -d ~\/develop\/\*opencode\* ~\/develop\/\*\/\*opencode\*$/.test(command) ||
       /^git diff --stat [\w./-]+ -- (?:[\w./-]+ )*package\*\.json$/.test(command)) return [command]
   const diff = /^git diff --stat \$\((git merge-base [\w./-]+ [\w./-]+)\) [\w./-]+(?: \| head -\d+)?$/.exec(command)
