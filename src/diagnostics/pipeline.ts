@@ -24,6 +24,7 @@ const names: Record<string, string> = {
 };
 type Check = {
   severity: string;
+  kind?: string;
   timeout: number;
   paths?: string[];
   reuse?: boolean;
@@ -100,7 +101,7 @@ function roles(root: string, main: string, report: Report) {
   }
 }
 
-function profile(root: string, report: Report) {
+export function profile(root: string, report: Report) {
   if (mechanisms(root)?.checks === "legacy") {
     report.notes.push(
       ".muagba/config.yaml: mechanisms.checks = legacy. Проверьте состав проверок в .opencode/check.sh.",
