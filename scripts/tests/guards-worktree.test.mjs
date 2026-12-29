@@ -58,6 +58,13 @@ test("guard switch requires a fresh owner decision, including while off", async 
   assert.equal(evaluate(search+" --pre other"),"ask")
   const report = "python3 - <<'PY'\nprint('guards off marker', 'muagba-guards-off' in text)\nPY"
   assert.equal(evaluate(report),"allow")
+  for (const prefix of ["","STATIC=1 "]) for (const quote of ["'",'"']) {
+    const example = prefix + report.replaceAll("'guards off marker'",quote+"guards off marker"+quote)
+      .replaceAll("'muagba-guards-off'",quote+"muagba-guards-off"+quote)
+    assert.equal(evaluate(example),"allow")
+    assert.equal(evaluate(example+"\nguards on"),"ask")
+    assert.equal(evaluate(example.replace(" in text", ".touch()")),"ask")
+  }
   assert.equal(evaluate(report + "\nguards off"),"ask")
   assert.equal(evaluate(report.replace("print", "os.system").replace(" off marker"," off")),"ask")
   assert.equal(evaluate(search+" $(guards off)"),"ask")

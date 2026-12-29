@@ -239,7 +239,7 @@ def batch(mode, work):
 def printed_membership(command, patterns):
     """Only exempt a single literal tested for membership in a printed report."""
     header, _, body = command.partition("\n")
-    match = re.fullmatch(r"python3 - <<'([A-Za-z_]\w*)'", header)
+    match = re.fullmatch(r"(?:STATIC=1 )?python3 - <<'([A-Za-z_][A-Za-z_0-9]*)'", header)
     if not match or "\r" in command:
         return False
     lines = body.removesuffix("\n").split("\n")
@@ -254,11 +254,13 @@ def printed_membership(command, patterns):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"):
             continue
         for arg in node.args:
-            if (isinstance(arg, ast.Compare) and len(arg.ops) == 1 and isinstance(arg.ops[0], ast.In)
+            if not (isinstance(arg, ast.Compare) and len(arg.ops) == 1 and isinstance(arg.ops[0], ast.In)
                     and isinstance(arg.comparators[0], ast.Name) and isinstance(arg.left, ast.Constant)
-                    and isinstance(arg.left.value, str) and matches(patterns, arg.left.value)
-                    and ast.get_source_segment(source, arg.left) == repr(arg.left.value)
-                    and not matches(patterns, command.replace(repr(arg.left.value), "", 1))):
+                    and isinstance(arg.left.value, str) and matches(patterns, arg.left.value)):
+                continue
+            literal = ast.get_source_segment(source, arg.left)
+            if (literal in (f"'{arg.left.value}'", f'"{arg.left.value}"')
+                    and not matches(patterns, command.replace(literal, "", 1))):
                 return True
     return False
 
