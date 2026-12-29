@@ -452,10 +452,21 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
             if (input.action === "status") return json({...run,spending})
             return json({...executionReport(run, input, settings()?.reporting ?? defaultReporting()),spending})
           }
+          if (input.action === "close") {
+            const run = engine.control(input, coordinator, "status", input)
+            if (run.stopped && run.managed && run.epoch === input.epoch && input.evidence?.trim()) {
+              for (const step of run.steps) {
+                const a = step.attempts.at(-1)
+                if (a?.status !== "running" || !a.sessionID || a.gateClaim) continue
+                const info = await getSession(a.sessionID)
+                if (info.time?.idle && !isBusy(info)) await complete(a.sessionID, info)
+              }
+            }
+          }
           if (input.action === "resume") {
             if (input.previousCoordinator) input = {...input, epoch:await recoverCoordinator(input, input.previousCoordinator, coordinator)}
             const run = engine.control(input, coordinator, "status", input)
-            if (run.stopped) throw new Error("Stopped run; use status to reconcile")
+            if (run.stopped) throw new Error("Stopped run; use close with evidence to reconcile")
             for (const s of run.steps) {
               const a = s.attempts.at(-1)
               if (a?.status === "starting") {

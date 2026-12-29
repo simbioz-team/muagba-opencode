@@ -463,6 +463,11 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           d.answerID = result.answer
           d.state = "answered"
           delete a.reason
+          // A stopped run may release a verified worker, but must never start a gate.
+          if (w.run.stopped) {
+            Object.assign(a,{status:"blocked",reason:"run-stopped",ended:Date.now()})
+            return false
+          }
           return true
         }
         if (["failed","interrupted"].includes(result.outcome)) {

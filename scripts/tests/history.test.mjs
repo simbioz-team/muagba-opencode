@@ -18,6 +18,20 @@ const notice = {type:"system",id:"notice",metadata:{notice:"instructions",instru
 const update = {...notice,id:"update",text:'The context under "muagba-journal" changed and supersedes the previous value:\n'+notice.text.replace("154","467")}
 const check = (...middle)=>correlate([user,...middle,answer,idle],[delivery])
 
+test("T-2678: only a standalone Code Mode catalogue update during the dispatch is tolerated",()=>{
+  const key = "core/codemode"
+  const metadata = {notice:"instructions",instructionSources:[key],instructionDelta:{[key]:"a".repeat(64)}}
+  const catalog = {id:"catalog",type:"system",description:"Instructions updated: core/codemode",metadata,
+    text:"Code Mode catalog updated.\n\nAdded or updated tools (replaces any earlier signature):\n- tools.example({\n}): Promise<void>"}
+  assert.deepEqual(check(catalog,notice),success)
+  for (const change of [{type:"user"},{text:"other"},{description:"other"},
+    {metadata:{...metadata,instructionSources:[key,source]}},
+    {metadata:{...metadata,instructionDelta:{[key]:"bad"}}},
+    {metadata:{...metadata,instructionDelta:{...metadata.instructionDelta,other:"b"}}}])
+    assert.equal(check({...catalog,...change}),undefined)
+  assert.equal(correlate([user,answer,catalog,idle],[delivery]),undefined)
+})
+
 test("Q-159: terminal tool failures and journal updates are independent of Narta",()=>{
   for (const prefix of [[],["get_task"],["take_tool_request","take_task","get_task"]]) {
     const calls = prefix.map((name,i)=>({...tools({type:"tool",name:`narta-agent_${name}`,
