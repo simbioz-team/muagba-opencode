@@ -54,7 +54,7 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
   try {
     dir = mkdtempSync(join(realpathSync(tmpdir()), "muagba-trial-"));
     const engine = orchestration(dir);
-    const { settings, routing, preset } = pipelinePlan(root, main);
+    const { settings, routing } = pipelinePlan(root, main);
     const step = {
       id: "job",
       title: "Пробная задача",
@@ -92,7 +92,6 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
         "Не проверено · для пробы исполнителя нужен маршрут и каталог моделей.",
       );
     } else {
-      const limit = settings?.maxAttempts ?? preset?.preset.limits?.attempts;
       for (const run of ["success", "failure", "cancel", "timeout", "budget"]) {
         const s =
           run === "budget"
@@ -157,17 +156,30 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
         }
         if (run === "success") {
           engine.observe(run, run, { outcome: "succeeded", answer: "fixture" });
-          engine.finish(
-            run,
-            "checking",
-            "read-only",
-            "fixture",
-            undefined,
-            run,
-          );
+          const claim = engine.reserveGate(run, run);
+          if (!claim) throw new Error("Missing writer gate");
           check(
-            "Тестовый ответ и результат проверки → принятие",
-            engine.control(s, "owner", "accept", evidence, settings).complete,
+            "Для изменения кода требуется Ready",
+            claim.attempt.route.writer,
+          );
+          // A simulated successful answer has no verified tree. It must not pass.
+          const recorded = engine.rememberGateResult(run, claim.id, {
+            status: "checking",
+            gate: "pass",
+            head: "a".repeat(40),
+          });
+          const published = recorded && engine.publishGateResult(run, claim.id);
+          const attempt = engine.control(s, "owner", "status", {}).steps[0]
+            .attempts[0];
+          check(
+            "Без подтверждённых входов Ready зачёт запрещён",
+            published &&
+              attempt.status === "blocked" &&
+              attempt.gate === "inputs-changed" &&
+              rejects(
+                () => engine.control(s, "owner", "accept", evidence, settings),
+                /Expected current/,
+              ),
           );
         } else {
           engine.observe(run, run, { outcome: "failed" });
@@ -178,29 +190,34 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
               /Expected current/,
             ),
           );
-          const back = engine.control(s, "owner", "rework", evidence, settings);
-          check("Возврат на доработку", back.ready.includes(step.id));
-          if (limit === 1)
-            check("Лимит попыток", rejects(reserve, /Attempt\/resource/));
-          else {
-            check("Повтор разрешён", reserve().attempt.number === 2);
-            engine.patch(s, "owner", step.id, 2, { status: "failed" });
-            if (limit === 2)
-              check(
-                "Лимит попыток",
-                rejects(() => {
-                  engine.control(
-                    s,
-                    "owner",
-                    "rework",
-                    { ...evidence, attempt: 2 },
-                    settings,
-                  );
-                  reserve();
-                }, /Attempt\/resource|rework limit/),
-              );
-            else rows.push("Не проверено · исчерпание лимита попыток");
-          }
+          if (run === "failure")
+            for (let number = 1; number <= 32; number++) {
+              try {
+                const back = engine.control(
+                  s,
+                  "owner",
+                  "rework",
+                  { ...evidence, attempt: number },
+                  settings,
+                );
+                check("Возврат на доработку", back.ready.includes(step.id));
+                const next = reserve().attempt;
+                check("Повтор разрешён", next.number === number + 1);
+                engine.patch(s, "owner", step.id, next.number, {
+                  status: "failed",
+                });
+              } catch (error) {
+                if (!/Attempt\/resource limit|rework limit/.test(String(error)))
+                  throw error;
+                check(
+                  `Лимит попыток или доработок остановил повтор после ${number}`,
+                  true,
+                );
+                break;
+              }
+              if (number === 32)
+                rows.push("Не проверено · лимит выше границы пробного запуска");
+            }
         }
         engine.control(s, "owner", "close", evidence);
       }
@@ -215,6 +232,6 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
   return [
     "Пробная задача · переходы координатора с тестовыми ответами",
     ...new Set(rows),
-    "Не проверено · реальные таймеры, код проекта, Narta, ревью, CI, публикация и деплой.",
+    "Не проверено · успешный Ready на реальном коде, реальные таймеры, Narta, ревью, CI, публикация и деплой.",
   ].join("\n");
 }

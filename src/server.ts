@@ -24,7 +24,7 @@ import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { permissionService } from "./permissions/service.ts"
 import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
 import { registerPipeline } from "./diagnostics/pipeline-command.ts"
-import { readinessNotice } from "./diagnostics/readiness.ts"
+import { startupNotice } from "./diagnostics/readiness.ts"
 import { registerProjectPermissions } from "./project-permission-hooks"
 import { guardShell, policyHook, registerGuardControl } from "./permissions/guard-control.ts"
 import { environmentNames } from "./policy"
@@ -581,8 +581,12 @@ export default Plugin.define({
       }
     }
     const controller = new AbortController()
-    await registerPipeline(ctx,root,main,id=>invalidPolicy || nightMode(id),controller.signal,listModels)
-    const notice = readinessNotice(root,main)
+    await registerPipeline(ctx,root,main,id=>invalidPolicy || nightMode(id),controller.signal,listModels,async()=>{
+      const agents:any=await ctx.agent.list()
+      const list=Array.isArray(agents)?agents:agents?.agents??agents?.data
+      return list.filter((a:any)=>a.mode==="subagent"&&Array.isArray(a.permissions)).map((a:any)=>a.id)
+    })
+    const notice = startupNotice(root,main)
     const showReadiness = async (sessionID:string) => {
       if (controller.signal.aborted || await nightMode(sessionID)) return
       const text = notice()

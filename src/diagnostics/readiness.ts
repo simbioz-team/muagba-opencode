@@ -1,4 +1,14 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+  realpathSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { loadLayers } from "../permissions/layers.ts";
 import { join, relative } from "node:path";
 import { checksConfigurationDefinitions } from "../checks/setup.ts";
 import { generalConfiguration } from "../configuration/general.ts";
@@ -244,6 +254,7 @@ export function readiness(
   main = root,
   models?: CatalogModel[],
   quick = false,
+  activeRoles?: string[],
 ) {
   const facts: Finding[] = [];
   const add = (
@@ -383,7 +394,21 @@ export function readiness(
         "unavailable",
         "Сверьте доступность моделей в OpenCode.",
       );
-    else
+    else {
+      if (!activeRoles)
+        add(
+          roles,
+          "OpenCode",
+          "unavailable",
+          "Активные роли и ограничения запуска не подтверждены.",
+        );
+      const layers = loadLayers(main, "day");
+      add(
+        roles,
+        "Разрешения запуска",
+        "unavailable",
+        "Права целевого рабочего дерева проверяются при назначении.",
+      );
       for (const kind of kinds) {
         try {
           const choice = route(
@@ -394,6 +419,32 @@ export function readiness(
             undefined,
             settings?.roles,
           );
+          if (activeRoles && !activeRoles.includes(choice.agent)) {
+            add(
+              roles,
+              "OpenCode",
+              "defect",
+              `${kind}: проверьте наличие роли ${choice.agent} и её разрешений.`,
+            );
+            continue;
+          }
+          if (choice.writer && layers) {
+            const decision = layers.decide(
+              "bash",
+              "./.opencode/check.sh --ready",
+              choice.agent,
+            );
+            add(
+              roles,
+              decision.source,
+              decision.effect === "deny"
+                ? "defect"
+                : decision.effect === "allow"
+                  ? "ok"
+                  : "unavailable",
+              `${choice.agent} · дневная политика для команды Ready: ${decision.effect}. Сверьте правила роли.`,
+            );
+          }
           add(
             roles,
             routing.source,
@@ -409,6 +460,7 @@ export function readiness(
           );
         }
       }
+    }
   } catch {
     add(
       roles,
@@ -493,8 +545,17 @@ export function renderFindings(facts: Finding[]) {
   return lines.map((l) => l.replace(/[\p{Cc}\p{Cf}`]/gu, " ")).join("\n");
 }
 
-export function readinessNotice(root: string, main = root) {
+export function readinessNotice(root: string, main = root, cache?: string) {
   let previous: Set<string> | undefined;
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const file = cache && join(cache, hash(root) + ".json");
+  if (file)
+    try {
+      const saved = JSON.parse(readFileSync(file, "utf8"));
+      if (Array.isArray(saved)) previous = new Set(saved);
+    } catch {
+      /* First launch or unavailable cache. */
+    }
   return () => {
     try {
       const facts = readiness(root, main, undefined, true);
@@ -504,15 +565,29 @@ export function readinessNotice(root: string, main = root) {
           (f.operation === "Обычная работа" && f.state === "unavailable"),
       );
       const messages = new Set(gaps.map((f) => `${f.operation}: ${f.detail}`));
-      const fresh = [...messages].filter((m) => !previous?.has(m));
+      const fresh = [...messages].filter((m) => !previous?.has(hash(m)));
       const first = !previous;
-      previous = messages;
+      previous = new Set([...messages].map(hash));
+      if (cache && file)
+        try {
+          mkdirSync(cache, { recursive: true, mode: 0o700 });
+          if (realpathSync(cache) === cache) {
+            const temp = file + "." + randomUUID();
+            writeFileSync(temp, JSON.stringify([...previous]), {
+              flag: "wx",
+              mode: 0o600,
+            });
+            renameSync(temp, file);
+          }
+        } catch {
+          /* Keep the in-memory history. */
+        }
       if (!first && !fresh.length) return "";
       return [
         first
           ? "Можно начать с обсуждения проекта и документов."
           : "Новые ограничения проекта:",
-        ...fresh.slice(0, 3),
+        ...fresh,
         "Возможности: /muagba-pipeline ready · Настройки: /muagba-pipeline settings · Пробная задача: /muagba-pipeline trial",
       ]
         .map((s) => s.replace(/[\p{Cc}\p{Cf}`]/gu, " "))
@@ -521,4 +596,11 @@ export function readinessNotice(root: string, main = root) {
       return "";
     }
   };
+}
+export function startupNotice(root: string, main: string) {
+  return readinessNotice(
+    root,
+    main,
+    join(homedir(), ".cache", "muagba", "readiness"),
+  );
 }

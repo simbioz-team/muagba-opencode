@@ -21,6 +21,7 @@ import {
   renderFindings,
 } from "../../src/diagnostics/readiness.ts";
 import { trial } from "../../src/diagnostics/trial.ts";
+import { githubRules } from "../../src/diagnostics/pipeline-git.ts";
 import { renderPipeline } from "../../src/diagnostics/pipeline.ts";
 import { registerPipeline } from "../../src/diagnostics/pipeline-command.ts";
 
@@ -56,12 +57,15 @@ test("Без Git можно работать, повторное уведомл�
   const notice = readinessNotice(root);
   assert.match(notice(), /подключить Git/);
   assert.equal(notice(), "");
+  const cache = project(t).root;
+  assert.match(readinessNotice(root, root, cache)(), /подключить Git/);
+  assert.equal(readinessNotice(root, root, cache)(), "");
   git("init", "-q");
   assert.match(notice(), /delivery/);
   assert.match(renderFindings(readiness(root)), /Добавьте целевой remote/);
 });
 test("Wizard: отложенный Git, автономная работа и явное включение интеграций", (t) => {
-  const { wizard, git } = project(t);
+  const { wizard, git, put } = project(t);
   const stage = (id) => JSON.parse(wizard("--json", "--stage", id)).stages[0];
   wizard("trait", "git=false");
   wizard("trait", "narta=false");
@@ -72,6 +76,25 @@ test("Wizard: отложенный Git, автономная работа и я�
   wizard("trait", "narta=true");
   wizard("trait", "managed=true");
   assert.equal(selected().filter((p) => p.verdict === "fail").length, 2);
+  for (const id of ["managed", "costs", "narta"])
+    assert.throws(() => wizard("confirm", "selected." + id, "--note", "  "));
+  for (const file of [
+    ".muagba/local/permissions.yaml",
+    ".muagba/permissions/roles/implementer.yaml",
+    ".muagba/permissions/night.yaml",
+  ]) {
+    put(file, "deny: []");
+    wizard("confirm", "selected.managed", "--note", "Проверены запреты");
+    assert.equal(
+      selected().find((p) => p.id === "selected.managed").verdict,
+      "ok",
+    );
+    put(file, "allow: []");
+    assert.equal(
+      selected().find((p) => p.id === "selected.managed").verdict,
+      "fail",
+    );
+  }
   git("init", "-q");
   assert.equal(stage("Э0").closed, false);
 });
@@ -164,6 +187,20 @@ test("Пробная задача: запреты, повторы, отмена,
     assert.ok(result.includes(name));
   assert.doesNotMatch(result, /Ошибка|прервана/);
   assert.deepEqual(before(), files);
+  const models = [{ id: "m", providerID: "p", capabilities: { tools: true } }];
+  assert.match(renderFindings(readiness(root, root, models)), /Активные роли/);
+  assert.match(
+    renderFindings(readiness(root, root, models, false, [])),
+    /проверьте наличие роли/,
+  );
+  put(
+    ".opencode/routing.json",
+    JSON.stringify({ version: 1, profiles: { standard: { normal: ["p/m"] } } }),
+  );
+  const standard = trial(root, root, models);
+  assert.match(standard, /Пройдено · Без подтверждённых входов Ready/);
+  assert.match(standard, /остановил повтор после 3/);
+  assert.doesNotMatch(standard, /Ошибка|прервана/);
 });
 test("Доступ к защите, контекст CI и подготовка копии", async (t) => {
   const { root, put, git } = project(t);
@@ -192,6 +229,32 @@ test("Доступ к защите, контекст CI и подготовка 
   });
   assert.match(report, /отказ доступа/);
   assert.match(report, /«tests»/);
+  const partial = await githubRules("org/demo", "develop", async (path) => {
+    if (path.startsWith("rules/")) throw { status: 403 };
+    return {
+      name: "develop",
+      protected: true,
+      protection: { required_status_checks: { contexts: ["basic"] } },
+    };
+  });
+  assert.match(partial, /basic.*неполные данные.*отказ доступа/);
+  for (const target of [
+    "push",
+    "{pull_request: {branches: [main]}}",
+    "{pull_request: {branches: [develop]}}",
+  ]) {
+    put(
+      ".github/workflows/ci.yml",
+      `on: ${target}\njobs: {tests: {steps: []}}`,
+    );
+    const audit = await renderPipeline(
+      root,
+      root,
+      "audit",
+      async () => partial,
+    );
+    assert.equal(audit.includes("«tests»"), !target.includes("develop"));
+  }
   const summary = renderFindings(readiness(root));
   assert.match(summary, /make setup/);
   assert.match(summary, /Права: Файлы отличаются/);
