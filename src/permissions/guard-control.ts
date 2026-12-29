@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path"
 import { whenGuarded } from "../config.ts"
+import { literalProgram } from "./decision.ts"
 
 // Only a standalone switch may use the plugin's fixed entry point.
 export function guardCommand(command: unknown) {
@@ -27,7 +28,7 @@ export function literalSearch(command: string) {
 // A wrapper must not turn a switch into an unattended operation when off.
 // Only exact standalone commands get the dedicated shell and policy path.
 function requestsSwitch(event: any) {
-  const command = event.tool === "shell" ? event.input?.command :
+  let command = event.tool === "shell" ? event.input?.command :
     event.action === "shell" && event.resources?.length === 1 ? event.resources[0] : undefined
   // A single quoted commit message is data. Keep checking wrappers,
   // substitutions and every command with a non-literal tail.
@@ -36,6 +37,9 @@ function requestsSwitch(event: any) {
   if (typeof command === "string" && literalSearch(command)?.startsWith("-") === false &&
       !command.slice(command.lastIndexOf("'") + 1).includes("*"))
     return false
+  // Ignore only a diagnostic label before a membership test in literal stdin.
+  if (typeof command === "string" && literalProgram(command)?.[0] === "python3 -")
+    command = command.replace(/'guards (?:off|on) marker'(?=, *'[\w-]+' in \w+\))/g, "''")
   return typeof command === "string" && (guardCommand(command) ||
     /(?:\bguards|guards_switch\.py)["']?\s+["']?(?:on|off)\b/.test(command))
 }
