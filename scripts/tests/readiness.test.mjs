@@ -132,6 +132,31 @@ test("Параллельные открытия не дублируют сооб
     /подключить Git/,
   );
 });
+test("Два экземпляра с общим кешем сверяют доставку, включая отказ получателя", async (t) => {
+  const { root, git } = project(t);
+  const cache = project(t).root;
+  const a = readinessNotice(root, root, cache);
+  const b = readinessNotice(root, root, cache);
+  const seen = [];
+  const send = async (text) => { seen.push(text); };
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = a(async (text) => {
+    await send(text);
+    started.resolve();
+    await release.promise;
+  });
+  await started.promise;
+  const second = b(send);
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.equal(seen.length, 1);
+  git("init", "-q");
+  await assert.rejects(b(async () => { throw Error("offline"); }), /offline/);
+  assert.match(await a(send), /delivery/);
+  assert.equal(await b(send), "");
+  assert.equal(seen.length, 2);
+});
 test("Wizard: отложенный Git, автономная работа и явное включение интеграций", (t) => {
   const { wizard, git, put } = project(t);
   const stage = (id) => JSON.parse(wizard("--json", "--stage", id)).stages[0];
