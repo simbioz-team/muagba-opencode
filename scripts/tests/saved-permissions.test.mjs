@@ -1,66 +1,36 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {mkdtempSync, readFileSync, statSync, rmSync, existsSync} from "node:fs"
-import {tmpdir} from "node:os"
-import {join} from "node:path"
-import {syncSavedPermissions, watchSavedPermissions} from "../../src/permissions/saved.ts"
+import {migrate,nativeGrant} from "../migrate-unlisted.mjs"
 
-function fixture(t) {
-  const state = mkdtempSync(join(tmpdir(), "saved-"))
-  t.after(() => rmSync(state, {recursive: true, force: true}))
-  const file = join(state, "muagba", "project", "permissions.local.json")
-  const sync = (list, project = "project") =>
-    syncSavedPermissions({permission: {saved: {list}}}, project, state)
-  return {state, file, sync, read: () => JSON.parse(readFileSync(file, "utf8"))}
-}
-
-const rule = {projectID: "project", id: "one", action: "shell", resource: "git status *"}
-test("reconnect with unavailable location marks the last known project stale", async t => {
-  const {state, read} = fixture(t)
-  const handlers = new Map()
-  const client = {
-    location: {get: async () => ({project: {id: "project"}})},
-    permission: {saved: {list: async () => [rule]}},
+const row={id:"psv_123",projectID:"project",action:"muagba_unlisted",resource:"shell:fixturecli *"}
+test("preview and migrate only an explicitly selected project permission",()=>{
+  const rows=[{...row},{...row,id:"psv_456",projectID:"other"},{...row,id:"psv_999",action:"shell",resource:"git version *"}]
+  const api=(method,url,body)=>{
+    if(method==="get") return structuredClone(rows)
+    assert.equal(method,"patch")
+    assert.equal(url,"/api/permission/saved/psv_123")
+    Object.assign(rows[0],body)
   }
-  const stop = watchSavedPermissions({client, data: {on(name, handler) {
-    handlers.set(name, handler)
-    return () => handlers.delete(name)
-  }}}, state)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(read().stale, false)
-  client.location.get = async () => { throw Error("offline") }
-  handlers.get("server.connected")()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(read().stale, true)
-  stop()
-  assert.equal(handlers.size, 0)
+  const proposed={action:"shell",resource:"fixturecli *"}
+  assert.deepEqual(migrate("project",undefined,api),[{id:row.id,proposed}])
+  assert.deepEqual(rows[0],row)
+  assert.throws(()=>migrate("project","psv_456",api))
+  assert.deepEqual(migrate("project",row.id,api),proposed)
+  assert.deepEqual(migrate("project",undefined,api),[])
+  assert.throws(()=>migrate("project",row.id,api))
+  assert.deepEqual(nativeGrant({...row,resource:"tool:fixture_read"}),{action:"fixture_read",resource:"*"})
+  assert.deepEqual(nativeGrant({...row,resource:"tool:muagba_route"}),{action:"muagba_route",resource:"*"})
 })
-test("saved permissions: project isolation, private patterns, revocation and stale API", async t => {
-  const {file, sync, read} = fixture(t)
-  await sync(() => assert.fail(), "../project")
-  assert.equal(existsSync(file), false)
-  await sync(({projectID}) => {
-    assert.equal(projectID, "project")
-    return [rule, rule, {...rule, projectID: "other", id: "foreign"},
-      {...rule, id: "two", resource: "echo secret *"}]
-  })
-  assert.equal(statSync(file).mode & 0o777, 0o600)
-  assert.deepEqual(read().rules, [{id: "one", action: "shell", resource: "git status *"},
-    {id: "two", reason: "private-or-nonportable"}])
-  await sync(() => { throw Error("secret") })
-  assert.deepEqual(read(), {projectID: "project", stale: true, rules: []})
-  await sync(() => [])
-  assert.deepEqual(read(), {projectID: "project", stale: false, rules: []})
+test("private arguments, reserved actions and wildcards never become native grants",()=>{
+  for(const resource of ["shell:*","shell:a secret *","tool:*","tool:edit","tool:shell","tool:muagba_project_operation",
+    "tool:external_directory","tool:read","tool:fixture\n","shell:a *\n"])
+    assert.equal(nativeGrant({...row,resource}),undefined)
+  assert.throws(()=>migrate("../project",undefined,()=>assert.fail()))
+  assert.throws(()=>migrate("global",undefined,()=>assert.fail()))
 })
-
-test("late response cannot restore a revoked approval", async t => {
-  const {sync, read} = fixture(t)
-  let calls = 0
-  await sync(async () => {
-    if (++calls > 1) return []
-    await sync(() => [])
-    return [rule]
-  })
-  assert.deepEqual(read().rules, [])
-  assert.equal(calls, 2)
+test("failed, duplicate or revoked migrations do not recreate approvals",()=>{
+  assert.throws(()=>migrate("project",row.id,()=>[]),/Нет переносимого/)
+  assert.throws(()=>migrate("project",row.id,()=>[row,{...row,...nativeGrant(row)}]),/уже существует/)
+  assert.throws(()=>migrate("project",row.id,()=>[row]),/Проверьте/)
+  assert.throws(()=>migrate("project",row.id,()=>{throw Error("offline")}),/offline/)
 })

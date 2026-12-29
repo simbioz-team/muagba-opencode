@@ -703,6 +703,12 @@ presets:
           await verify("rework",{...submit,evidence:"wrong revision"})
         } else assert.equal((await verify("accept",submit)).complete,true)
       }
+      const local = await verify("report",{summary:{done:"Local review and acceptance",checked:"Same commit"}})
+      assert.equal(local.complete,true)
+      assert.equal(local.narta,undefined)
+      assert.doesNotMatch(local.handoff.summary.checked,/Narta/)
+      assert.deepEqual(local.deliveries.map(d=>d.step),["review","acceptance","acceptance"])
+      assert.ok(local.spending)
       await verify("close")
     } finally {ctx.session.prompt=saved}
   })

@@ -47,8 +47,12 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
     try {
       const configured = existsSync(config)
       const boundary = configured && matchingRule(template, action, resources)
-      if (boundary && boundary.effect === "deny")
-        return {effect:"deny", source:"Шаблон MUAGBA: обязательный запрет", authoritative:true}
+      if (boundary && boundary.effect === "deny") {
+        const guidance = action === "read" ? "защита секретов. Используйте обезличенный образец." :
+          action === "shell" ? "обязательные проверки публикации. Выполните push без отключения проверок." :
+            "обязательное ограничение. Обратитесь к владельцу."
+        return {effect:"deny", source:`Шаблон MUAGBA: ${guidance}`, authoritative:true}
+      }
       const current = (await snapshot()).decision(action, resources)
       const native = configured ? readIntegrationPermissionLayers(readFileSync(config, "utf8")) : undefined
       const cached = native && matchingRule(native.cached, action, resources)

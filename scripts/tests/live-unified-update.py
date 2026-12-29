@@ -40,6 +40,7 @@ def scenario(root, decision):
 
         if decision == "night":
             command("offer")
+            command("reset")
             assert not api("GET", path)
             assert not (project / BASE).exists()
             return
@@ -51,10 +52,11 @@ def scenario(root, decision):
         assert {"apply", "apply_except", "reject", "reject_except", "cancel"} == values
         assert "Предыдущее решение" in plan and "каркас" in plan.lower()
         assert not (project / BASE).exists() and not frame.exists()
-        number = re.search(rf"^\[\+\] (\d+)\. {re.escape(BASE)} · ", plan, re.M)[1]
+        numbers = re.findall(rf"^\[\+\] (\d+)\. {re.escape(BASE)} · ", plan, re.M)
+        assert len(numbers) > 1
         answer = {"decision": decision}
         if decision in ("apply_except", "reject_except"):
-            answer["numbers"] = f"{number}–{number}"
+            answer["numbers"] = f"{numbers[0]}–{numbers[-1]}"
         if decision == "stale":
             document.write_text("# Fixture\n\nEdited while waiting.\n")
             answer["decision"] = "apply"
@@ -75,6 +77,15 @@ def scenario(root, decision):
             assert not frame.exists() and not (project / BASE).exists()
             assert document.read_text() == "# Fixture\n\nProject note.\n"
             command("offer")
+            assert not api("GET", path)
+            for choice in ("cancel", "apply"):
+                ticket = pool.submit(command, "reset")
+                form = WAIT(lambda: api("GET", path), "reset confirmation")[0]
+                assert {o["value"] for o in form["fields"][0]["options"]} == {"cancel", "apply"}
+                api("POST", f"{path}/{form['id']}/reply", {"answer": {"decision": choice}})
+                ticket.result()
+                assert (project / BASE).exists() == (choice == "apply")
+            command("reset")
             assert not api("GET", path)
 
 

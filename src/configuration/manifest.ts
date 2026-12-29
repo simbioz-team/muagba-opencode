@@ -276,6 +276,10 @@ export function planConfigurationUpdate(
     } else if (previous !== null && previous !== defaults) {
       throw new Error(`${basePath}: происхождение существующей базы не подтверждено`)
     }
+    if (previous !== null && !Object.hasOwn(next.schemaVersions,path)) {
+      compatible = false
+      activationDetails.push(`Восстановить регистрацию ${basePath}: совпадает с поставкой. Сохраните базу и манифест одним коммитом.`)
+    }
     const user = readSafe(root, userPath)
     const override = layer(userPath, user ?? "")
     const registeringGeneral = path === "config.yaml" && !Object.hasOwn(current?.schemaVersions ?? {},path)

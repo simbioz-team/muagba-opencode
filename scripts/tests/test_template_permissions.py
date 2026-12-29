@@ -106,7 +106,7 @@ class TemplatePermissionsTests(unittest.TestCase):
         rules = [*self.rules, ("nl *", "deny")]
         self.assertEqual(by_rules("git status; nl -ba README.md", rules)[0], "deny")
 
-    def test_unmatched_step_does_not_hide_later_deny(self):
+    def test_unmatched_step_does_not_hide_later_restriction(self):
         for command in (
             "unlisted-tool; git reset --hard HEAD",
             "unlisted-tool; find . -delete; git reset --hard HEAD",
@@ -114,7 +114,10 @@ class TemplatePermissionsTests(unittest.TestCase):
             "docker version; git push --force origin feature/example",
         ):
             with self.subTest(command=command):
-                self.assertEqual(by_rules(command, self.rules)[0], "deny")
+                self.assertEqual(by_rules(command, self.rules)[0], "ask")
+        for command in ("unlisted-tool; git push --no-verify origin feature/x",
+                        "git status; git push origin --no-verify HEAD"):
+            self.assertEqual(by_rules(command, self.rules)[0], "deny")
 
     def test_night_probe_from_clean_scaffold(self):
         source = SCRIPTS.parent / "template" / ".opencode"

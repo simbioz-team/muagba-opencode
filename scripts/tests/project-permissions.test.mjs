@@ -477,6 +477,10 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     permission:{hook:(_name, fn) => {hooks.evaluate = fn}, assert:async event => prompts.push(event)},
   }, {
     root, main:root, pluginRoot:PLUGIN_ROOT, policy,
+    template:[{action:"*",resource:"*",effect:"allow"},
+      {action:"shell",resource:"rg *",effect:"allow"},
+      {action:"shell",resource:"rg *--pre*",effect:"ask"},
+      {action:"shell",resource:"head *",effect:"allow"}],
     night:id => id === "day-root" ? false : night.isNight(id),
     defer:(action, resources, sessionID) => deferred.push({action, resources, sessionID}),
   })
@@ -520,6 +524,14 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     hooks["execute.before"]({sessionID, tool:"shell", input:{command}, ...source})
   await before("day-root", "fixture alpha && fixture beta")
   assert.equal(prompts.length, 0)
+  const build = {agent:"build"}
+  assert.equal(await evaluate("day-root",["rg term src | head -1"],build),"allow")
+  assert.equal(await evaluate("day-root",["rg term src | fixture unknown"],build),"ask")
+  assert.equal(await evaluate("day-root",["rg --pre command src"],build),"ask")
+  assert.equal(await evaluate("day-root",["rg term src | fixture blocked"],build),"deny")
+  assert.equal(await evaluate("day-root",["rg term src"],build,"ask"),"ask")
+  assert.equal(await evaluate("day-root",["rg term src"],{agent:"researcher"}),"ask")
+  assert.equal(await evaluate("night-root",["rg term src"],build),"deny")
   await before("day-root", "fixture alpha && fixture unknown")
   assert.deepEqual(prompts.map(event => event.resources), [["fixture alpha && fixture unknown"]])
   assert.equal(await evaluate("day-root", ["fixture unknown"], {source}), "allow")
@@ -527,6 +539,32 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
   await assert.rejects(before("night-child", "fixture alpha && fixture unknown"), /до утра/)
   await assert.rejects(before("day-root", "fixture alpha && fixture blocked"), /запрещено/)
   assert.equal(prompts.length, 1)
+})
+
+test("native fallback keeps independent decisions, night rules and project restrictions",async t=>{
+  const {root}=fixture(t)
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  const template=[{action:"*",resource:"*",effect:"ask"}]
+  writeFileSync(join(root,"opencode.jsonc"),JSON.stringify({permissions:template}))
+  await registerProjectPermissions({
+    session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:req=>prompts.push(req.action)},
+  },{root,main:root,pluginRoot:PLUGIN_ROOT,nativeShellAssertion:true,template,
+    policy:parseProjectPermissions({version:2,allow:[],ask:["custom confirm"],deny:["custom forbidden"]}),
+    night:id=>id==="night",defer:()=>{}})
+  for(const command of ["custom new","other info","custom new | other info"]) {
+    await hooks["execute.before"]({tool:"shell",agent:"build",sessionID:"day",input:{command}})
+    for (const effect of ["allow","ask","deny"]) {
+      const event={action:"shell",resources:[command],effect,sessionID:"day",agent:"build"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,effect)
+    }
+  }
+  assert.deepEqual(prompts,[])
+  await hooks["execute.before"]({tool:"shell",sessionID:"day",input:{command:"custom confirm"}})
+  assert.deepEqual(prompts,["muagba_project_operation"])
+  await assert.rejects(hooks["execute.before"]({tool:"shell",sessionID:"day",input:{command:"custom new | custom forbidden"}}),/запрещено/)
+  await assert.rejects(hooks["execute.before"]({tool:"shell",sessionID:"night",input:{command:"custom new"}}),/до утра/)
 })
 
 async function projectHooks(root, main, register = registerProjectPermissions) {

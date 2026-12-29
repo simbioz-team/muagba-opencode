@@ -119,7 +119,7 @@ export function createMonitor(options: Options) {
           result = await resolveOperation(layers, action, resources, role, connection)
           if (result.effect === "deny") {
             stage = "policy"
-            throw new Error(`MUAGBA: ${action} запрещено (${result.source})`)
+            throw new Error(`MUAGBA: ${action} запрещено (${result.source}). Ограничение задано политикой. Передайте владельцу источник правила для проверки.`)
           }
           if (result.effect === "ask" && result.trace.length &&
               acceptsSaved(result) && !await options.night(event.sessionID) &&
@@ -207,7 +207,7 @@ export function createMonitor(options: Options) {
           if (result?.effect === "deny") {
             source = "policy"
             event.effect = result.effect
-            event.message = `MUAGBA: ${result.source}`
+            event.message = `MUAGBA: ${event.action} запрещено политикой (${result.source}). Передайте владельцу источник правила для проверки.`
           }
         }
         const proposed = event.effect

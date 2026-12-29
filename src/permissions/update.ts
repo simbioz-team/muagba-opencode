@@ -14,10 +14,11 @@ import profileSchema from "./launch-profile.schema.json" with { type: "json" }
 import { fallback as projectFallback } from "./project-defaults.ts"
 import { permissionsFile } from "../project-permissions.ts"
 import { projectRemovals } from "./update-project.ts"
-import { readPermissionRules } from "../permissions-config.ts"
+import { permissionDocument, readPermissionRules, resetPermissionArrays } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
 import { changeWrites, commitChanges, isLegacyMcpPolicy, isPermissionLayer, readSafe, readSafeImage, type Change } from "../configuration/update-store.ts"
 import type { FramePlan } from "../updates/frame.ts"
+import { checkOrchestration } from "../orchestration/configuration.ts"
 
 export type Inventory = {kind:string; name:string; identity?:string; fallback?:string; canAllow?:boolean; projectMode?:ProfileMode}[]
 export type Supply = {
@@ -76,6 +77,14 @@ export function permissionSupply(plugin:string, inventory:Inventory):Supply {
     }
   }
   for (const key of ["base","day","night"]) layers.set(key,source(key,"layer"))
+  const roleDir=join(plugin,directory,"roles")
+  if (lstatSync(roleDir,{throwIfNoEntry:false})) {
+    for (const file of readdirSync(roleDir).sort()) {
+      if (!/^[\w-]+\.yaml$/.test(file)) continue
+      const key=`roles/${file.slice(0,-5)}`
+      layers.set(key,source(key,"layer"))
+    }
+  }
   for (const {kind,name,fallback,canAllow,projectMode} of inventory) {
     if (!/^[\w-][\w.-]*$/.test(name)) continue
     const key = `${kind === "mcp" ? "mcp" : "plugins"}/${name}`
@@ -127,6 +136,56 @@ function layer(text:string, path:string) {
         typeof rule === "object" && rule && "effect" in rule && rule.effect === "allow"))))
     throw new Error("Доверие требует проектного правила")
   return value
+}
+
+// A reset is never inferred from an upgrade, even on first installation.
+export function resetPlan(root:string,supply:Supply,linked=false) {
+  const raw=readSafe(root,stateKey)
+  const saved:State=raw===null?{auto:false}:JSON.parse(raw)
+  const paths=new Set<string>()
+  const evidence=context(root,paths)
+  const changes:Change[]=[]
+  function stage(path:string,after:string|null) {
+    const {text:before,mode:expectedMode}=readSafeImage(root,path)
+    if (before!==after) changes.push({path,before,after,expectedMode,
+      targetMode:before===null && after!==null?0o600:undefined})
+  }
+  const text=readSafe(root,config)
+  if (text===null) throw Error("Нет opencode.jsonc")
+  const updated=resetPermissionArrays(text,supply.template)
+  const array=permissionDocument(updated).array!
+  const revision:Revision={version:supply.version,files:{},rules:readPermissionRules(updated)!,
+    fingerprint:hash(updated.slice(array.start,array.end))}
+  stage(config,updated)
+  if (!linked) {
+    checkOrchestration(root)
+    const general=readGeneralConfiguration(root)
+    if (general && (general.value.mechanisms as {permissions?:string}|undefined)?.permissions!=="layered")
+      stage(generalConfig,writeOverrideValue(readSafe(root,generalConfig)??"",["mechanisms","permissions"],"layered",generalConfig))
+    for (const [key,body] of supply.layers) {
+      if (/^(mcp|plugins)\//.test(key)) continue
+      const path=`${installedPolicyDir}/${key}.yaml`
+      layer(body,path)
+      stage(path,body)
+      revision.files[key]=hash(body)
+    }
+    for (const path of paths) {
+      if (!isPermissionLayer(path) || /\/(mcp|plugins)\//.test(path) || path===`${connectionPolicyDir}/base.yaml`) continue
+      if (!path.startsWith(installedPolicyDir+"/") || !supply.layers.has(path.slice(installedPolicyDir.length+1,-5)))
+        stage(path,null)
+    }
+    stage(`${connectionPolicyDir}/base.yaml`,readFileSync(new URL("./defaults/layer.yaml",import.meta.url),"utf8"))
+    stage(permissionsFile,null)
+  }
+  const id=hash(JSON.stringify([root,raw,evidence,text,revision,changes,linked]))
+  const report=changes.map(c=>`${c.after===null?"Удалить":"Восстановить"}: ${c.path}`)
+  return {id,report,apply(){
+    if (resetPlan(root,supply,linked).id!==id) throw Error("План изменён")
+    if (!changes.length) return
+    const next:State={revision,auto:saved.auto,undo:{revision:saved.revision,changes,diff:report,
+      rules:activeTemplate(root,supply.template),auto:saved.auto,history:saved.history,declined:saved.declined}}
+    commitChanges(root,[...changes,{path:stateKey,before:raw,after:JSON.stringify(next)}])
+  }}
 }
 
 export function updatePlan(root:string,supply:Supply,rollback=false) {
@@ -299,8 +358,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       try {
         if (!proposal) throw new Error("Список файлов конфигурации недоступен")
         const project = planConfigurationUpdate(root,supply.version,proposal)
-        if (previous?.version !== supply.version || project.changes.some(changeWrites))
-          for (const item of proposal.missing ?? []) block(item.path,item.reason)
+        for (const item of proposal.missing ?? [])
+          if (previous?.version !== supply.version || project.changes.some(changeWrites) || item.path.startsWith(".muagba/orchestration/"))
+            block(item.path,item.reason)
         if (project.changes.some(changeWrites)) {
           for (const change of project.changes) {
             const existing = managed.get(change.path)

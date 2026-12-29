@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import {execFileSync, spawn} from "node:child_process"
 import {once} from "node:events"
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync} from "node:fs"
+import {existsSync, mkdirSync, mkdtempSync, rmSync} from "node:fs"
 import {fileURLToPath} from "node:url"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {test} from "node:test"
 import {setTimeout as delay} from "node:timers/promises"
 import {OpenCode} from "@opencode/client"
-import {syncSavedPermissions} from "../../src/permissions/saved.ts"
+import {nativeGrant} from "../../scripts/migrate-unlisted.mjs"
 
 test("OpenCode saved permissions follow the project, respect deny and can be revoked", {timeout: 45_000}, async t => {
   const tmp = mkdtempSync(join(tmpdir(), "muagba-permissions-"))
@@ -98,38 +98,35 @@ test("OpenCode saved permissions follow the project, respect deny and can be rev
   const second = await session(linked)
   const {projectID} = first
   const file = join(home, "state", "muagba", projectID, "permissions.local.json")
-  async function waitForRules(count) {
-    const until = Date.now() + 8000
-    while (Date.now() < until) {
-      if (existsSync(file)) {
-        const data = JSON.parse(readFileSync(file, "utf8"))
-        if (!data.stale && data.rules.length === count) return data.rules
-      }
-      await delay(50)
-    }
-    assert.fail(`TUI did not publish ${count} rules`)
-  }
   terminal = spawn("script", ["-qec", 'exec opencode --server "$URL" --session "$SID"', "/dev/null"], {
     cwd: main, stdio: ["pipe", "ignore", "ignore"],
     env: {...environment(home), TERM: "xterm-256color", URL: endpoint, SID: first.id,
       OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({plugins: [fileURLToPath(new URL("../../", import.meta.url))]})},
   })
   await once(terminal, "spawn")
-  await waitForRules(0)
   assert.equal(second.projectID, projectID)
   const saved = () => client.permission.saved.list({projectID})
   async function snapshot(expected, project = projectID) {
-    const state = join(home, "state")
-    await syncSavedPermissions(client, project, state)
-    const file = join(state, "muagba", project, "permissions.local.json")
-    const data = JSON.parse(readFileSync(file, "utf8"))
-    assert.equal(data.projectID, project)
-    assert.equal(data.stale, false)
-    assert.deepEqual(data.rules.map(rule => rule.id), expected.map(rule => rule.id))
+    const data = await client.permission.saved.list({projectID:project})
+    assert.deepEqual(data, expected)
+    assert.equal(existsSync(file), false)
   }
   await Promise.all([check(first, "ask", "once"), check(second, "ask", "reject")])
   await snapshot([])
   await check(first, "ask", "reject")
+  const legacy = await client.session.create({location:{directory:main},
+    permissions:[{action:"muagba_unlisted",resource:"*",effect:"ask"}]})
+  const request = await client.permission.create({sessionID:legacy.id,action:"muagba_unlisted",
+    resources:["tool:muagba_route"],save:["tool:muagba_route"]})
+  assert.equal(request.effect,"ask")
+  await client.permission.reply({sessionID:legacy.id,requestID:request.id,decision:"always"})
+  const [old] = await saved()
+  await client.permission.saved.update({id:old.id,...nativeGrant(old)})
+  const [converted] = await saved()
+  assert.equal(converted.id,old.id)
+  assert.equal(converted.action,"muagba_route")
+  assert.equal(converted.resource,"*")
+  await client.permission.saved.remove({id:old.id})
   await check(second, "ask", "once")
   assert.deepEqual(await saved(), [])
   await check(first, "ask", "always")
@@ -137,7 +134,6 @@ test("OpenCode saved permissions follow the project, respect deny and can be rev
   assert.equal(rules.length, 1)
   assert.equal(rules[0].resource, resource)
   assert.equal(rules[0].action, action)
-  assert.equal((await waitForRules(1))[0].id, rules[0].id)
   await snapshot(rules)
   await check(first, "allow")
   await check(second, "allow")

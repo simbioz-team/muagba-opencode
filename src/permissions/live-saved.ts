@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { ruleMatches } from "../night.ts"
 import { shellParts } from "../policy.ts"
+import type { PermissionSavedInfo } from "@opencode/client"
 
 // PermissionDomain in 2.6.7 lacks saved.list. Consult the current service
 // directly, never a project URL or a possibly stale MUAGBA snapshot.
@@ -17,14 +18,20 @@ export async function savedByService(projectID: string | undefined, action: stri
         typeof registration.password !== "string" || !registration.password) return false
     const url = new URL("/api/permission/saved", registration.url)
     url.searchParams.set("projectID", projectID)
-    const response = await fetch(url, {redirect:"error", signal:AbortSignal.timeout(1500),
-      headers:{authorization:`Basic ${Buffer.from("opencode:"+registration.password).toString("base64")}`}})
-    if (!response.ok) return false
-    const {data:rules} = await response.json() as {data:{projectID:string; action:string; resource:string}[]}
+    const list = async () => {
+      const response = await fetch(url, {redirect:"error", signal:AbortSignal.timeout(1500),
+        headers:{authorization:`Basic ${Buffer.from("opencode:"+registration.password).toString("base64")}`}})
+      if (!response.ok) throw Error("Permission service unavailable")
+      const {data} = await response.json() as {data:PermissionSavedInfo[]}
+      return data.filter(rule => rule.projectID === projectID)
+    }
+    // Explicit YAML questions can consult live grants. No local mirror.
+    const rules = await list()
     return resources.every(resource => {
       if (action === "shell" && shellParts(resource)?.length !== 1) return false
-      return rules.some(rule => rule.projectID === projectID && rule.action === action &&
-        typeof rule.resource === "string" && (ruleMatches(rule.resource, resource) ||
+      return rules.some(rule => rule.action === action &&
+        typeof rule.resource === "string" &&
+        (ruleMatches(rule.resource, resource) ||
           (action === "shell" && rule.resource === `${resource} *`)))
     })
   } catch { return false }

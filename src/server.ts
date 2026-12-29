@@ -203,9 +203,7 @@ export default Plugin.define({
           editor.update(id, (agent: any) => {
             agent.description = role.description
             agent.mode = "subagent"
-            agent.system = role.body + "\nДля диапазона строк используй read(offset, limit), для поиска grep. " +
-              "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
-              "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
+            agent.system = role.body + "\nПри delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
           })
         }
@@ -551,7 +549,7 @@ export default Plugin.define({
       try {
         await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
           checks: operationChecks(pluginRoot,root),
-          nativeShellAssertion:true,
+          nativeShellAssertion:true, template: templatePermissions,
           night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
       } catch {
         invalidReason = "permission hooks"
@@ -720,6 +718,14 @@ export default Plugin.define({
                 session_id: data.parentID,
                 model: data.model,
               })
+            }
+            try {
+              await ctx.session.instructions.entry.put({
+                sessionID: data.sessionID, key: "muagba-tools",
+                value: readFileSync(join(pluginRoot, "src/context/tools.md"), "utf8").trim(),
+              })
+            } catch {
+              console.warn("MUAGBA: не удалось подключить инструкцию по инструментам")
             }
             try {
               if (existsSync(invariantsPath)) {
