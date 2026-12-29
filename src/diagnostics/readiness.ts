@@ -556,7 +556,7 @@ export function readinessNotice(root: string, main = root, cache?: string) {
     } catch {
       /* First launch or unavailable cache. */
     }
-  return async (deliver: (text: string) => Promise<unknown>) => {
+  async function notify(deliver: (text: string) => Promise<unknown>) {
     const facts = readiness(root, main, undefined, true);
     const gaps = facts.filter(
       (f) =>
@@ -595,6 +595,17 @@ export function readinessNotice(root: string, main = root, cache?: string) {
         /* Keep the in-memory history. */
       }
     return text;
+  }
+  // Sessions in this location share the history. Recompute after the
+  // previous delivery settles, including when its recipient disappeared.
+  let pending = Promise.resolve();
+  return (deliver: (text: string) => Promise<unknown>) => {
+    const result = pending.then(() => notify(deliver));
+    pending = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
   };
 }
 export function startupNotice(root: string, main: string) {

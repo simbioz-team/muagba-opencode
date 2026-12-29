@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -80,6 +81,56 @@ test("Без Git можно работать, повторное уведомл�
   );
   assert.match(await notice(send), /delivery/);
   assert.match(renderFindings(readiness(root)), /Добавьте целевой remote/);
+});
+test("Параллельные открытия не дублируют сообщения и не возвращают старую историю", async (t) => {
+  const { root, git } = project(t);
+  const cache = project(t).root;
+  const notice = readinessNotice(root, root, cache);
+  const seen = [];
+  const send = async (text) => {
+    seen.push(text);
+  };
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = notice(async (text) => {
+    await send(text);
+    started.resolve();
+    await release.promise;
+  });
+  await started.promise;
+  const second = notice(send);
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.equal(seen.length, 1);
+  git("init", "-q");
+  const retry = await Promise.allSettled([
+    notice(async () => {
+      throw new Error("offline");
+    }),
+    notice(send),
+  ]);
+  assert.equal(retry[0].status, "rejected");
+  assert.equal(retry[1].status, "fulfilled");
+  assert.equal(seen.length, 2);
+  assert.match(seen[1], /delivery/);
+  assert.equal(await readinessNotice(root, root, cache)(send), "");
+  renameSync(join(root, ".git"), join(root, "saved"));
+  const slow = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const returning = notice(async () => {
+    entered.resolve();
+    await slow.promise;
+  });
+  await entered.promise;
+  renameSync(join(root, "saved"), join(root, ".git"));
+  const updated = notice(send);
+  slow.resolve();
+  await Promise.all([returning, updated]);
+  renameSync(join(root, ".git"), join(root, "saved"));
+  assert.match(
+    await readinessNotice(root, root, cache)(send),
+    /подключить Git/,
+  );
 });
 test("Wizard: отложенный Git, автономная работа и явное включение интеграций", (t) => {
   const { wizard, git, put } = project(t);
