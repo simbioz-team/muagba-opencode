@@ -58,6 +58,46 @@ test("explicit reset replaces custom decisions, checks freshness, repeats and ro
 const match=(action,value)=>rules.findLast(rule=>permissionMatches(rule.action,action) &&
   permissionMatches(rule.resource,value,true))
 
+test("read-only agent tools and exact diagnostics do not grant writes or arbitrary flags",()=>{
+  for (const action of ["describe_kind","goal_tree","search_tasks","get_task",
+    "allowed_statuses","task_history","read_project","read_question"]) {
+    assert.equal(match("narta-agent_"+action,"*").effect,"allow")
+    assert.equal(match("narta_"+action,"*").effect,"ask")
+  }
+  for (const action of ["narta-agent_update_task","narta-agent_confirm_criteria","narta-agent_get_task_extra",
+    "narta_confirm_criteria","opencode_worktree_remove","muagba_run"])
+    assert.equal(match(action,"*").effect,"ask")
+  for (const command of ["date -Is","opencode --version",".venv/bin/python --version",
+    "gh api user --jq '.login'","gh api rate_limit --jq .rate.remaining"]) {
+    assert.equal(match("shell",command).effect,"allow")
+    assert.equal(match("shell",command+" --method POST").effect,"ask")
+  }
+})
+
+test("partial update cannot install a diagnostic with unrestricted extra arguments",()=>{
+  const prior=rules.filter(rule=>!rule.resource.startsWith("date -Is "))
+  const text=JSON.stringify({permissions:prior})
+  const {array}=permissionDocument(text)
+  const hash=createHash("sha256").update(text.slice(array.start,array.end)).digest("hex")
+  const plan=jsonRows(text,supply.template,hash,prior,new Set())
+  assert.throws(()=>plan.render(row=>row.after==="allow"),/дополнительных аргументов/)
+  assert.deepEqual(readPermissionRules(plan.render(()=>true)),rules)
+})
+
+test("a later project ask cannot become a diagnostic grant shadowing its argument guard",()=>{
+  const prior=rules.filter(rule=>!rule.resource.startsWith("date -Is "))
+  const local={action:"shell",resource:"date -Is *",effect:"ask"}
+  const text=renderPermissions(JSON.stringify({permissions:[local]}),prior,[])
+  const {prefix,suffix}=permissionBlocks(prior,[local],[],"\n")
+  const hash=createHash("sha256").update(prefix+"\n"+suffix).digest("hex")
+  const plan=jsonRows(text,supply.template,hash,prior,new Set())
+  for(const pick of [()=>true,row=>row.after==="allow"]) {
+    const updated=readPermissionRules(plan.render(pick))
+    for (const command of ["date -Is","date -Is -s tomorrow"])
+      assert.equal(shellRule(command,updated).effect,"ask")
+  }
+})
+
 test("upgrading a plain or generated release veto leaves listing available",()=>{
   const prior=[rules[0],{action:"shell",resource:"gh release *",effect:"deny"}]
   const {prefix,suffix}=permissionBlocks(prior,[],[],"\n")

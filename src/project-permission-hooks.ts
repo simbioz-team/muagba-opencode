@@ -7,7 +7,7 @@ import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeo
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import type { Decision } from "./permissions/decision.ts"
+import { fileListStages, type Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
 import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
@@ -40,6 +40,15 @@ function shellRequest(resources: string[]) {
   const stages = [...new Set(parsed.flatMap(parts => parts ?? []))]
   return {subjects: [...new Set([...raw, ...stages])], stages,
     complete: parsed.length > 0 && parsed.every(parts => parts !== null)}
+}
+
+// A literal search expression containing "push" is data. Limit this exception
+// to the fallback prompt: the full command still goes through branch_guard.
+function publicationCandidate(command: string) {
+  if (!mentionsPublication(command)) return false
+  const search = /^rg(?: -n)? '([^'\r\n]*)'((?: [\w./*-]+)+)(?: \| (?:head|tail|cut) -[\dc-]+)*$/.exec(command)
+  return !search || !mentionsPublication(search[1]) ||
+    search[2].trim().split(" ").some(path=>path.startsWith("-") || path.includes(".."))
 }
 
 export async function registerProjectPermissions(ctx: any, options: {
@@ -116,7 +125,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Let OpenCode scan opaque inputs only in the absence of project shell
     // restrictions. A separate branch or Bash veto is still checked below.
     if (!complete && nativeDefault && !isNight && !policy.ask.length && !policy.deny.length &&
-        !resources.some(mentionsPublication)) return "allow"
+        !resources.some(publicationCandidate)) return "allow"
     return complete && stages.every(stage => {
       const decision = bySubject.get(stage)
       if (decision) return decision === "allow"
@@ -124,7 +133,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       // Only a specific, installed shell grant can fill a daytime gap.
       // The global OpenCode wildcard is not a grant for unknown programs.
       const rule = shellTemplate && shellRule(stage,shellTemplate)
-      if (nativeDefault && !isNight && !mentionsPublication(stage) && (!rule || rule.effect === "ask"))
+      if (nativeDefault && !isNight && !publicationCandidate(stage) && (!rule || rule.effect === "ask"))
         return true // Preserve OpenCode's own decision, including saved approvals.
       return agent === "build" && !isNight && !policy.grants && !!rule && rule.resource !== "*" && rule.effect === "allow"
     }) ? "allow" : "ask"
@@ -238,7 +247,9 @@ export async function registerProjectPermissions(ctx: any, options: {
       // Only simple YAML or template questions may wait for that assertion.
       const nativeAsk = command && options.template && shellRule(command,[...options.template])?.effect === "ask"
       if (options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
-          !mentionsPublication(command) && shellParts(command)?.length === 1 &&
+          !mentionsPublication(command) && (shellParts(command)?.length === 1 ||
+            (nativeDefault && options.monitor && event.agent === "build" && layer?.effect === "ask" &&
+              fileListStages(command))) &&
           await resolveShell(tool,[command],"allow",false) === "allow") return
       if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
@@ -297,7 +308,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     const base = baseEffect(event.action,resources,isNight,grant,layer)
     const {effect:decision,binding} = await resolveEffect(event.action, resources, base, isNight,event.agent)
-    if (event.action === "shell" && resources.some(mentionsPublication)) {
+    if (event.action === "shell" && resources.some(publicationCandidate)) {
       const branch = await evaluateBranchPolicy(branchChecker, resources, {cwd:root})
       if (branch?.decision === "deny") {
         event.effect = "deny"

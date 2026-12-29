@@ -5,7 +5,7 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {createMonitor} from "../../src/permissions/monitor.ts"
-import {policyForLaunch} from "../../src/permissions/decision.ts"
+import {fileListStages,policyForLaunch,resolveOperation} from "../../src/permissions/decision.ts"
 import {createAudit} from "../../src/permissions/audit.ts"
 import {registerProjectPermissions} from "../../src/project-permission-hooks.ts"
 
@@ -21,6 +21,53 @@ function fixture(t, policy, extra = {}) {
     defer:()=>assert.fail("unexpected defer"),...extra})
   return {root,monitor,audit}
 }
+
+test("daytime file lists preserve explicit restrictions and opaque syntax",async t=>{
+  const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'node --test *'}]
+ask: [{shell: 'wc -l private/*'}]
+deny: [{shell: 'tail -2'}, {shell: 'wc -l src/config.ts'}]
+`)
+  const {layers}=policyForLaunch(root,"day")
+  const check=async(command,day=true,role="build")=>
+    (await resolveOperation(layers,"shell",[command],role,undefined,day)).effect
+  const clean=fixture(t,"version: 1\nallow: [{shell: 'wc *'}]\n")
+  const day=policyForLaunch(clean.root,"day").layers
+  assert.equal((await resolveOperation(day,"shell",["wc -l src/pipeline*.ts scripts/tests/*pipeline*"],
+    "build",undefined,true)).effect,"allow")
+  assert.equal(await check("wc -l src/config.ts"),"deny")
+  assert.equal(await check("wc -l src/confi*.ts"),"deny")
+  const bare=fixture(t,"version: 1\ndeny: [{shell: 'wc -l docs/AGENTS.md'}]\n")
+  const restricted=await resolveOperation(policyForLaunch(bare.root,"day").layers,
+    "shell",["wc -l docs/A*.md | head -1"],"build",undefined,true)
+  assert.equal(restricted.effect,"deny")
+  assert.ok(restricted.trace.length)
+  assert.equal(await check("wc -l src/pipeline*.ts scripts/tests/*pipeline*"),"allow")
+  assert.equal(await check("wc -l private/*.ts"),"ask")
+  assert.equal(await check("node --test scripts/tests/*.mjs | tail -2"),"deny")
+  assert.equal(await check("wc -l src/*.ts",false),"ask")
+  assert.equal(await check("wc -l src/*.ts",true,"researcher"),"ask")
+  for (const command of ["wc -l src/.. src/*.ts","wc -l *.txt","wc -l ../*.txt","wc -l src/**/*.ts","wc -l src/$(id)*",
+    "wc -l src/* > out","wc -l src/* | sh","wc -l src/*; sh","wc -l src/*\nsh","node scripts/*.js"])
+    assert.equal(fileListStages(command),null,command)
+})
+
+test("questions identify the requesting layer without copying arguments to the audit",async t=>{
+  const rows=[]
+  const {monitor}=fixture(t,"version: 1\n",{write:row=>rows.push(row)})
+  for(const [action,original,reason,label] of [
+    ["shell","ask","native-ask","OpenCode"],
+    ["muagba_project_operation","ask","project-approval","MUAGBA"],
+    ["shell","allow","guard-ask","MUAGBA"],
+  ]){
+    const event={sessionID:"s",agent:"build",action,resources:["private-argument"],effect:original}
+    await monitor.evaluate(async e=>{e.effect="ask"})(event)
+    assert.equal(event.effect,"ask")
+    assert.ok(event.message.includes(label))
+    assert.equal(rows.at(-1).reason,reason)
+    assert.ok(!JSON.stringify(rows).includes("private-argument"))
+  }
+})
 
 test("service diagnostics validate all properties without overriding native restrictions",async t=>{
   for (const projectMode of [true,false]) {
@@ -57,6 +104,24 @@ async function project(t, yaml, extra) {
   }
   return {check,audit,hooks,requests:()=>requests}
 }
+
+test("file list confirmation is requested once by the native shell, including YAML ask",async t=>{
+  const {root,monitor}=fixture(t,"version: 1\nask: [{shell: 'wc -l private/*'}]\n")
+  const template=[{action:"*",resource:"*",effect:"ask"}]
+  writeFileSync(join(root,"opencode.jsonc"),JSON.stringify({permissions:template}))
+  const hooks={}
+  const hook=(name,fn)=>{hooks[name]=fn}
+  await registerProjectPermissions({session:{hook},tool:{hook},permission:{hook,assert:()=>assert.fail("double prompt")},shell:{hook}},
+    {monitor,root,main:root,pluginRoot:root,night:()=>false,policy:{version:2,allow:[],ask:[],deny:[]},
+      template,nativeShellAssertion:true})
+  const source={id:"x",messageID:"m",type:"tool"}
+  for(const command of ["wc -l private/*.ts","wc -l private/*.ts | head -1"]) for(const effect of ["allow","ask","deny"]){
+    const event={agent:"build",sessionID:"s",action:"shell",resources:[command],source,effect}
+    await hooks["execute.before"]({...event,...source,tool:"shell",input:{command}})
+    await hooks.evaluate(event)
+    assert.equal(event.effect,effect==="deny"?"deny":"ask")
+  }
+})
 
 test("project hook accepts approved service and disk checks without another prompt",async t=>{
   const {check}=await project(t)

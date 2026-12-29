@@ -25,6 +25,15 @@ function fixture(t) {
   return {root, write, decide, definitions, servers, plugin}
 }
 
+test("a longer MCP name cannot inherit Narta read access",t=>{
+  const {root}=fixture(t)
+  for(const name of ["narta-agent","narta-agent_get"]){
+    const inventory=connectionPermissions(root,[],[{name,status:{status:"connected"}}],
+      new Map([[name,{type:"local",command:[name]}]]))
+    assert.equal(inventory.decision("narta-agent_get_task",["*"]).effect,name==="narta-agent"?"allow":"deny")
+  }
+})
+
 test("ordered files override connection matches, not independent restrictions", async t => {
   const {root,write,definitions,servers,plugin} = fixture(t)
   const connection = await registerConnectionPermissions({

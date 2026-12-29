@@ -241,6 +241,10 @@ export function connectionPermissions(root: string, plugins: readonly PluginInve
       if (candidates.length > 1)
         return {effect:"deny", authoritative:true, source:`неоднозначное имя инструмента ${action}`}
       const server = candidates[0]
+      // OpenCode joins server and method with "_". A longer namespace
+      // must never inherit the agent server's read permissions.
+      if (action.startsWith("narta-agent_") && server?.name !== "narta-agent")
+        return {effect:"deny", authoritative:true, source:"Не подтверждено подключение narta-agent"}
       if (server) {
         const subjects = resources.length ? resources : ["*"]
         const primary = subjects.map(resource => server.rules && matchingRule(server.rules, action, [resource]))
