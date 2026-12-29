@@ -49,11 +49,12 @@ export function watchUpdateForms(context: ReturnType<typeof usePlugin>) {
     }],
   }))
   const stopInbox = context.data.on("session.inbox.enqueued", ({data:{item,sessionID}}) => {
-    if (item.type !== "synthetic" || !item.payload.metadata?.muagbaPermissionUpdate) return
+    if (item.type !== "synthetic" ||
+        !(item.payload.metadata?.muagbaPermissionUpdate || item.payload.metadata?.muagbaFormReady)) return
     const forms = context.data.session.form
     forms.invalidate(sessionID)
     void forms.sync(sessionID).catch(()=>context.ui.toast.show({
-      message:"Не удалось загрузить форму обновления. Откройте сессию заново.",variant:"error",
+      message:"Не удалось загрузить форму MUAGBA. Откройте сессию заново.",variant:"error",
     }))
   })
   return () => { stopInbox(); stopPluginUpdates(); stopConnectionUpdates() }

@@ -88,11 +88,13 @@ export async function registerPipeline(
         "Путь от задачи до поставки: проверки, Git, аудит и исправления",
       async execute({ sessionID, prompt }) {
         const mode = prompt.text.trim();
-        const send = async (text: string) => {
+        const send = async (text: string, formReady = false) => {
           await ctx.session.synthetic({
             sessionID,
             text,
-            description: "MUAGBA · пайплайн",
+            // OpenCode 2.6 renders the description in the transcript.
+            description: text.replace(/^```(?:text|diff)?$\n?/gm, ""),
+            ...(formReady ? { metadata: { muagbaFormReady: true } } : {}),
             resume: false,
           });
         };
@@ -134,12 +136,10 @@ export async function registerPipeline(
           if (!rollback) {
             const { fixes } = localPipeline(root, main);
             if (!fixes.length) return await inspect();
-            await send(
-              [
-                "Необязательные изменения профиля. Выберите только нужные для вашего проекта.",
-                ...fixes.map((f, i) => `${i + 1}. ${f.description}`),
-              ].join("\n"),
-            );
+            const choices = [
+              "Необязательные изменения профиля. Выберите только нужные для вашего проекта.",
+              ...fixes.map((f, i) => `${i + 1}. ${f.description}`),
+            ].join("\n");
             const selected = await askForm(
               ctx,
               sessionID,
@@ -157,6 +157,7 @@ export async function registerPipeline(
                 ],
               })),
               approval,
+              () => send(choices, true),
             );
             const chosen = fixes.filter(
               (_, i) => selected[`fix${i}`] === "yes",
@@ -171,7 +172,6 @@ export async function registerPipeline(
             );
           const action = rollback ? "Откатить" : "Применить";
           const preview = `${join(root, file.path)}\n\`\`\`diff\n${diff(file)}\n\`\`\``;
-          await send(preview);
           const answer = await askForm(
             ctx,
             sessionID,
@@ -192,6 +192,7 @@ export async function registerPipeline(
               },
             ],
             approval,
+            () => send(preview, true),
           );
           if (
             answer.decision !== "apply" ||
