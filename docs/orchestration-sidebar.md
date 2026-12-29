@@ -1,7 +1,7 @@
 ---
 title: Панель оркестрации MUAGBA в OpenCode
 type: spec
-status: draft
+status: active
 tier: feature
 updated: 2026-12-29
 tags: [orchestration, opencode, usage]
@@ -10,7 +10,7 @@ summary: Задачи сессии, ход работ по шагам, аген�
 
 # Панель оркестрации MUAGBA в OpenCode
 
-Замысел T-2656 для согласования. [Вариант В: девять состояний в Figma](https://www.figma.com/design/mTGFaNJZ5wzw2UTQoffQ0m?node-id=3-2).
+Замысел T-2656 утверждён владельцем 29 декабря 2026 года. [Вариант В: девять состояний в Figma](https://www.figma.com/design/mTGFaNJZ5wzw2UTQoffQ0m?node-id=3-2).
 Данные условные. Цель: за несколько секунд понять, какие работы
 идут параллельно, где возникла задержка и что требуется от пользователя.
 
