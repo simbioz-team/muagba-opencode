@@ -110,7 +110,7 @@ export default {id:"local.probe", async setup(ctx) {
                 params = dict(worktree="fix-local", independent=True, local=[
                     dict(id="file", statement="Result exists", verification_method="read")])
                 revision = run("criteria", **params)["revision"]
-                model.answer = f"{revision}\nfile: pass: fixture"
+                model.answer = f"{revision}\nfile: pass: read: fixture"
             branch = {"branch": "fix/local"} if not index else {}
             job = run("dispatch", step=step["id"], base=base, prompt="Return fixture evidence", **branch)
             directory = Path(job["directory"])

@@ -8,9 +8,25 @@ import {
   snapshot,
   evaluate,
   criteriaTool,
+  criteriaRun,
 } from "../../src/orchestration/criteria.ts";
 
 const task = "8a24d7f1-e75c-429e-9fb0-57b3447e4bb9";
+test("shared plan resolves both card UUIDs under the active coordinator scope", () => {
+  const binding = { task: "T-2662", assignment: "shared", run: "test" };
+  const engine = {
+    binding: () => binding,
+    control(scope, sid, action, card) {
+      assert.deepEqual(scope, binding);
+      assert.equal(sid, "main");
+      assert.equal(action, "status");
+      return card.task;
+    },
+  };
+  for (const id of [task, "8a24d7f1-e75c-429e-9fb0-57b3447e4bba"])
+    assert.equal(criteriaRun(engine, { ...binding, task: id }, "main"), id);
+  assert.throws(() => criteriaRun(engine, { task }, "main"));
+});
 const criteria = ["Схема", "История"].map((statement, i) => ({
   id: String(i),
   statement,
@@ -61,7 +77,9 @@ test("independent acceptance requires a different verified session and exact cri
     head: s.head,
     sessionID: "other",
     status: "accepted",
-    evidence: rows.map((r) => `${r.id}: ${r.result}: ${r.evidence}`).join("\n"),
+    evidence: rows
+      .map((r) => `${r.id}: ${r.result}: ${r.method}: ${r.evidence}`)
+      .join("\n"),
   };
   const run = {
     complete: true,
@@ -70,6 +88,21 @@ test("independent acceptance requires a different verified session and exact cri
   };
   assert.equal(evaluate(s, rows).ready, false);
   assert.equal(evaluate(s, rows, run).ready, true);
+  assert.equal(
+    evaluate(
+      s,
+      rows.map((r) => ({ ...r, method: "Playwright" })),
+      run,
+    ).ready,
+    false,
+  );
+  assert.equal(
+    evaluate(
+      source,
+      result(source).map((r) => ({ ...r, method: "unit (без E2E)" })),
+    ).ready,
+    false,
+  );
   for (const changes of [
     { sessionID: "main" },
     { head: "old" },
@@ -120,8 +153,16 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
     );
   commit();
   const messages = [];
+  let duringPublish;
   const plugin = criteriaTool(
-    { session: { synthetic: (m) => messages.push(m) } },
+    {
+      session: {
+        synthetic: (m) => {
+          messages.push(m);
+          duringPublish?.();
+        },
+      },
+    },
     root,
   );
   let tool;
@@ -140,7 +181,11 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
         )
       ).content,
     );
-  const read = (list = criteria) =>
+  const confirmed = criteria.map((c) => ({
+    ...c,
+    confirmed_at: "2026-12-29T11:00:00Z",
+  }));
+  const read = (list = confirmed) =>
     plugin.observe({
       sessionID,
       tool: "get_task",
@@ -158,6 +203,22 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
   await call({ task: "local", local: criteria });
   await assert.rejects(call({ task: "local", local: criteria.slice(1) }));
   await assert.rejects(call({ local: criteria }));
+  const other = "8a24d7f1-e75c-429e-9fb0-57b3447e4bba";
+  const unconfirmed = () =>
+    plugin.observe({
+      sessionID,
+      tool: "narta-agent_get_task",
+      status: "completed",
+      result: { output: { data: { fields: { id: other }, criteria } } },
+    });
+  unconfirmed();
+  const pending = await call({ task: other });
+  assert.equal(pending.independent, true);
+  unconfirmed();
+  assert.equal(
+    (await call({ task: other, results: result(pending) })).ready,
+    false,
+  );
   read();
   const initial = await call({});
   const results = result(initial);
@@ -183,9 +244,39 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
   assert.throws(() => submit(report.table));
   read();
   await call({ results });
-  plugin.observe({ sessionID, tool: "narta-agent_get_task", status: "failed" });
+  const failure = () =>
+    plugin.observe({
+      sessionID,
+      tool: "narta-agent_get_task",
+      input: { task_id: task },
+      status: "failed",
+    });
+  failure();
+  unconfirmed();
   await assert.rejects(call({ task: "another", local: criteria }));
   assert.throws(() => submit(report.table));
+  for (const revoke of [
+    failure,
+    () =>
+      plugin.observe({
+        sessionID: "other",
+        tool: "narta-agent_session_brief",
+        status: "completed",
+        result: {
+          output: {
+            data: {
+              task: { fields: { id: task }, criteria: criteria.slice(1) },
+            },
+          },
+        },
+      }),
+  ]) {
+    read();
+    duringPublish = revoke;
+    await assert.rejects(call({ results }), /при публикации/);
+    assert.throws(() => submit(report.table));
+    duringPublish = undefined;
+  }
   read();
   await call({ results });
   commit();
