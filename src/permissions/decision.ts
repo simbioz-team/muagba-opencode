@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
-import { loadLayers } from "./layers.ts"
+import { loadLayers, personalPermissions } from "./layers.ts"
 import { tools } from "./project-defaults.ts"
 import marker from "../configuration/update-marker.json" with { type: "json" }
 
@@ -13,32 +13,71 @@ export type Decision = ReturnType<Layers["decide"]>
 const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
-function fileSubjects(stage: string, strict = false) {
-  const match = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/.exec(stage)
-  if (!match) return []
-  const paths = match[2].split(/ +/)
-  const subjects: string[] = []
-  for (const raw of paths) {
-    const literal = raw.replace(/^(['"])([^'"]+)\1$/, "$2")
-    const path = literal.replace(/^(?:\.\/)+/, "")
-    if (strict && (raw.includes("**") || [".",".."].includes(raw.split("/").at(-1)!) ||
-        !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(raw))) return []
-    // Unknown neighbours never participate in a grant, but must not hide
-    // known operands from their own checks.
-    if (!raw.startsWith("-")) {
-      subjects.push(`${match[1]} ${raw}`)
-      if (literal !== raw) subjects.push(`${match[1]} ${literal}`)
-      if (path !== literal && path) subjects.push(`${match[1]} ${path}`)
-    }
-  }
-  return subjects
-}
+const fileCommand = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/s
 
 export function fileListStages(command: string) {
   const [first, ...rest] = command.split("|")
-  if (!first.includes("*") || !fileSubjects(first.trim(),true).length || /[\r\n]/.test(command) ||
+  const files = fileCommand.exec(first.trim())?.[2]
+  if (!files?.includes("*") || files.includes("**") || /[\r\n]/.test(command) ||
+      files.split(/ +/).some(path=>[".",".."].includes(path.split("/").at(-1)!) ||
+        !/^(?:\w[\w.-]*|(?:\w[\w.-]*\/)+[\w.*-]+)$/.test(path)) ||
       rest.some(part=>!/^ *(?:head|tail) -\d+ *$/.test(part))) return null
   return [first,...rest].map(part=>part.trim())
+}
+
+// Extra subjects are for restrictions only. Never use this scan to grant
+// an opaque command. An unsupported operand must not hide a later stage.
+function listChecks(command: string) {
+  const checks = new Set<string>()
+  const stages: string[] = []
+  let words: string[] = [], word = "", quote = "", escaped = false
+  function flush() {
+    if (word) words.push(word)
+    word = ""
+  }
+  function stage() {
+    flush()
+    if (!words.length) return
+    const text = words.join(" ")
+    stages.push(text)
+    const match = fileCommand.exec(text)
+    if (match) {
+      const start = text.length - match[2].length
+      let offset = 0
+      for (const raw of words) {
+        if (offset >= start && !raw.startsWith("-")) {
+          const literal = raw.replace(/'([^']*)'|"([^"]*)"|\\(.)/g,"$1$2$3")
+          for (const path of [raw,literal,literal.replace(/^(?:\.\/)+/, "")])
+            if (path) checks.add(`${match[1]} ${path}`)
+        }
+        offset += raw.length + 1
+      }
+    }
+    words = []
+  }
+  for (const char of command) {
+    if (escaped) {
+      escaped = false
+    } else if (char === "\\" && quote !== "'") {
+      escaped = true
+    } else if (quote) {
+      if (char === quote) quote = ""
+    } else if (char === "'" || char === '"') {
+      quote = char
+    } else if (char === "&" && /[<>]$/.test(word)) {
+      // File descriptor duplication (2>&1, <&0) stays in this word.
+    } else if ("|;&\n".includes(char)) {
+      stage()
+      continue
+    } else if (char === " " || char === "\t") {
+      flush()
+      continue
+    }
+    word += char
+  }
+  stage()
+  if (checks.size) for (const text of stages) checks.add(text)
+  return checks
 }
 const policyPaths = [
   ...readFileSync(new URL("./defaults/policy-paths.txt",import.meta.url),"utf8").trim().split(/\r?\n/),
@@ -50,18 +89,22 @@ const policyPaths = [
 export async function resolveOperation(layers: Layers, action: string, resources: string[],
     role?: string, connection?: ResolveConnection, daytime = false): Promise<Decision> {
   let result: Decision | undefined
-  for (const resource of resources.length ? resources : ["*"]) {
+  const evidence = new Map<string,Decision["trace"][number]>()
+  const inputs = (resources.length ? resources : ["*"]).map(resource=>({
+    resource, operands: action === "shell" && daytime && role === "build"
+      ? listChecks(resource) : new Set<string>()
+  }))
+  const list = inputs.some(input=>input.operands.size > 0)
+  for (const {resource, operands} of inputs) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
     const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) : null)
     // Keep whole-command and stage restrictions. Also check each operand
     // in isolation so a neighbouring path cannot hide a restricted file.
-    const operands = action === "shell" && daytime && role === "build"
-      ? (stages ?? [resource]).flatMap(stage=>fileSubjects(stage)) : []
     for (const subject of new Set([resource, ...stages ?? [], ...operands])) {
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
       const file = binding?.authoritative && !binding.layer ? undefined : binding
-      let decision = layers.decide(action, subject, role, file, !simple && (!!stages || operands.includes(subject)) && subject.includes("*"))
+      let decision = layers.decide(action, subject, role, file, !simple && (!!stages || operands.has(subject)) && subject.includes("*"))
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
       const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined
@@ -71,12 +114,19 @@ export async function resolveOperation(layers: Layers, action: string, resources
       }
       if (!stages && decision.effect === "allow")
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
+      if (action === "shell") for (const item of decision.trace) evidence.set(JSON.stringify(item),item)
       if (!result || rank[decision.effect] > rank[result.effect] ||
-          (decision.effect === result.effect && !result.trace.length && decision.trace.length))
+          (decision.effect === result.effect && ((!result.trace.length && decision.trace.length) ||
+            (list && decision.source === personalPermissions && result.source !== personalPermissions))))
         result = decision
     }
   }
-  return result!
+  // An unmatched stage delegates to the project hook. Adding another
+  // stage's trace would turn that fallback into an explicit policy ask.
+  if (!list || !result?.trace.length) return result!
+  // Keep the decisive rule last, without losing other paths' provenance.
+  for (const item of result.trace) evidence.delete(JSON.stringify(item))
+  return {...result, trace:[...evidence.values(), ...result.trace]}
 }
 
 export function toolSubjects(root: string, main: string, event: any) {

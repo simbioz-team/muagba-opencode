@@ -154,6 +154,89 @@ ${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'wc -l src/private.md'}]
   }
 })
 
+test("an unmatched tail retains the project fallback for audit rows 70, 133–134 and 138–139",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'node --test *'}]\n")
+  const {layers}=policyForLaunch(root,"day")
+  for (const command of ["node --test scripts/tests/permission-update.test.mjs | tail -25",
+    "node --test scripts/tests/permission*.test.mjs scripts/tests/pipeline.test.mjs | tail -25",
+    "node --test scripts/tests/permission*.test.mjs scripts/tests/pipeline.test.mjs | tail -9"]) {
+    const result=await resolveOperation(layers,"shell",[command],"build",undefined,true)
+    assert.deepEqual(result,layers.decide("shell",command.split(" | ")[1],"build"))
+  }
+})
+
+test("file checks survive tabs, quoted neighbours and opaque pipelines",async t=>{
+  for (const effect of ["ask","deny"]) {
+    const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'head *'}, {shell: 'tail *'}]
+${effect}: [{shell: 'wc -l src/config.ts'}, {shell: 'tail -2'}]
+`)
+    const {layers}=policyForLaunch(root,"day")
+    const check=async command=>resolveOperation(layers,"shell",[command],"build",undefined,true)
+    for (const sep of [" ","\t","  \t "]) {
+      for (const neighbour of [".gitignore","./README.md","'two | words'",'"two\nwords"',"имя.txt","docs/*.md"]) {
+        for (const args of [`src/config.ts${sep}${neighbour}`,`${neighbour}${sep}src/config.ts`,
+          `${neighbour}${sep}src/*.ts`,`src/*.ts${sep}${neighbour}`]) {
+          for (const prefix of ["wc -l ",`wc${sep}-l${sep}`]) {
+            const decision=await check(prefix+args)
+            assert.equal(decision.effect,effect,prefix+args)
+            assert.ok(decision.trace.some(rule=>rule.effect===effect),prefix+args)
+          }
+        }
+        for (const op of ["|","&&",";"]) {
+          const command=`wc -l docs/*.md${sep}${neighbour} ${op} tail${sep}-2`
+          const decision=await check(command)
+          assert.equal(decision.effect,effect,command)
+          assert.ok(decision.trace.some(rule=>rule.effect===effect),command)
+        }
+      }
+    }
+    assert.equal((await check("wc -l 'text | tail -2' README.md")).effect,"allow")
+  }
+})
+
+test("descriptor duplication creates no stage and personal provenance survives resource ordering",async t=>{
+  const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'head *'}]
+deny: [{shell: 'tail -2'}]
+`)
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,".muagba/local/permissions.yaml"),"version: 1\nallow: [{shell: 'tail -2'}]\n")
+  const {layers}=policyForLaunch(root,"day")
+  const {check}=await project(t,"version: 1\nallow: [{shell: 'wc *'}, {shell: 'head *'}]\n")
+  for (const suffix of [""," | head -1"])
+    assert.deepEqual(await check("shell","wc -l docs/a.md 2>&1"+suffix),[0,"allow"])
+  for (const resources of [["head -1","tail -2","wc -l docs/*.md"],["wc -l docs/*.md","head -1","tail -2"]]) {
+    const result=await resolveOperation(layers,"shell",resources,"build",undefined,true)
+    assert.equal(result.effect,"allow")
+    assert.equal(result.source,".muagba/local/permissions.yaml")
+  }
+})
+
+test("a compound command explains its personal exception and retains other restrictions",async t=>{
+  const {root}=fixture(t,`version: 1
+allow: [{shell: 'wc *'}, {shell: 'head *'}]
+deny: [{shell: 'wc -l src/config.ts'}, {shell: 'tail -2'}]
+`)
+  mkdirSync(join(root,".muagba/local"))
+  for (const effect of ["allow","ask"]) {
+    writeFileSync(join(root,".muagba/local/permissions.yaml"),
+      `version: 1\n${effect}: [{shell: 'wc -l src/config.ts'}]\n`)
+    const {layers}=policyForLaunch(root,"day")
+    for (const resources of [["wc -l src/*.ts | head -1"],["wc -l docs/a.md src/*.ts"],
+      ["wc -l src/*.ts docs/a.md"],["head -1","wc -l src/*.ts"],["wc -l src/*.ts","head -1"]]) {
+      const decision=await resolveOperation(layers,"shell",resources,"build",undefined,true)
+      assert.equal(decision.effect,effect)
+      assert.equal(decision.source,".muagba/local/permissions.yaml")
+      assert.equal(decision.trace.at(-1).file,decision.source)
+    }
+    const blocked=await resolveOperation(layers,"shell",["wc -l src/*.ts | tail -2"],"build",undefined,true)
+    assert.equal(blocked.effect,"deny")
+    assert.ok(blocked.trace.some(rule=>rule.file===".muagba/local/permissions.yaml"))
+    assert.equal(blocked.trace.at(-1).effect,"deny")
+  }
+})
+
 test("multi-file test and Git invocations keep restrictions on later operands",async t=>{
   for (const prefix of ["node --test","node --test --test-reporter=dot","git add","git commit -m 'message' --"]) {
     const {root}=fixture(t,`version: 1
