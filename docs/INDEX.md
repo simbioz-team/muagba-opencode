@@ -13,8 +13,8 @@
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
 | (корень) | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
-| docs | 13 | 1 | 0 | 0 | 0 | 0 | 14 |
-| **Итого** | **19** | **1** | **0** | **0** | **0** | **0** | **20** |
+| docs | 14 | 1 | 0 | 0 | 0 | 0 | 15 |
+| **Итого** | **20** | **1** | **0** | **0** | **0** | **0** | **21** |
 
 ## Документы
 
@@ -24,6 +24,7 @@
 | [Конституция MUAGBA](constitution.md) | spec | foundation | active | Обязательные принципы продукта и разработки MUAGBA. | #foundation #architecture |
 | [ADR-0023. Границы настройки и управления мультиагентной разработкой](decisions/adr-0023-muagba-product-boundary.md) | adr | foundation | active | Разделение ответственности MUAGBA и подключённых систем. | #foundation #architecture |
 | [Критерии готовности MUAGBA](definition-of-done.md) | spec | foundation | active | Техническая готовность, подтверждающие результаты и сдача работы. | #foundation #checks |
+| [Визуализация и аудит пайплайна разработки и CI/CD в MUAGBA](development-pipeline.md) | spec | feature | active | Команды чата для просмотра процесса разработки, диагностики настроек и согласованного исправления проблем. | #checks #orchestration #git #opencode |
 | [Панель оркестрации MUAGBA в OpenCode](orchestration-sidebar.md) | spec | feature | active | Задачи сессии, ход работ по шагам, агенты, контекст, расходы и ожидания в боковой панели. | #orchestration #opencode #usage |
 | [Управление разрешениями MUAGBA](permissions-management.md) | spec | feature | draft | Проект сводного отчёта, сравнения полномочий при обновлении, ручного редактора и проверки полноты переноса правил. | #permissions #opencode #audit |
 | [Обновление разрешений проекта MUAGBA](permissions-update.md) | spec | feature | active | Ручной и автоматический запуск, согласование изменений полномочий и безопасный откат. | #permissions #opencode |
