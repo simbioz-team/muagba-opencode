@@ -39,6 +39,7 @@ export function inventory(root: string, main = root) {
   ]) {
     const base = def.path.startsWith("orchestration/") ? owner : root;
     const file = ".muagba/" + def.path;
+    rows.push(`${file} · ${def.description}`);
     try {
       const registered = Object.hasOwn(
         readProjectManifest(base)?.schemaVersions ?? {},
@@ -106,6 +107,29 @@ export function inventory(root: string, main = root) {
         "opencode.json",
         "AGENTS.md",
         ".opencode/invariants.md",
+        ".mcp.json",
+        ".opencode/opencode.json",
+        ".opencode/opencode.jsonc",
+        ".opencode/land",
+        ".opencode/push-branch",
+        ".opencode/pair-rules.txt",
+        "scripts/git-publication.json",
+        ".muagba/.gitignore",
+        ".opencode/muagba-root",
+        ".opencode/muagba-sync.json",
+        ".opencode/plugin-root",
+        ".opencode/guards",
+        ".opencode/settings.local.json",
+        ".opencode/autonomy-commands.txt",
+        ".opencode/check-codes.py",
+        ".opencode/check-frames.py",
+        ".opencode/check-run.sh",
+        ".opencode/full-check",
+        ".opencode/heavy-slot",
+        ".opencode/night-switch",
+        ".opencode/opencode-night",
+        "night/base.json",
+        ".env.example",
         ".opencode/setup.json",
         ".opencode/branch-rules.json",
         ".opencode/protected-paths.txt",
@@ -147,14 +171,32 @@ export function inventory(root: string, main = root) {
         `${f}: ${existsSync(join(dir, f)) ? "есть" : "нет"}${dir === root ? "" : " (основное дерево)"}`,
       );
   }
-  for (const group of ["roles", "mcp", "plugins"]) {
-    const path = `.muagba/permissions/${group}`;
+  for (const [base, path, pattern] of [
+    [root, "agents", /^[^/]+\.md$/],
+    [root, ".opencode/agents", /^[^/]+\.md$/],
+    [root, ".opencode/skills", /^run-[^/]+\/SKILL\.md$/],
+    [main, ".opencode/mcp-permissions", /^[^/]+\/opencode\.jsonc$/],
+    [main, ".muagba/defaults/permissions", /\.yaml$/],
+    [main, ".muagba/permissions/roles", /^[^/]+\.yaml$/],
+    [main, ".muagba/permissions/mcp", /^[^/]+\.yaml$/],
+    [main, ".muagba/permissions/plugins", /^[^/]+\.yaml$/],
+  ] as const) {
     try {
-      const dir = join(main, path);
-      const n = lstatSync(dir).isDirectory()
-        ? readdirSync(dir).filter((x) => x.endsWith(".yaml")).length
-        : 0;
-      rows.push(`${path}: профилей ${n}`);
+      let dir = base;
+      for (const part of path.split("/")) {
+        dir = join(dir, part);
+        if (!lstatSync(dir).isDirectory()) throw new Error();
+      }
+      const entries = readdirSync(dir, {
+        recursive: true,
+        withFileTypes: true,
+      });
+      const count = entries.filter(
+        (entry) =>
+          entry.isFile() &&
+          pattern.test(relative(dir, join(entry.parentPath, entry.name))),
+      ).length;
+      rows.push(`${path}: файлов ${count}`);
     } catch {
       rows.push(`${path}: нет данных`);
     }
@@ -164,11 +206,19 @@ export function inventory(root: string, main = root) {
     rows.push(
       `Маршрут: ${routing?.source ?? "не задан"}; лимиты из профиля: ${JSON.stringify(settings?.parallelism ?? {})}`,
     );
+    if (settings)
+      rows.push(
+        `Оркестрация · максимум шагов: ${settings.maxPlanSteps}, доработок: ${settings.maxReworkCycles}, попыток: ${settings.maxAttempts ?? "из пресета или базовое"}, повторный зачёт: ${settings.reuseVerifiedEvidence ? "включён" : "отключён"}`,
+      );
+    for (const [kind, role] of Object.entries(settings?.roles ?? {}))
+      rows.push(`Роль ${kind}: ${role} · настройки оркестрации`);
   } catch {
     rows.push("Проверьте настройки оркестрации");
   }
   return [
     "Настройки · наличие файла не подтверждает работоспособность",
+    "Для запуска проверок сверьте checks, для назначения агентов — orchestration. Меняйте значения в проектном слое, сохраняя базовые файлы.",
+    "Права, тарифы, Narta и доступ к внешним системам проверяются отдельно в Wizard. Секреты и команды скрыты.",
     ...new Set(rows),
   ]
     .map((s) => s.replace(/[\p{Cc}\p{Cf}`]/gu, " "))
@@ -281,6 +331,12 @@ export function readiness(
       );
     } catch {
       add(
+        delivery,
+        "Правила поставки",
+        "unavailable",
+        "Сверьте формат правил и доступ к Git.",
+      );
+      add(
         tree,
         "Git",
         "unavailable",
@@ -308,7 +364,7 @@ export function readiness(
       "Сначала проверьте репозиторий и remote.",
     );
   }
-  const roles = "Назначение исполнителей";
+  const roles = "Расчёт маршрута исполнителей";
   try {
     const { settings, routing } = pipelinePlan(root, main);
     if (!routing)
@@ -330,7 +386,7 @@ export function readiness(
     else
       for (const kind of kinds) {
         try {
-          route(
+          const choice = route(
             routing.policy,
             models,
             { kind, risk: [] },
@@ -338,7 +394,12 @@ export function readiness(
             undefined,
             settings?.roles,
           );
-          add(roles, routing.source, "ok", `${kind}: маршрут рассчитан`);
+          add(
+            roles,
+            routing.source,
+            "ok",
+            `${kind} → ${choice.agent}: маршрут рассчитан`,
+          );
         } catch {
           add(
             roles,

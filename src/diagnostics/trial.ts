@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { orchestration } from "../orchestration.ts";
+import { evaluate, snapshot } from "../orchestration/criteria.ts";
 import { pipelinePlan } from "./pipeline.ts";
 import type { CatalogModel } from "../routing.ts";
 
@@ -18,8 +19,40 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
     }
     return false;
   };
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), "muagba-trial-"));
+  const source = {
+    task: "fixture",
+    head: "initial",
+    independent: false,
+    criteria: [
+      {
+        id: "check",
+        statement: "Пробная проверка",
+        verification_method: "machine",
+      },
+    ],
+  };
+  const result = {
+    id: "check",
+    method: "machine",
+    revision: snapshot(source).revision,
+    result: "pass" as const,
+    evidence: "fixture",
+  };
+  check("Результат текущей ревизии", evaluate(source, [result]).ready);
+  check(
+    "После изменения кода зачёт утрачен",
+    !evaluate({ ...source, head: "changed" }, [result]).ready,
+  );
+  const independent = { ...source, independent: true };
+  check(
+    "Самопроверка не заменяет приёмку",
+    !evaluate(independent, [
+      { ...result, revision: snapshot(independent).revision },
+    ]).ready,
+  );
+  let dir: string | undefined;
   try {
+    dir = mkdtempSync(join(realpathSync(tmpdir()), "muagba-trial-"));
     const engine = orchestration(dir);
     const { settings, routing, preset } = pipelinePlan(root, main);
     const step = {
@@ -78,9 +111,10 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
             ),
           );
           engine.observe(run, run, { outcome: "interrupted" });
+          const closed = engine.control(end, "owner", "close", evidence);
           check(
             "После прерывания можно закрыть без зачёта",
-            !engine.control(end, "owner", "close", evidence).complete,
+            !!closed.closed && !closed.complete,
           );
           continue;
         }
@@ -103,7 +137,7 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
             run,
           );
           check(
-            "Подтверждённый ответ → принятие",
+            "Тестовый ответ и результат проверки → принятие",
             engine.control(s, "owner", "accept", evidence, settings).complete,
           );
         } else {
@@ -147,7 +181,7 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
       "Не проверено · проба прервана. Сверьте профиль, модель, лимиты и временный каталог.",
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
   return [
     "Пробная задача · переходы координатора с тестовыми ответами",

@@ -114,6 +114,8 @@ test("Настройки: переопределение, отсутствие �
 test("Пробная задача: запреты, повторы, отмена, сбой и отсутствие записей", async (t) => {
   const { root, put } = project(t);
   assert.match(trial(root), /нужен маршрут/);
+  assert.match(trial(root), /Пройдено · После изменения кода зачёт утрачен/);
+  assert.match(trial(root), /Пройдено · Самопроверка/);
   put(
     ".opencode/routing.json",
     JSON.stringify({
