@@ -9,7 +9,8 @@ import marker from "../configuration/update-marker.json" with { type: "json" }
 
 export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
-export type Decision = ReturnType<Layers["decide"]>
+type LayerDecision = ReturnType<Layers["decide"]>
+export type Decision = LayerDecision & { relatedRules?: LayerDecision["trace"] }
 const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
@@ -40,6 +41,10 @@ function listChecks(command: string) {
     if (!words.length) return
     const text = words.join(" ")
     stages.push(text)
+    // Keep the original stage too. A descriptor redirect is not an argv
+    // operand and must not hide an exact rule for the command.
+    const argv = words.filter(word=>!/^\d*[<>]&(?:\d+|-)$/.test(word))
+    if (argv.length && argv.length !== words.length) stages.push(argv.join(" "))
     const match = fileCommand.exec(text)
     if (match) {
       const start = text.length - match[2].length
@@ -123,7 +128,9 @@ export async function resolveOperation(layers: Layers, action: string, resources
   }
   // An unmatched stage delegates to the project hook. Adding another
   // stage's trace would turn that fallback into an explicit policy ask.
-  if (!list || !result?.trace.length) return result!
+  if (!list) return result!
+  if (!result?.trace.length)
+    return evidence.size ? {...result!, relatedRules:[...evidence.values()]} : result!
   // Keep the decisive rule last, without losing other paths' provenance.
   for (const item of result.trace) evidence.delete(JSON.stringify(item))
   return {...result, trace:[...evidence.values(), ...result.trace]}

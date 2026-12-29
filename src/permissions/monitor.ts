@@ -57,7 +57,7 @@ function operation(action: string, resource?: string) {
 }
 
 function provenance(decision?: Decision) {
-  return decision?.trace.map(({file, group, effect, position, source}) =>
+  return (decision?.relatedRules ?? decision?.trace)?.map(({file, group, effect, position, source}) =>
     ({source: file ? "project" : "connection", file:file ?? source, group, effect, position}))
 }
 
@@ -181,6 +181,7 @@ export function createMonitor(options: Options) {
         receipts.get(call) === receipt(resources[0],resolve(root,cwd))
       if (call) receipts.delete(call)
       let result: Decision | undefined
+      let delegated: Decision | undefined
       let source = "opencode"
       let kind: AuditEvent["kind"] = "decision"
       let saved = false
@@ -196,7 +197,10 @@ export function createMonitor(options: Options) {
           result = await resolveOperation(layers, event.action, resources, role, connection, !unattended)
           // A native ask may be an explicit restriction. Only OpenCode can
           // discharge that request from its own saved permissions.
-          if (!result.trace.length) result = undefined
+          if (!result.trace.length) {
+            delegated = result
+            result = undefined
+          }
           if (approved && !unattended && result?.effect === "ask" && acceptsSaved(result))
             result = {...result, effect:"allow"}
           if (result?.effect === "ask" && original === "allow" && !unattended &&
@@ -257,7 +261,7 @@ export function createMonitor(options: Options) {
       }
       record({...row, kind, source, reason, stage:"evaluate", saved:saved && event.effect === "allow",
         decision:kind === "deferred" ? "ask" : event.effect,
-        rules: provenance(result)})
+        rules: provenance(result ?? delegated)})
     }
   }
   function observe(event: any) {
