@@ -128,7 +128,7 @@ test("quoted stdin uses the explicit interpreter grant for one daytime command",
   const rules = "version: 1\nallow: [{shell: 'python3 *'}, {shell: 'node *'}]\n"
   const safe = await project(t,rules)
   const python = "python3 - <<'PY'\nprint('ok')\nPY"
-  for (const command of [python, "node --input-type=module - <<'JS'\nconsole.log(1)\nJS\n"])
+  for (const command of [python,python.replace("python3 -","python3 -u -"), "node --input-type=module - <<'JS'\nconsole.log(1)\nJS\n"])
     assert.deepEqual(await safe.check("shell",command),[0,"allow"])
   for (const command of [python+"\nother\nPY",python.replace("'PY'","PY"),python+"\nother"]) {
     const p = await project(t,rules)
@@ -136,6 +136,7 @@ test("quoted stdin uses the explicit interpreter grant for one daytime command",
   }
   const restricted = await project(t,rules+"deny: [{shell: 'python3 -'}]\n")
   await assert.rejects(restricted.check("shell",python),/запрещено/)
+  await assert.rejects(restricted.check("shell",python.replace("python3 -","python3 -u -")),/запрещено/)
 })
 
 test("only explicit build rules admit API pipelines, listings and test logs",async t=>{
@@ -145,7 +146,7 @@ test("only explicit build rules admit API pipelines, listings and test logs",asy
   assert.equal((await check(sample)).effect,"ask")
   mkdirSync(join(root,".muagba/permissions/roles"))
   writeFileSync(join(root,".muagba/permissions/roles/build.yaml"),`version: 1
-allow: [{shell: 'opencode *'}, {shell: 'python3 *'}, {shell: 'ls *'}, {shell: 'node *'}, {shell: 'head *'}, {shell: 'git diff *'}, {shell: 'git merge-base *'}, {shell: 'git log *'}]
+allow: [{shell: 'opencode *'}, {shell: 'python3 *'}, {shell: 'ls *'}, {shell: 'node *'}, {shell: 'head *'}, {shell: 'git diff *'}, {shell: 'git merge-base *'}, {shell: 'git log *'}, {shell: 'git rev-parse *'}]
 deny: [{shell: 'head -c 10'}]
 `)
   const api='opencode api get "/api/session/$OPENCODE_SESSION_ID/message?limit=100"'
@@ -154,6 +155,8 @@ deny: [{shell: 'head -c 10'}]
   assert.equal((await check(diff.replace("merge-base","push"))).effect,"ask")
   assert.equal((await check("git diff --stat --output=out -- src/*")).effect,"ask")
   for (const cmd of [sample,api+" | head -c 400",api+" | python3 -c 'print(1)'",log,diff,
+    "git rev-parse v0.8.1^\\{commit\\}","ls -d ~/.cache/opencode/* | head -32",
+    "ls -ld ~/.cache/opencode/npm ~/.local/share/opencode/*plugin*",
     "git diff --stat origin/main -- .github/workflows package*.json","python3 ~/tools/test.py --preview",
     "git diff --stat origin/develop..HEAD -- .github scripts/release* tests/e2e",
     "git log -8 --oneline --first-parent release/v0.9.0~3","ls -d ~/develop/*opencode* ~/develop/*/*opencode*"]) {
@@ -163,7 +166,8 @@ deny: [{shell: 'head -c 10'}]
   }
   assert.equal((await check(api+" | head -c 10")).effect,"deny")
   for (const cmd of [api.replace("$OPENCODE_SESSION_ID","$(other)"),api+" | sh",log.replace("/tmp/","../"),
-    log.replace("a.mjs","$(other)"),"ls -lh ~/other/*"])
+    log.replace("a.mjs","$(other)"),"ls -lh ~/other/*","ls -d ~/.cache/opencode/* | other",
+    "git rev-parse $(other)^\\{commit\\}"])
     assert.equal((await check(cmd)).effect,"ask",cmd)
 })
 

@@ -414,6 +414,14 @@ class GitPush(BranchPolicyTest):
 
 
 class GhPrCreate(BranchPolicyTest):
+    def test_help_is_not_publication(self) -> None:
+        for help_cmd in ["gh pr create --help", "gh pr create -h"]:
+            self.assertIsNone(self.verdict(help_cmd))
+            self.assertIsNone(self.verdict(help_cmd + " | head -83"))
+            self.assertEqual(self.verdict(help_cmd + " | git push origin main"), "deny")
+            self.assertEqual(self.verdict(help_cmd + " && gh pr create --base main"), "deny")
+        self.assertEqual(self.verdict("gh pr create --title --help --base main"), "ask")
+
     def test_attached_branch_options(self) -> None:
         config = Path(self.repo) / ".opencode/branch-rules.json"
         rules = json.loads(config.read_text())

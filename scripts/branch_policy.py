@@ -333,6 +333,8 @@ def parse(seg: list[str]) -> tuple[str, list[str], dict]:
 
 
 def touches_remote(seg: list[str]) -> bool:
+    if seg[:3] == ["gh", "pr", "create"] and seg[3:] in (["--help"], ["-h"]):
+        return False
     tool, rest, _ = parse(seg)
     if tool in WRAPPERS and "-c" in rest:
         inner = rest[rest.index("-c") + 1:rest.index("-c") + 2]

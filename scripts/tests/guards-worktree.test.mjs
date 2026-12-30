@@ -54,6 +54,10 @@ test("guard switch requires a fresh owner decision, including while off", async 
   const search = "rg 'guards off|guards on' docs/example.md"
   assert.equal(evaluate(search),"allow")
   assert.equal(evaluate(search+" | head -10"),"allow")
+  assert.equal(evaluate(search+" -n | head -10"),"allow")
+  assert.equal(evaluate(search+" -C2 | grep -E 'rg |literalSearch' | head -10"),"allow")
+  assert.equal(evaluate(search+" -C2 | grep -E 'rg' && guards off"),"ask")
+  assert.equal(evaluate(search+" -n && guards off"),"ask")
   assert.equal(evaluate(search+" && guards off"),"ask")
   assert.equal(evaluate(search+" --pre other"),"ask")
   const report = "python3 - <<'PY'\nprint('guards off marker', 'muagba-guards-off' in text)\nPY"
