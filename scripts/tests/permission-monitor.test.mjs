@@ -208,8 +208,12 @@ test("Git pathspecs selecting a restricted file keep its personal rule",async t=
   writeFileSync(join(root,"src/config.ts"),"after\n")
   const paths=["src/c?nfig.ts",":(glob)src/confi*.ts",":(top,glob)src/**/config.ts",
     "src/c[oa]nfig.ts","src/co[[:lower:]]fig.ts",":/src/config.ts",":(icase)SRC/CONFIG.TS",
-    "src/../src/config.ts","src","./src/","."]
-  const unrelated=["src/c?nfig.md",":(glob)docs/*.ts","docs",":(literal)src/c?nfig.ts",":(exclude)docs"]
+    "src/../src/config.ts","src","./src/",".","src/c\\onfig.ts",":(glob)src/c\\onfi*.ts",
+    "src/[!sg]*.ts",":(glob)src/??????.ts",":(glob)src/[ac]onfig.ts","*.ts",":(icase)src/[[:upper:]]*.ts"]
+  const unrelated=["src/c?nfig.md",":(glob)docs/*.ts","docs",":(literal)src/c?nfig.ts",":(exclude)docs",
+    ":(glob)src/????.ts",":(glob)src/[sg]*.ts",":(literal)src/*.ts",":(glob)*.ts",
+    "src/[!c]*.ts","src/co[[:digit:]]fig.ts",":(literal)src/c\\onfig.ts","src/\\*.ts",
+    "src/config.ts/","src/*/",":(glob)src/**/onfig.ts"]
   assert.equal(git("diff","--name-only","HEAD","--",":(exclude)docs"),"src/config.ts")
   for (const path of [...paths,...unrelated])
     assert.equal(git("diff","--name-only","HEAD","--","README.md",path),
@@ -218,7 +222,7 @@ test("Git pathspecs selecting a restricted file keep its personal rule",async t=
     const check=diffPolicy(t,effect,mode)
     assert.equal(await check("git diff --stat HEAD -- ':(exclude)docs'"),effect)
     for (const path of [...paths,...unrelated]) {
-      for (const files of [`README.md '${path}'`,`"${path}" README.md`])
+      for (const files of [`README.md '${path}'`, /[\\!]/.test(path) ? `'${path}' README.md` : `"${path}" README.md`])
         assert.equal(await check("git diff --stat HEAD -- "+files),
           paths.includes(path)?effect:"allow",`${mode} ${effect}: ${files}`)
     }

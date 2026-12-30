@@ -1,10 +1,11 @@
-import { posix, relative, resolve } from "node:path"
+import { relative, resolve } from "node:path"
 import { readFileSync } from "node:fs"
 import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { connectionPolicyDir } from "./connection-rules.ts"
 import { loadLayers, personalPermissions } from "./layers.ts"
+import { gitPaths } from "./git-pathspec.ts"
 import { tools } from "./project-defaults.ts"
 import marker from "../configuration/update-marker.json" with { type: "json" }
 
@@ -73,23 +74,6 @@ export function fileListStages(command: string) {
   return [first,...rest].map(part=>part.trim())
 }
 
-// Git interprets even quoted pathspecs. Approximate them with policy globs
-// only for detecting overlapping restrictions, never for granting access.
-function gitPaths(prefix: string, operand: string) {
-  const magic = /^:\(([^)]*)\)/.exec(operand)
-  const flags = magic?.[1].split(",") ?? []
-  const short = magic ? "" : /^:[/!^]*:?/.exec(operand)?.[0] ?? ""
-  const exclude = flags.includes("exclude") || /[!^]/.test(short)
-  const path = operand.slice((magic?.[0] ?? short).length)
-  const normalized = posix.normalize(path).replace(/\/$/, "")
-  const glob = normalized === "." ? "*" : flags.includes("literal") ? normalized :
-    normalized.replace(/\*\*\/|\[.*\]|\?|\{.*\}/g, "*").replace(/\*+/g, "*")
-  // A path may also select a directory and all its descendants.
-  const patterns = exclude ? [] : [`${prefix} ${glob}`]
-  if (!exclude && !glob.includes("*")) patterns.push(`${prefix} ${glob}/*`)
-  return {patterns, ignoreCase:flags.includes("icase")}
-}
-
 // Extra subjects are for restrictions only. Never use this scan to grant
 // an opaque command. An unsupported operand must not hide a later stage.
 function listChecks(command: string) {
@@ -126,9 +110,13 @@ function listChecks(command: string) {
         offset += raw.length + 1
       }
       // With exclusions alone Git starts from all paths.
-      const all = specs.size && ![...specs.values()].some(spec=>spec.patterns.length)
-      if (all) for (const spec of specs.values()) spec.patterns.push(`${match[1]} *`)
-      for (const [key,spec] of specs) git.set(key,spec)
+      const exclusions = [...specs.values()].filter(spec=>spec.exclude)
+      const all = specs.size === exclusions.length
+      for (const [key,spec] of specs) {
+        if (all) spec.patterns.push(`${match[1]} *`)
+        git.set(key,{...spec,matches:rule=>rule.startsWith(match[1]+" ") &&
+          (all || (!spec.exclude && spec.matches(rule))) && !exclusions.some(item=>item.matches(rule))})
+      }
     }
     words = []
   }

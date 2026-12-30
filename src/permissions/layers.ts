@@ -199,7 +199,7 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     resource: string,
     role: string | undefined,
     connection?: ConnectionDecision,
-    overlap?: {patterns: string[]; ignoreCase?: boolean},
+    overlap?: {patterns: string[]; ignoreCase?: boolean; matches?: (rule:string)=>boolean},
   ) {
     const trace: Match[] = [];
     // Resolve each overlapping restriction in layer order before combining
@@ -212,7 +212,10 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
         if (!matches(entry, action, resource)) {
           if (!overlap || !ruleMatches(entry.action, action)) continue
           const fold = (s:string) => overlap.ignoreCase ? s.toLowerCase() : s
-          if (!overlap.patterns.some(pattern=>mayOverlap(fold(pattern),fold(entry.resource)))) continue
+          const applies = overlap.matches && !entry.resource.includes("*")
+            ? overlap.matches(entry.resource)
+            : overlap.patterns.some(pattern=>mayOverlap(fold(pattern),fold(entry.resource)))
+          if (!applies) continue
           for (const pattern of partial.keys()) {
             if (!matches(entry, action, pattern)) continue
             // An overriding allow explains why the general grant still
