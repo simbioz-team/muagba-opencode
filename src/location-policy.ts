@@ -7,6 +7,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { modelName } from "./routing.ts"
+import { prepareWorktreeEnv } from "./shared/worktree-env.ts"
 import {
   effectiveRouting, legacyRoutingFile, readOrchestrationSettings, type RoutingSelection,
 } from "./orchestration/configuration.ts"
@@ -135,7 +136,10 @@ export function preflightLocation(root: string, selected?: RoutingSelection) {
 export async function prepareLocation(ctx: any, root: string, directory: string, agent: string, api = query,
     assignedModel?: string | null, selected?: RoutingSelection) {
   const preflight = preflightLocation(root, selected)
-  if (!preflight) return async (_child: any, _parentID: string) => {}
+  if (!preflight) {
+    await prepareWorktreeEnv(directory, root)
+    return async (_child: any, _parentID: string) => {}
+  }
   const { main, policyFile, policy, routingRoot, routes } = preflight
   const projectID = ctx.location.project?.id
   const dir = join(directory, ".opencode")
@@ -234,6 +238,7 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
       throw new Error(`MUAGBA plugin, restrictions or role ${agent} differ in ${directory}; check /reload`)
   }
   await check()
+  await prepareWorktreeEnv(directory, root)
   return async (child: any, parentID: string) => {
     await check()
     const actual = await ctx.session.get({sessionID:child.id})

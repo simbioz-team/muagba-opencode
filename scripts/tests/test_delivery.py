@@ -75,6 +75,18 @@ test ! -f bad
         self.cmd("./.opencode/land", self.target, task, fail=True)
         self.assertEqual(self.cmd("git", "rev-parse", "HEAD"), previous)
 
+    def test_candidate_gets_ignored_env_before_setup(self):
+        (self.path / ".gitignore").write_text(".env\n")
+        (self.path / ".env").write_text("DEVELOPMENT=fixture\n")
+        (self.path / ".opencode/worktree-setup").write_text(
+            'cmp -s "$MUAGBA_MAIN_CHECKOUT/.env" .env || exit 1\n'
+        )
+        self.cmd("git", "add", ".gitignore", ".opencode/worktree-setup")
+        self.cmd("git", "commit", "-qm", "require env during setup")
+        output = self.cmd("./.opencode/land", self.target, self.task(1))
+        self.assertNotIn("DEVELOPMENT", output)
+        self.assertEqual(self.cmd("git", "ls-files", ".env"), "")
+
     def test_land_cannot_credit_unconfigured_yaml(self):
         check = self.path / ".opencode/check.sh"
         check.write_text("#!/bin/sh\nprintf '%s\\n' 'Нет настроенных проверок.'\n")

@@ -236,6 +236,8 @@ try {
   git(root,"init","-q")
   git(root,"add",".opencode")
   git(root,"commit","-qm","initial")
+  writeFileSync(join(root,".git/info/exclude"),".env\n")
+  writeFileSync(join(root,".env"),"DEVELOPMENT=fixture\n")
   const parent = {projectID:"project",location:{directory:root},permissions:[{action:"shell",resource:"push",effect:"deny"}]}
   const coordinators = {
     boss:parent,
@@ -270,6 +272,10 @@ try {
       },
       move:async({directory})=>{child.location={directory}; afterMove?.(directory)},
       prompt:async({text})=>{
+        if (!prompts) {
+          assert.equal(readFileSync(join(child.location.directory,".env"),"utf8"),"DEVELOPMENT=fixture\n")
+          assert.doesNotMatch(text,/DEVELOPMENT=fixture/)
+        }
         lastPrompt = text
         prompts++
         if (loseAcknowledgement) throw Object.assign(Error("Transport closed"),{_tag:"HttpClientError",status:504})

@@ -1,11 +1,99 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { matchingSiblingPolicy, prepareLocation, provisionSibling } from "../../src/location-policy.ts"
 import { inheritedPushWorktree, registeredPushWorktree } from "../../src/policy.ts"
+import { runGate } from "../../src/gate.ts"
+import { prepareWorktreeEnv } from "../../src/shared/worktree-env.ts"
+
+for (const nested of [true,false]) test(`prepare worker environment before dispatch (nested=${nested})`, async t=>{
+  const {root,dir,prepare,policy}=fixture(t,nested)
+  rmSync(policy)
+  const other=join(root,"../unused")
+  execFileSync("git",["-C",root,"worktree","add","-q","--detach",other])
+  writeFileSync(join(root,".git/info/exclude"),".env\n")
+  if(nested) writeFileSync(join(root,".worktreeinclude"),".env\n.env.local\n.opencode/docsys-home\n")
+  const target=join(dir,".env")
+  await prepare()
+  assert.equal(existsSync(target),false)
+  const sample=Buffer.from("DEVELOPMENT=fixture\r\n")
+  writeFileSync(join(root,".env"),sample)
+  await prepare()
+  assert.deepEqual(readFileSync(target),sample)
+  assert.equal(statSync(target).mode & 0o077,0)
+  assert.equal(existsSync(join(other,".env")),false)
+  assert.equal(execFileSync("git",["-C",dir,"status","--porcelain"],{encoding:"utf8"}),"")
+  writeFileSync(target,"local")
+  await prepare()
+  assert.equal(readFileSync(target,"utf8"),"local")
+})
+
+test("manual gate prepares an existing tree before invoking its check",async t=>{
+  const {root,dir}=fixture(t)
+  writeFileSync(join(root,".git/info/exclude"),".env\n")
+  writeFileSync(join(root,".env"),"DEVELOPMENT=fixture")
+  mkdirSync(join(dir,".opencode"))
+  writeFileSync(join(dir,".opencode/check.sh"),"#!/bin/sh\ntest -s .env\n",{mode:0o755})
+  const gate=await runGate(dir,"Stop")
+  assert.equal(gate.ok,true,gate.output)
+  assert.doesNotMatch(gate.output,/DEVELOPMENT/)
+})
+
+test("worktree environment respects exclusions, Git tracking and repository boundaries",async t=>{
+  const {root,dir}=fixture(t,false)
+  const other=fixture(t)
+  const source=join(root,".env"), target=join(dir,".env"), spec=join(root,".worktreeinclude")
+  const skip=async (owner=root)=>{
+    await prepareWorktreeEnv(dir,owner)
+    assert.equal(existsSync(target),false)
+  }
+  writeFileSync(source,"fixture")
+  await skip()
+  writeFileSync(join(root,".gitignore"),".env\n")
+  await skip()
+  writeFileSync(join(dir,".gitignore"),".env\n")
+  await skip(other.root)
+  writeFileSync(spec,".env\n!.env\n")
+  await skip()
+  writeFileSync(spec,".env.local\n")
+  await skip()
+  writeFileSync(spec,".env\n")
+  execFileSync("git",["-C",root,"add","-f",".env"])
+  await skip()
+  execFileSync("git",["-C",root,"reset","-q","--",".env"])
+  writeFileSync(target,"tracked")
+  execFileSync("git",["-C",dir,"add","-f",".env"])
+  rmSync(target)
+  await skip()
+})
+
+test("worktree environment skips symlinks and publishes complete files under concurrent opens",async t=>{
+  const {root,dir}=fixture(t)
+  const source=join(root,".env"), target=join(dir,".env")
+  writeFileSync(join(root,".git/info/exclude"),".env\n")
+  symlinkSync(join(root,".opencode/permissions.json"),source)
+  await prepareWorktreeEnv(dir)
+  assert.equal(existsSync(target),false)
+  rmSync(source)
+  const sample=Buffer.alloc(131073,65)
+  writeFileSync(source,sample)
+  const outside=join(root,"outside")
+  linkSync(source,outside)
+  await prepareWorktreeEnv(dir)
+  assert.equal(existsSync(target),false)
+  rmSync(outside)
+  symlinkSync(outside,target)
+  await prepareWorktreeEnv(dir)
+  assert.equal(existsSync(outside),false)
+  rmSync(target)
+  await Promise.all(Array.from({length:4},async()=>{
+    await prepareWorktreeEnv(dir)
+    assert.deepEqual(readFileSync(target),sample)
+  }))
+})
 
 test("plain git sibling receives all role models and restrictions without global credentials",async t=>{
   const {root,dir}=fixture(t,false)

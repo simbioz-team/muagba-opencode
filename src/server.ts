@@ -7,6 +7,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { agentDir, guardsOff, whenGuarded, watchGuards, PLUGIN_ROOT } from "./config"
 import { runtimePaths } from "./shared/runtime-paths.ts"
+import { prepareWorktreeEnv } from "./shared/worktree-env.ts"
 import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
 import { configurationSetupTool } from "./configuration/setup.ts"
@@ -602,7 +603,10 @@ export default Plugin.define({
       if (guardsOff(root)) return
       void notifyUpdate(sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
     }
-    await ctx.session.hook("prompt", ({sessionID}) => showPermissionUpdate(sessionID))
+    await ctx.session.hook("prompt", async ({sessionID}) => {
+      await prepareWorktreeEnv(root, main)
+      showPermissionUpdate(sessionID)
+    })
 
     const lastAssistantText = async (sessionID: string): Promise<string> => {
       try {

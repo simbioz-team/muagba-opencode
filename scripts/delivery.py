@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from branch_rules import check_remote_head, delivery_target, load, push_protected, RulesError, RulesNotFound, task_parent
+from worktree_include import prepare_env
 
 
 def git(*args, cwd=None):
@@ -64,6 +65,7 @@ def verify_candidate(sha, store, base):
     path = Path(tempfile.mkdtemp(prefix="muagba-land-")) / "candidate"
     git("worktree", "add", "--detach", "-q", str(path), sha)
     try:
+        prepare_env(path, Path.cwd())
         if (path / ".opencode/worktree-setup").is_file():
             subprocess.run(["bash", ".opencode/worktree-setup"], cwd=path, check=True,
                            env={**os.environ, "MUAGBA_MAIN_CHECKOUT": os.getcwd(),
