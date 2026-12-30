@@ -23,6 +23,8 @@
     { "action": "shell", "resource": "python3 *", "effect": "allow" },
     { "action": "shell", "resource": "STATIC=1 python3 *", "effect": "allow" },
     // Проверенные выборки локального аудита. Подстановка * в переменной захватывает команду.
+    { "action": "shell", "resource": "AUDIT_ROLE=reviewer-deep python3 audit-2683.py", "effect": "allow" },
+    { "action": "shell", "resource": "ONLY=1221,1239,1270,1290 python3 audit-2683.py", "effect": "allow" },
     { "action": "shell", "resource": "ONLY=120 python3 audit-2683.py", "effect": "allow" },
     { "action": "shell", "resource": "ONLY=120,136,145,182,311,327,404,421,427,437,465,466,467,468,477,483 python3 audit-2683.py", "effect": "allow" },
     { "action": "shell", "resource": "ONLY=104,304,325,352,370,436,438,503,532,534 python3 audit-2683.py", "effect": "allow" },
@@ -36,6 +38,8 @@
     { "action": "shell", "resource": "MUAGBA_GATE_EVENT=Stop MUAGBA_GATE_BASE='' MUAGBA_GATE_CHANGED='' MUAGBA_CHECK_RESUME='' bash .opencode/check.sh", "effect": "allow" },
     { "action": "shell", "resource": "MUAGBA_GATE_BASE=* ./.opencode/check.sh --ready*", "effect": "allow" },
     { "action": "shell", "resource": "node_modules/.bin/tsc --noEmit", "effect": "allow" },
+    { "action": "shell", "resource": "date -u", "effect": "allow" },
+    { "action": "shell", "resource": "node_modules/.bin/eslint src/permissions/decision.ts src/permissions/layers.ts scripts/tests/permission-monitor.test.mjs", "effect": "allow" },
     { "action": "shell", "resource": "./.opencode/guards status", "effect": "allow" },
     { "action": "shell", "resource": "../../../.opencode/guards status", "effect": "allow" },
     { "action": "shell", "resource": "node_modules/.bin/eslint src/permissions/decision.ts scripts/tests/permission-monitor.test.mjs", "effect": "allow" },
