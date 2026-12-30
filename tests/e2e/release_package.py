@@ -29,6 +29,8 @@ CONFIGURED = "v0.7.0"
 CONFIGURED_COMMIT = "e85397936d1d91d36fa9ad8b91311e744b099462"
 PREVIOUS = "v0.8.0"
 PREVIOUS_COMMIT = "51251a58984ff73001cc6fea52b7ca168a38b08a"
+STABLE = "v0.8.1"
+STABLE_COMMIT = "402c163bcf9d2dafb0aa363fd766825ef8e5be12"
 OPENCODE_VERSION = "2.6.7"
 SETUP = "muagba_setup_configuration"
 UPDATE = "muagba-base/permissions-update"
@@ -168,7 +170,12 @@ def live_project(env, project, phase):
 
 def update_form(api, sid, title):
     path = f"session/{sid}/form"
-    form, = WAIT(lambda: api("GET", path), title)
+    try:
+        form, = WAIT(lambda: api("GET", path), title)
+    except AssertionError as error:
+        inbox = api("GET", f"session/{sid}/inbox")
+        error.add_note(f"Update messages: {json.dumps(inbox, ensure_ascii=False)[:1200]}")
+        raise
     require(form["title"] == title and form["metadata"]["muagbaPermissionPlan"],
             f"Unexpected update form: {form}")
     return form
@@ -452,6 +459,56 @@ def previous_release_upgrade(env, root, candidate, version):
     print(f"PASS rollback to {PREVIOUS}", flush=True)
 
 
+def stable_upgrade(env, root, candidate, version):
+    baseline = released_package(env, root, "stable", STABLE, STABLE_COMMIT)
+    project = root / "stable-project"
+    git(env, root, "init", "-q", project)
+    configure(project, baseline)
+    (project / ".opencode").mkdir()
+    session(env, project, baseline, [(SETUP, {}, STABLE[1:])], f"Initialize {STABLE}", dismiss_update=True)
+    check_configuration(env, project, baseline, STABLE[1:], fresh=True)
+    config = project / ".muagba"
+    local = config / "local/demo.yaml"
+    local.parent.mkdir(exist_ok=True)
+    local.write_text("# local setting\n", encoding="utf-8")
+    manifest = config / "manifest.json"
+    original = manifest.read_bytes()
+    # Linked sessions read the main checkout's orchestration settings.
+    # Switch their plugin before approving the new common manifest.
+    linked = root / "stable-linked"
+    git(env, project, "add", "opencode.jsonc", ".muagba")
+    git(env, project, "commit", "-qm", "Stable configuration")
+    git(env, project, "worktree", "add", "--detach", linked, "HEAD")
+    (linked / ".opencode").mkdir(exist_ok=True)
+    configure(linked, candidate)
+    linked_read = [("read", {"path": str(linked / ".muagba/manifest.json")}, STABLE[1:])]
+    session(env, linked, candidate, linked_read, "Linked candidate before common update")
+    configure(project, candidate)
+    with live_project(env, project, f"Update {STABLE}") as (api, sid), ThreadPoolExecutor() as pool:
+        for action, title in [("", "Обновить управляемые файлы проекта?"),
+                              ("rollback", "Откатить обновление MUAGBA?")]:
+            request = pool.submit(api, "POST", f"session/{sid}/command", {"name": UPDATE, "text": action})
+            form = update_form(api, sid, title)
+            verify_plugin(plugin_root_marker(project), candidate, "Stable upgrade")
+            if not action:
+                require(manifest.read_bytes() == original, "Manifest changed before approval")
+            answer_form(api, sid, form, "apply")
+            request.result()
+            require(local.read_text(encoding="utf-8") == "# local setting\n", "Local settings changed")
+            if not action:
+                check_configuration(env, project, candidate, version)
+                check_empty_profile(env, project)
+                session(env, linked, candidate, linked_read, "Linked candidate after common update")
+    require(manifest.read_bytes() == original, "Stable manifest not restored")
+    configure(linked, baseline)
+    session(env, linked, baseline, linked_read, "Linked stable after rollback")
+    configure(project, baseline)
+    session(env, project, baseline, [("read", {"path": str(manifest)}, STABLE[1:])],
+            f"Return to {STABLE}", dismiss_update=True)
+    check_configuration(env, project, baseline, STABLE[1:], fresh=True)
+    print(f"PASS upgrade and rollback from {STABLE}", flush=True)
+
+
 def main():
     start = monotonic()
     with tempfile.TemporaryDirectory(prefix="muagba-release-") as directory:
@@ -544,6 +601,7 @@ def main():
         check_legacy()
         configured_upgrade(env, root, candidate, version, clean)
         previous_release_upgrade(env, root, candidate, version)
+        stable_upgrade(env, root, candidate, version)
     print(f"PASS release package install, upgrade and rollback ({monotonic() - start:.1f}s)", flush=True)
 
 

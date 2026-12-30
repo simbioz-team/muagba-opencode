@@ -1,7 +1,12 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
+  closeSync,
+  constants,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   writeFileSync,
@@ -549,14 +554,14 @@ export function readinessNotice(root: string, main = root, cache?: string) {
   let previous: Set<string> | undefined;
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   const file = cache && join(cache, hash(root) + ".json");
-  if (file)
-    try {
-      const saved = JSON.parse(readFileSync(file, "utf8"));
-      if (Array.isArray(saved)) previous = new Set(saved);
-    } catch {
-      /* First launch or unavailable cache. */
-    }
-  async function notify(deliver: (text: string) => Promise<unknown>) {
+  async function notify(deliver: (text: string) => Promise<unknown>, history?: string) {
+    if (history)
+      try {
+        const saved = JSON.parse(readFileSync(history, "utf8"));
+        if (Array.isArray(saved)) previous = new Set(saved);
+      } catch {
+        /* First launch or unavailable cache. */
+      }
     const facts = readiness(root, main, undefined, true);
     const gaps = facts.filter(
       (f) =>
@@ -580,27 +585,54 @@ export function readinessNotice(root: string, main = root, cache?: string) {
         : "";
     if (text) await deliver(text);
     previous = new Set([...messages].map(hash));
-    if (cache && file)
+    if (history)
       try {
-        mkdirSync(cache, { recursive: true, mode: 0o700 });
-        if (realpathSync(cache) === cache) {
-          const temp = file + "." + randomUUID();
-          writeFileSync(temp, JSON.stringify([...previous]), {
-            flag: "wx",
-            mode: 0o600,
-          });
-          renameSync(temp, file);
-        }
+        const temp = history + "." + randomUUID();
+        writeFileSync(temp, JSON.stringify([...previous]), {
+          flag: "wx",
+          mode: 0o600,
+        });
+        renameSync(temp, history);
       } catch {
         /* Keep the in-memory history. */
       }
     return text;
   }
+  // Hold a separate inode across delivery and atomic rename. Waiting for
+  // another instance must not block the event loop that delivers its notice.
+  async function shared(deliver: (text: string) => Promise<unknown>) {
+    if (!cache || !file) return notify(deliver);
+    let fd: number | undefined;
+    try {
+      mkdirSync(cache, { recursive: true, mode: 0o700 });
+      if (realpathSync(cache) !== cache) return notify(deliver);
+      fd = openSync(file + ".lock", constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+      if (!fstatSync(fd).isFile()) throw Error("Invalid cache lock");
+      const descriptor = fd;
+      const status = await new Promise<number | null>((done, reject) => {
+        spawn("flock", ["3"], {
+          stdio: ["ignore", "ignore", "ignore", descriptor],
+        }).once("error", reject).once("exit", done);
+      });
+      if (status !== 0) {
+        closeSync(fd);
+        return notify(deliver);
+      }
+    } catch {
+      if (fd !== undefined) closeSync(fd);
+      return notify(deliver);
+    }
+    try {
+      return await notify(deliver, file);
+    } finally {
+      closeSync(fd);
+    }
+  }
   // Sessions in this location share the history. Recompute after the
   // previous delivery settles, including when its recipient disappeared.
   let pending = Promise.resolve();
   return (deliver: (text: string) => Promise<unknown>) => {
-    const result = pending.then(() => notify(deliver));
+    const result = pending.then(() => shared(deliver));
     pending = result.then(
       () => {},
       () => {},

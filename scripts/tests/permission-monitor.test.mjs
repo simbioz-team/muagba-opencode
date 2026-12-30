@@ -45,6 +45,8 @@ deny: [{shell: 'tail -2'}, {shell: 'wc -l src/config.ts'}]
   assert.equal(await check("wc -l src/pipeline*.ts scripts/tests/*pipeline*"),"allow")
   assert.equal(await check("wc -l private/*.ts"),"ask")
   assert.equal(await check("node --test scripts/tests/*.mjs | tail -2"),"deny")
+  assert.equal(await check("wc -l docs/a.md | tail -2 2>&1"),"deny")
+  assert.equal(await check("wc -l docs/a.md | tail 2>&1 -2"),"deny")
   assert.equal(await check("wc -l src/*.ts",false),"ask")
   assert.equal(await check("wc -l src/*.ts",true,"researcher"),"ask")
   for (const command of ["wc -l src/.. src/*.ts","wc -l *.txt","wc -l ../*.txt","wc -l src/**/*.ts","wc -l src/$(id)*",
@@ -392,6 +394,26 @@ deny: [{shell: 'wc -l src/config.ts'}, {shell: 'tail -2'}]
     assert.ok(blocked.trace.some(rule=>rule.file===".muagba/local/permissions.yaml"))
     assert.equal(blocked.trace.at(-1).effect,"deny")
   }
+})
+
+test("an unmatched final stage delegates while preserving personal evidence",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'wc *'}]\ndeny: [{shell: 'wc -l src/config.ts'}]\n")
+  const personal=".muagba/local/permissions.yaml"
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,personal),"version: 1\nallow: [{shell: 'wc -l src/config.ts'}]\n")
+  const policy=policyForLaunch(root,"day")
+  const resources=["wc -l src/*.ts | tail -25"]
+  const result=await resolveOperation(policy.layers,"shell",resources,"build",undefined,true)
+  assert.equal(result.effect,"ask")
+  assert.deepEqual(result.trace,[])
+  assert.ok(result.relatedRules.some(rule=>rule.file===personal && rule.effect==="allow"))
+  const rows=[]
+  const monitor=createMonitor({root,main:root,mode:"day",night:()=>false,projectMode:true,
+    ...policy,metadata:()=>({role:"build"}),write:row=>rows.push(row),defer:()=>assert.fail()})
+  const event={sessionID:"s",agent:"build",action:"shell",resources,effect:"allow"}
+  await monitor.evaluate(async (_,decision)=>{assert.equal(decision,undefined)})(event)
+  assert.equal(event.effect,"allow")
+  assert.ok(rows.at(-1).rules.some(rule=>rule.file===personal && rule.effect==="allow"))
 })
 
 test("multi-file test and Git invocations keep restrictions on later operands",async t=>{
