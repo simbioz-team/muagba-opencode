@@ -19,6 +19,22 @@ const notice = {type:"system",id:"notice",metadata:{notice:"instructions",instru
 const update = {...notice,id:"update",text:'The context under "muagba-journal" changed and supersedes the previous value:\n'+notice.text.replace("154","467")}
 const check = (...middle)=>correlate([user,...middle,answer,idle],[delivery])
 
+test("stopped review interrupted before shell start requires terminal interrupted idle",async()=>{
+  const directory=execFileSync("git",["rev-parse","--show-toplevel"],{encoding:"utf8"}).trim()
+  const base=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim()
+  const skipped={type:"tool",name:"shell",state:{status:"error",input:{command:"pwd"},
+    error:{type:"tool.execution",message:"Command interrupted by the user before it started."}}}
+  const aborted={...tools(skipped,skipped,skipped),finish:"error",error:{type:"aborted"}}
+  const end={...idle,outcome:"interrupted"}
+  const stopped=(...rows)=>stoppedHistory([user,...rows],[delivery],directory,base)
+  assert.equal(correlate([user,aborted,end],[delivery]),undefined)
+  assert.deepEqual(await stopped(aborted,end),{outcome:"interrupted",answer:undefined})
+  for (const tail of [[],[idle],[{...idle,outcome:"failed"}],[answer,idle],[{...user,id:"other"},end]])
+    assert.equal(await stopped(aborted,...tail),undefined)
+  for (const part of [read,{...skipped,name:"read"},{...skipped,state:{status:"running"}},{type:"text",text:"ok"}])
+    assert.equal(await stopped({...aborted,content:[skipped,part]},end),undefined)
+})
+
 test("Q-167: only stopped recovery recognizes an aborted tool and a verified AGENTS.md",async()=>{
   const git=(...args)=>execFileSync("git",args,{encoding:"utf8"})
   const directory=git("rev-parse","--show-toplevel").trim()
