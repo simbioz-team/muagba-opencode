@@ -50,9 +50,10 @@ test("release checks allow reviewed reads without enabling writes or CI restarts
 test("release audit permits only the reviewed GET and lint invocation", () => {
   const comments = "gh api 'repos/simbioz-team/muagba-opencode/issues/comments?since=2026-12-30T06:28:00Z' --jq '.[]|[.html_url,.body[:360]]'"
   const lint = "node_modules/.bin/eslint src/permissions/decision.ts scripts/tests/permission-monitor.test.mjs"
-  for (const command of [comments,lint,comments+" -X POST",comments+" -f body=x",
+  const updateLint = "node_modules/.bin/eslint scripts/tests/permission-update.test.mjs"
+  for (const command of [comments,lint,updateLint,updateLint+" --fix",comments+" -X POST",comments+" -f body=x",
     comments.replace("comments?", "other?"),lint+" --fix",lint+" --config other"]) {
-    const expected = command===comments || command===lint
+    const expected = command===comments || command===lint || command===updateLint
     assert.equal(config.findLast(r=>r.action==="shell" && permissionMatches(r.resource,command,true))?.effect==="allow",expected,command)
     assert.equal(profile.allow.some(r=>r.shell && ruleMatches(r.shell,command)),expected,command)
   }
@@ -72,6 +73,16 @@ test("temporary worktree reads cannot grant extra Git arguments", () => {
   for (const command of [compare,compare.replace("review/", "review/other "),compare+" .env",compare.replace("review/", "review/\t")]) {
     assert.equal(config.findLast(r=>r.action==="shell" && permissionMatches(r.resource,command,true))?.effect==="allow",command===compare,command)
     assert.equal(profile.allow.some(r=>r.shell && ruleMatches(r.shell,command)),false)
+  }
+})
+
+test("the guards wrapper permits status only", () => {
+  for (const prefix of ["./.opencode/guards","../../../.opencode/guards"]) {
+    for (const arg of ["status","on","off","status off"]) {
+      const command=`${prefix} ${arg}`
+      assert.equal(config.findLast(r=>r.action==="shell" && permissionMatches(r.resource,command,true))?.effect==="allow",arg==="status")
+      assert.equal(profile.allow.some(r=>r.shell && ruleMatches(r.shell,command)),arg==="status")
+    }
   }
 })
 
