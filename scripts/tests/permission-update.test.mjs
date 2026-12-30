@@ -231,6 +231,49 @@ test("compatible choices move into the common config without approving unrelated
   assert.equal(updatePlan(root,{...supply,configuration:projectConfigurationProposal(root,[])}).paused,false)
 })
 
+test("offer and approval keep the previous manifest in the same rollback",async t=>{
+  const {root,write}=fixture(t)
+  initializeProjectConfiguration(root,"0.8.1",[generalConfiguration,...orchestrationDefinitions()])
+  write(".muagba/config.yaml",`mechanisms:
+  orchestration: native
+  permissions: legacy
+  checks: legacy
+updates:
+  autoApplyCompatible: false
+`)
+  const path=".muagba/manifest.json"
+  const original=readSafe(root,path)
+  const approvals=[]
+  const plans=[]
+  let command
+  const ctx={
+    command:{transform:cb=>cb({add:entry=>{command=entry}})},
+    session:{
+      synthetic:async()=>{},
+      get:async()=>({location:{directory:root}}),
+      form:{
+        create:async form=>{
+          approvals.push(readSafe(root,path))
+          plans.push(form.metadata.muagbaPermissionPlan)
+          return {id:"form"}
+        },
+        get:async()=>({state:{status:"answered",answer:{decision:"apply"}}}),
+      },
+    },
+  }
+  const offer=await registerPermissionUpdate(ctx,{
+    root,main:root,inventory:async()=>[],pluginRoot,log:()=>{},signal:new AbortController().signal,night:()=>false,
+    configuration:()=>projectConfigurationProposal(root,[]),frame:()=>planFrame(root,pluginRoot),
+  })
+  await offer("session")
+  const updated=readSafe(root,path)
+  assert.equal(JSON.parse(updated).muagbaVersion,permissionSupply(pluginRoot,[]).version)
+  await command.execute({sessionID:"session",prompt:{text:"rollback"}})
+  assert.equal(readSafe(root,path),original)
+  assert.deepEqual(approvals,[original,updated])
+  assert.match(plans[0],/обновите плагин в связанных рабочих деревьях/)
+})
+
 test("unregistered managed mode with no eligible route cannot activate automatically",async t=>{
   const {root,write} = fixture(t)
   const source = "mechanisms:\n  orchestration: managed\nupdates:\n  autoApplyCompatible: false\n"

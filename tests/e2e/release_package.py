@@ -473,6 +473,16 @@ def stable_upgrade(env, root, candidate, version):
     local.write_text("# local setting\n", encoding="utf-8")
     manifest = config / "manifest.json"
     original = manifest.read_bytes()
+    # Linked sessions read the main checkout's orchestration settings.
+    # Switch their plugin before approving the new common manifest.
+    linked = root / "stable-linked"
+    git(env, project, "add", "opencode.jsonc", ".muagba")
+    git(env, project, "commit", "-qm", "Stable configuration")
+    git(env, project, "worktree", "add", "--detach", linked, "HEAD")
+    (linked / ".opencode").mkdir(exist_ok=True)
+    configure(linked, candidate)
+    linked_read = [("read", {"path": str(linked / ".muagba/manifest.json")}, STABLE[1:])]
+    session(env, linked, candidate, linked_read, "Linked candidate before common update")
     configure(project, candidate)
     with live_project(env, project, f"Update {STABLE}") as (api, sid), ThreadPoolExecutor() as pool:
         for action, title in [("", "Обновить управляемые файлы проекта?"),
@@ -488,8 +498,13 @@ def stable_upgrade(env, root, candidate, version):
             if not action:
                 check_configuration(env, project, candidate, version)
                 check_empty_profile(env, project)
+                session(env, linked, candidate, linked_read, "Linked candidate after common update")
     require(manifest.read_bytes() == original, "Stable manifest not restored")
+    configure(linked, baseline)
+    session(env, linked, baseline, linked_read, "Linked stable after rollback")
     configure(project, baseline)
+    session(env, project, baseline, [("read", {"path": str(manifest)}, STABLE[1:])],
+            f"Return to {STABLE}", dismiss_update=True)
     check_configuration(env, project, baseline, STABLE[1:], fresh=True)
     print(f"PASS upgrade and rollback from {STABLE}", flush=True)
 
