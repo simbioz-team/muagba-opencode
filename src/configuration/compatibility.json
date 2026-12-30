@@ -1,4 +1,21 @@
 {
+  "0.9": {
+    "0.8": {
+      "config.yaml": 1,
+      "checks/config.yaml": 1,
+      "checks/checks.yaml": 1,
+      "checks/groups.yaml": 1,
+      "checks/workflow.yaml": 1,
+      "checks/readiness.yaml": 1,
+      "orchestration/config.yaml": 1,
+      "orchestration/routing.yaml": 1,
+      "orchestration/execution.yaml": 1,
+      "orchestration/review.yaml": 1,
+      "orchestration/acceptance.yaml": 1,
+      "orchestration/parallelism.yaml": 1,
+      "orchestration/reporting.yaml": 1
+    }
+  },
   "0.8": {
     "0.7": {
       "config.yaml": 1,
