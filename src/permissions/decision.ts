@@ -1,4 +1,4 @@
-import { relative, resolve } from "node:path"
+import { posix, relative, resolve } from "node:path"
 import { readFileSync } from "node:fs"
 import { shellParts } from "../policy.ts"
 import { fileOperations, isInside, canonicalPath } from "../project-permissions.ts"
@@ -73,10 +73,28 @@ export function fileListStages(command: string) {
   return [first,...rest].map(part=>part.trim())
 }
 
+// Git interprets even quoted pathspecs. Approximate them with policy globs
+// only for detecting overlapping restrictions, never for granting access.
+function gitPaths(prefix: string, operand: string) {
+  const magic = /^:\(([^)]*)\)/.exec(operand)
+  const flags = magic?.[1].split(",") ?? []
+  const short = magic ? "" : /^:[/!^]*:?/.exec(operand)?.[0] ?? ""
+  const exclude = flags.includes("exclude") || /[!^]/.test(short)
+  const path = operand.slice((magic?.[0] ?? short).length)
+  const normalized = posix.normalize(path).replace(/\/$/, "")
+  const glob = normalized === "." ? "*" : flags.includes("literal") ? normalized :
+    normalized.replace(/\*\*\/|\[.*\]|\?|\{.*\}/g, "*").replace(/\*+/g, "*")
+  // A path may also select a directory and all its descendants.
+  const patterns = exclude ? [] : [`${prefix} ${glob}`]
+  if (!exclude && !glob.includes("*")) patterns.push(`${prefix} ${glob}/*`)
+  return {patterns, ignoreCase:flags.includes("icase")}
+}
+
 // Extra subjects are for restrictions only. Never use this scan to grant
 // an opaque command. An unsupported operand must not hide a later stage.
 function listChecks(command: string) {
   const checks = new Set<string>()
+  const git = new Map<string,ReturnType<typeof gitPaths>>()
   const stages: string[] = []
   let words: string[] = [], word = "", quote = "", escaped = false
   function flush() {
@@ -95,15 +113,22 @@ function listChecks(command: string) {
     const match = fileCommand.exec(plain) ?? diffPaths.exec(plain)
     if (match) {
       const start = plain.length - match[2].length
+      const specs = new Map<string,ReturnType<typeof gitPaths>>()
       let offset = 0
       for (const raw of argv) {
         if (offset >= start && !raw.startsWith("-")) {
           const literal = raw.replace(/'([^']*)'|"([^"]*)"|\\(.)/g,"$1$2$3")
           for (const path of [raw,literal,literal.replace(/^(?:\.\/)+/, "")])
             if (path) checks.add(`${match[1]} ${path}`)
+          if (match[1].startsWith("git ") && literal)
+            specs.set(`${match[1]} ${literal}`,gitPaths(match[1],literal))
         }
         offset += raw.length + 1
       }
+      // With exclusions alone Git starts from all paths.
+      const all = specs.size && ![...specs.values()].some(spec=>spec.patterns.length)
+      if (all) for (const spec of specs.values()) spec.patterns.push(`${match[1]} *`)
+      for (const [key,spec] of specs) git.set(key,spec)
     }
     words = []
   }
@@ -129,7 +154,7 @@ function listChecks(command: string) {
   }
   stage()
   if (checks.size) for (const text of stages) checks.add(text)
-  return checks
+  return {operands:checks,git}
 }
 const policyPaths = [
   ...readFileSync(new URL("./defaults/policy-paths.txt",import.meta.url),"utf8").trim().split(/\r?\n/),
@@ -142,12 +167,12 @@ export async function resolveOperation(layers: Layers, action: string, resources
     role?: string, connection?: ResolveConnection, daytime = false): Promise<Decision> {
   let result: Decision | undefined
   const evidence = new Map<string,Decision["trace"][number]>()
-  const inputs = (resources.length ? resources : ["*"]).map(resource=>({
-    resource, operands: action === "shell" && role === "build"
-      ? listChecks(resource) : new Set<string>()
-  }))
+  const inputs = (resources.length ? resources : ["*"]).map(resource=>{
+    const list = action === "shell" && role === "build" ? listChecks(resource) : undefined
+    return {resource, operands:list?.operands ?? new Set<string>(), git:list?.git}
+  })
   const list = inputs.some(input=>input.operands.size > 0)
-  for (const {resource, operands} of inputs) {
+  for (const {resource, operands, git} of inputs) {
     const simple = action === "shell" ? shellParts(resource) : [resource]
     const stages = simple ?? (daytime && role === "build" ? fileListStages(resource) ?? literalProgram(resource) ??
       (layers.decide(action,resource,role).source === `${connectionPolicyDir}/roles/build.yaml` ? buildStages(resource) : null) : null)
@@ -157,9 +182,9 @@ export async function resolveOperation(layers: Layers, action: string, resources
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
       const file = binding?.authoritative && !binding.layer ? undefined : binding
-      // Git expands quoted pathspecs even when the shell sees a literal.
       const pattern = subject.includes("*") && ((!simple && !!stages) || (operands.has(subject) && (daytime || !!simple)))
-      let decision = layers.decide(action, subject, role, file, pattern)
+      const overlap = git?.get(subject) ?? (pattern ? {patterns:[subject]} : undefined)
+      let decision = layers.decide(action, subject, role, file, overlap)
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
       const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined
