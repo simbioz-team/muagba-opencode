@@ -778,6 +778,29 @@ test("MCP reconnect changes runtime access without reinstalling accepted profile
   assert.ok(plan.pending && plan.diff.some(line=>line.includes("mcp/narta.yaml")))
 })
 
+test("empty plugin defaults stay readable by 0.8.1 without binding an identity",t=>{
+  const {root}=fixture(t)
+  const plugins=[{id:"fixture",source:{type:"builtin"},state:{status:"active"}}]
+  const inventory=()=>connectionPermissions(root,plugins,[],new Map())
+  const supply=permissionSupply(pluginRoot,inventory().connections)
+  const old=structuredClone(supply)
+  const path=".muagba/defaults/permissions/plugins/fixture.yaml"
+  const prior="version: 1\nrules: []\n"
+  old.layers.set("plugins/fixture",prior)
+  updatePlan(root,old).apply()
+  assert.equal(readSafe(root,path),prior)
+  const plan=updatePlan(root,supply)
+  assert.deepEqual(plan.conflicts,[])
+  plan.apply()
+  // In 0.8.1 even an empty rules key requires an identity. A bare
+  // version declares no rules or grants in either schema.
+  assert.equal(readSafe(root,path),"version: 1\n")
+  assert.equal(inventory().decision("fixture_run",["*"]),undefined)
+  assert.equal(updatePlan(root,supply).pending,false)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,path),prior)
+})
+
 test("MCP endpoint changes do not prevent rollback; plugin profile grants nothing",t=>{
   const {root} = fixture(t)
   const inventory = url=>connectionPermissions(root,
