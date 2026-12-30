@@ -414,6 +414,28 @@ class GitPush(BranchPolicyTest):
 
 
 class GhPrCreate(BranchPolicyTest):
+    def test_attached_branch_options(self) -> None:
+        config = Path(self.repo) / ".opencode/branch-rules.json"
+        rules = json.loads(config.read_text())
+        rules["delivery"]["allowUnprotected"] = True
+        config.write_text(json.dumps(rules))
+        create = "gh pr create "
+        normal = "--head misc/topic --base develop"
+        for flag in ["-Bmain", "-B=main", "-B main", "--base=main", "-dBmain",
+                     "-Hmain", "-H=main", "-H main", "--head=main", "-dHmain"]:
+            for args in [f"{normal} {flag}", f"{flag} {normal}"]:
+                with self.subTest(args=args):
+                    self.assertEqual(self.verdict(create + args), "ask")
+        for args in ["-Bmain -Hmisc/topic", "-Bdevelop -Hmain", "--base develop -Hmain",
+                     "--base develop --head=", "--title --base=develop --head misc/topic"]:
+            with self.subTest(args=args):
+                self.assertEqual(self.verdict(create + args), "ask")
+        for args in ["-Bdevelop -Hmisc/topic", "-B develop -H=misc/topic", normal + " --title '-Bmain'",
+                     "-R org/repo --draft --fill " + normal, "--repo=org/repo --base=develop --head=misc/topic"]:
+            with self.subTest(args=args):
+                self.assertEqual(self.verdict(create + args), "allow")
+        self.assertEqual(self.verdict("gh -R org/repo pr create -dBdevelop -Hmisc/topic"), "allow")
+
     def test_feature_into_develop_allowed(self) -> None:
         self.assertEqual(self.verdict('gh pr create --base develop --head feat/x --title "t" --body "b"'), "allow")
 
