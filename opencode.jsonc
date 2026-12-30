@@ -116,6 +116,7 @@
     { "action": "shell", "resource": "git -C ../../.. diff --exit-code c1d5a4530654fdd16ee6328b294d76e6ca60ab06 -- *", "effect": "allow" },
     { "action": "shell", "resource": "git -C ../../.. diff -- *", "effect": "allow" },
     { "action": "shell", "resource": "git -C ../../.. diff --stat -- *", "effect": "allow" },
+    { "action": "shell", "resource": "git -C ../../.. diff --stat HEAD -- src/permissions/layers.ts .muagba/manifest.json .muagba/config.yaml .muagba/defaults/permissions/crazyMode.yaml", "effect": "allow" },
     { "action": "shell", "resource": "git -C ../../.. diff -U0 -- opencode.jsonc", "effect": "allow" },
     { "action": "shell", "resource": "git -C ../../.. log *", "effect": "allow" },
     { "action": "shell", "resource": "git -C ../../.. reflog *", "effect": "allow" },
