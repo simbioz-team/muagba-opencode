@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
+import { execFileSync } from "node:child_process"
+import { guardsOff, PLUGIN_ROOT } from "../config.ts"
 import { parseConfiguration, validateConfiguration, planConfigurationUpdate, writeOverrideValue, type ConfigurationProposal } from "../configuration/index.ts"
 import { readGeneralConfiguration } from "../configuration/general.ts"
 import { installedPolicyDir, connectionPolicyDir, legacyMcpPolicyDir, profileFallback, type ProfileMode } from "./connection-rules.ts"
@@ -111,6 +113,7 @@ function removals(supply:Supply) {
 // Include project and personal overrides in the approval, never in the report.
 function context(root:string,paths=new Set<string>()) {
   const digest = createHash("sha256")
+  digest.update(guardsOff(root)?"off":"on")
   function visit(path:string) {
     const file = join(root,path)
     const info = lstatSync(file,{throwIfNoEntry:false})
@@ -141,6 +144,7 @@ function layer(text:string, path:string) {
 
 // A reset is never inferred from an upgrade, even on first installation.
 export function resetPlan(root:string,supply:Supply,linked=false) {
+  if (guardsOff(root)) throw new SelectionError("Восстановление разрешений доступно после guards on.")
   const raw=readSafe(root,stateKey)
   const saved:State=raw===null?{auto:false}:JSON.parse(raw)
   const paths=new Set<string>()
@@ -207,6 +211,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
   const parts = new Map<string,Part>()
   const fileDetails = new Map<string,string[]>()
   const groupFor = new Map<string,{rows:Row[]; compatible:boolean}>()
+  const signature=(r:Row)=>hash(JSON.stringify([r.after,groupFor.has(r.path)?delivery:undefined]))
+  const decisionKey=(r:Row)=>r.removalGroup?hash(r.removalGroup):r.key
+  const declined=(r:Row)=>saved.declined?.[decisionKey(r)]===signature(r)
   const managedGroups: {rows:Row[]; compatible:boolean}[] = []
   let json:ReturnType<typeof jsonRows>|undefined
   function block(path:string,reason:string,proposed:Row[]=[]) {
@@ -223,6 +230,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
     if (!saved.undo) conflicts.push("Нет обновления для отката")
     else {
       for (const item of saved.undo.changes) {
+        if (item.path===config && guardsOff(root)) conflicts.push(`${config}: откат доступен после guards on`)
         const current = readSafeImage(root,item.path)
         const expectedMode = item.after === null ? undefined : item.targetMode ?? item.expectedMode
         if (current.text !== item.after || (expectedMode !== undefined && current.mode !== expectedMode))
@@ -247,20 +255,36 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       files:{...previous?.files},preserved:{...previous?.preserved},rules:activeTemplate(root,supply.template)}
     try {
       if (before === null) throw new Error()
-      json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove)
-      const after = json.render(()=>true)
-      parts.set(config,json)
-      rows.push(...json.rows)
-      if (json.edited && json.rows.some(changed)) {
-        const reason = json.initial ? "первое добавление permissions; выберите все строки «Границы» вместе" :
-          json.rows.find(r=>r.conflict)?.conflict ?? "ручные правки"
-        const grant = json.rows.some(r=>r.label==="База * *" && r.after==="allow" && changed(r))
-        conflicts.push(`${config}: ${reason}${grant ? ". Внимание: общее разрешение * * → allow" : ""}`)
+      if (guardsOff(root)) {
+        const baseline = previous?.fingerprint || undefined
+        // Verify inherited rules with the switcher; never write the enabled view.
+        const enabled = execFileSync("python3",["-B",join(PLUGIN_ROOT,"scripts/guards_switch.py"),"verify-off","--cwd",root],
+          {input:before,encoding:"utf8",stdio:["pipe","pipe","pipe"],timeout:10000})
+        const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
+        // An empty project may have declined every proposed permission.
+        // Only an existing managed array needs proof of its disabled rules.
+        if (!view.initial) {
+          if (!before.includes("// MUAGBA-OFF ")) throw new Error()
+          installedRules(enabled,supply.template,baseline)
+        }
+        if (view.rows.some(r=>changed(r) && !declined(r)))
+          block(config,"обновление правил отложено до включения ограничений (guards on)")
+      } else {
+        json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove)
+        const after = json.render(()=>true)
+        parts.set(config,json)
+        rows.push(...json.rows)
+        if (json.edited && json.rows.some(changed)) {
+          const reason = json.initial ? "первое добавление permissions; выберите все строки «Границы» вместе" :
+            json.rows.find(r=>r.conflict)?.conflict ?? "ручные правки"
+          const grant = json.rows.some(r=>r.label==="База * *" && r.after==="allow" && changed(r))
+          conflicts.push(`${config}: ${reason}${grant ? ". Внимание: общее разрешение * * → allow" : ""}`)
+        }
+        compatible = json.compatible
+        changes.push({path:config,before,after,expectedMode:configImage.mode})
+        diff.push(...json.diff)
+        if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
       }
-      compatible = json.compatible
-      changes.push({path:config,before,after,expectedMode:configImage.mode})
-      diff.push(...json.diff)
-      if (before !== after && !json.diff.length) diff.push(`${config}: оформление управляемых блоков`)
     } catch {
       if (active) block(config,"не удалось подтвердить границы или происхождение правил; файл сохранён")
     }
@@ -433,11 +457,9 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       r.outcome=effects[0]===effects[1]?effects[0]:`${effects[0]} днём, ${effects[1]} ночью`
     }
   }
-  const signature=(r:Row)=>hash(JSON.stringify([r.after,groupFor.has(r.path)?delivery:undefined]))
-  const decisionKey=(r:Row)=>r.removalGroup?hash(r.removalGroup):r.key
   for (const r of rows) {
     r.previous=saved.history?.[r.key]
-    r.declined=saved.declined?.[decisionKey(r)]===signature(r)
+    r.declined=declined(r)
     if (r.declined) r.previous="Отклонено"
   }
   const offered=(r:Row)=>available(r) && !r.declined

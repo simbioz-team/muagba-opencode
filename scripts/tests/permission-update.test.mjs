@@ -605,6 +605,128 @@ function fixture(t) {
   return {root,write,supply}
 }
 
+test("guards off: repeated checks preserve the disabled file and still detect edits",t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  const toggle=mode=>execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),mode],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  updatePlan(root,supply).apply()
+  const original=readSafe(root,"opencode.jsonc")
+  const state=readSafe(root,"@state")
+  toggle("off")
+  const disabled=readSafe(root,"opencode.jsonc")
+  assert.match(disabled,/^\/\/ MUAGBA-OFF /m)
+  for (let n=0;n<6;n++) {
+    const plan=updatePlan(root,supply)
+    assert.deepEqual(plan.conflicts,[])
+    assert.equal(plan.pending,false)
+    assert.equal(plan.count,0)
+  }
+  assert.equal(readSafe(root,"@state"),state)
+  assert.equal(readSafe(root,"opencode.jsonc"),disabled)
+  const newer={...supply,template:supply.template.replace('"allow"','"ask"')}
+  assert.ok(updatePlan(root,newer).conflicts.some(c=>c.includes("отложено")))
+  write("opencode.jsonc",disabled.replace("// MUAGBA-OFF ",""))
+  assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+  write("opencode.jsonc",original)
+  assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+  write("opencode.jsonc",disabled.replace('"action"', '"changed"'))
+  assert.ok(updatePlan(root,supply).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+  write("opencode.jsonc",disabled)
+  toggle("on")
+  assert.equal(readSafe(root,"opencode.jsonc"),original)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
+test("disabled update preserves local and inherited rules and previously declined changes",t=>{
+  const {root,write,supply}=fixture(t)
+  const configHome=process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME=join(root,"isolated")
+  t.after(()=>{
+    if (configHome===undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME=configHome
+  })
+  execFileSync("git",["init","-q"],{cwd:root})
+  const personal=["allow","ask","deny"].map((effect,i)=>({action:"shell",resource:`custom-${i}`,effect}))
+  write("opencode.jsonc",renderPermissions(JSON.stringify({permissions:personal}),readPermissionRules(supply.template),[]))
+  updatePlan(root,supply).apply()
+  const newer={...supply,template:supply.template.replace('"allow"','"ask"')}
+  const proposal=updatePlan(root,newer)
+  assert.ok(proposal.pending)
+  proposal.commit(false,new Set())
+  assert.equal(updatePlan(root,newer).pending,false)
+  execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),"off"],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  const disabled=readSafe(root,"opencode.jsonc")
+  assert.deepEqual(readPermissionRules(disabled),personal)
+  const inherited=Array.from({length:73},(_,i)=>({action:"fixture",resource:`rule-${i}`,effect:"ask"}))
+  for (const parent of [false,true]) {
+    if (parent) {
+      write("../opencode.jsonc",renderPermissions('{"permissions":[]}',inherited,[]))
+      execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),"off"],
+        {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+    }
+    const data=readSafe(root,"opencode.jsonc")
+    if (parent) assert.equal(data.match(/MUAGBA-INHERITED/g)?.length,73)
+    const p=updatePlan(root,newer)
+    assert.deepEqual(p.conflicts,[])
+    assert.equal(p.pending,false)
+    assert.equal(readSafe(root,"opencode.jsonc"),data)
+    if (parent) {
+      const tampered=data.replace('"effect": "allow"','"effect": "ask"')
+      assert.notEqual(tampered,data)
+      write("opencode.jsonc",tampered)
+      assert.ok(updatePlan(root,newer).conflicts.some(c=>c.startsWith("opencode.jsonc:")))
+    }
+  }
+})
+
+test("an inherited-only disabled checkout cannot acquire active MUAGBA rules",t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  write("../opencode.jsonc",renderPermissions('{"permissions":[]}',[{action:"fixture",resource:"*",effect:"ask"}],[]))
+  write("opencode.jsonc",'{"permissions":[]}')
+  execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),"off"],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  const before=readSafe(root,"opencode.jsonc")
+  assert.match(before,/MUAGBA-INHERITED/)
+  assert.doesNotMatch(before,/MUAGBA-OFF/)
+  const p=updatePlan(root,supply)
+  assert.ok(!p.display().some(r=>r.path==="opencode.jsonc" && available(r)))
+  p.commit(false,new Set(p.display().filter(available)))
+  assert.equal(readSafe(root,"opencode.jsonc"),before)
+})
+
+test("declined initial permissions stay silent across disabled sessions with inherited rules",async t=>{
+  const {root,write,supply}=fixture(t)
+  execFileSync("git",["init","-q"],{cwd:root})
+  write("../opencode.jsonc",renderPermissions('{"permissions":[]}',[{action:"fixture",resource:"*",effect:"ask"}],[]))
+  write("opencode.jsonc",'{"permissions":[]}')
+  const first=updatePlan(root,supply)
+  assert.ok(first.display().some(r=>r.path==="opencode.jsonc" && available(r)))
+  first.commit(false,new Set(first.display().filter(r=>r.path!=="opencode.jsonc" && available(r))))
+  assert.equal(updatePlan(root,supply).pending,false)
+  const toggle=mode=>execFileSync("python3",["-B",join(pluginRoot,"scripts/guards_switch.py"),mode],
+    {cwd:root,env:{...process.env,MUAGBA_NO_LOG:"1"}})
+  toggle("off")
+  const before=readSafe(root,"opencode.jsonc")
+  assert.match(before,/MUAGBA-INHERITED/)
+  assert.doesNotMatch(before,/MUAGBA-OFF/)
+  const messages=[]
+  for (const id of ["first","second"]) {
+    const ctx={command:{transform:cb=>cb({add:()=>{}})},session:{
+      synthetic:async x=>messages.push(x.text),get:async()=>({location:{directory:root}})}}
+    const notify=await registerPermissionUpdate(ctx,{root,main:root,inventory:async()=>[],pluginRoot,
+      signal:new AbortController().signal,night:()=>false,log:()=>{}})
+    await notify(id)
+    assert.deepEqual(messages,[])
+    assert.equal(updatePlan(root,supply).pending,false)
+    assert.equal(readSafe(root,"opencode.jsonc"),before)
+  }
+  toggle("on")
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
 test("installed boundaries, both modes, role, personal override, rollback and pause",t=>{
   const {root,supply,write} = fixture(t)
   const next = structuredClone(supply)
