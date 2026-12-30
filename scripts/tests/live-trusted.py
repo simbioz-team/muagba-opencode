@@ -23,6 +23,18 @@ def install(root, project):
                             '"fixturecli private", "fixturecli private | head -1", '
                             '"fixturecli both", "fixturecli both | head -1"].includes')
     source = source.replace('id:"probe-call"', 'id:crypto.randomUUID()')
+    source = source.replace("        const origin =", """
+        if (action === "automation_create") {
+          const tool = (await ctx.tool.list()).find(t=>t.id===action)
+          // The local MCP double's "read" isn't on the owner's list of known reads.
+          const input = {name:"fixture", trigger:{type:"at",at:"in 2 hours"},
+                         action:{type:"code",code:"return await tools.narta.read({})"}}
+          const call = {sessionID, agent:"build", tool:action, id:crypto.randomUUID(), messageID:"probe-message",input}
+          for (const hook of before) await hook(call)
+          await tool.execute(input,{...call,progress:async()=>{},signal:new AbortController().signal})
+          return log("allow")
+        }
+        const origin =""")
     # A non-required control proves the connected client really approves prompts.
     source = source.replace("  await ctx.command.transform", """
   await ctx.permission.hook("evaluate", event=>{
@@ -59,6 +71,7 @@ def check(api, project, sid, action, resource="*", *, prompts=0, deny=False):
     endpoint = f"session/{sid}/permission"
     body = {"action": action, "resource": resource, "label": action, "admission": True, "nested": action != "shell"}
     seen = []
+    automation = None
     with ThreadPoolExecutor() as pool:
         call = pool.submit(api, "POST", f"session/{sid}/command",
                            {"name": "probe-permission", "text": json.dumps(body)})
@@ -68,10 +81,14 @@ def check(api, project, sid, action, resource="*", *, prompts=0, deny=False):
                 break
             for q in pending:
                 seen.append((q["action"], (q.get("metadata") or {}).get("required")))
+                automation = (q.get("metadata") or {}).get("automation")
                 accept = not deny and len(seen) <= prompts
                 api("POST", f"{endpoint}/{q['id']}/reply", {"decision": "once" if accept else "reject"})
         call.result()
     result = json.loads((project / "probe.log").read_text().splitlines()[-1])
+    if action == "automation_create":
+        assert seen == [("narta_read", True)], seen
+        assert automation == "fixture"
     assert len(seen) == prompts and all(required is True for _, required in seen), (action, resource, seen)
     assert result["label"] == action and result["effect"] == ("deny" if deny else "allow"), result
     print("PASS", action, resource, seen)
@@ -101,7 +118,7 @@ def check_auto(api, project, sid, home):
         live["wait"](lambda: "ctrl+p" in tm("capture-pane", "-p"), "TUI")
         assert call("fixture_control") == "allow"
         with ThreadPoolExecutor() as pool:
-            for action, resource in (("narta_update_task", "*"), ("shell", "fixturecli native"),
+            for action, resource in (("narta_update_task", "*"), ("automation_create", "*"), ("shell", "fixturecli native"),
                                      ("shell", "fixturecli both | head -1")):
                 work = pool.submit(call, action, resource)
                 pending = live["wait"](lambda: api("GET", endpoint) or work.done(), "mandatory approval")
@@ -109,6 +126,8 @@ def check_auto(api, project, sid, home):
                 key = pending[0]["id"]
                 try:
                     assert pending[0]["metadata"]["required"] is True
+                    if action == "automation_create":
+                        assert pending[0]["metadata"].get("automation") == "fixture"
                     assert call("fixture_control") == "allow"
                     assert [q["id"] for q in api("GET", endpoint)] == [key]
                 finally:
@@ -134,6 +153,7 @@ with tempfile.TemporaryDirectory(prefix="muagba-trusted-") as directory:
         for action in ("fixture_new", "muagba_new", "opencode_new", "narta_get_task", "narta-agent_update_task"):
             check(api, project, sid, action)
         check(api, project, sid, "fixture_blocked", deny=True)
+        check(api, project, sid, "automation_create", prompts=1, deny=True)
         for cmd in ("fixturecli", "fixturecli | head -1"):
             check(api, project, sid, "shell", cmd)
         for action, resource in (("narta_update_task", "*"), ("shell", "fixturecli private"),

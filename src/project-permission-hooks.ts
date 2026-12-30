@@ -83,6 +83,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     return false
   }
   const admitted = new Map<string, true | ReadonlySet<string>>()
+  const automations = new Set<string>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
   // Policy inputs themselves are always owner-only, independent of additional managed paths.
@@ -294,6 +295,8 @@ export async function registerProjectPermissions(ctx: any, options: {
       instructions.delete(sessionID)
     }
     if (event.id && event.messageID) {
+      if (trusted && (tool === "automation_create" || tool === "automation_update"))
+        automations.add(key(sessionID,event))
       const call = toolKey(sessionID, event, tool)
       if (effect === "ask" && external(tool)) approved?.(original?.identity)
       else if (effect === "ask" && !(trusted && command))
@@ -305,6 +308,7 @@ export async function registerProjectPermissions(ctx: any, options: {
 
   await ctx.tool.hook("execute.after", async (event: any) => {
     options.monitor?.finish(event)
+    automations.delete(key(event.sessionID,event))
     admitted.delete(toolKey(event.sessionID, event, event.tool))
     if (!guardsOff(root)) await options.checks?.after(event)
   })
@@ -373,6 +377,10 @@ export async function registerProjectPermissions(ctx: any, options: {
     // Assigning a new object here cannot mark a metadata-less request required.
     if (!trusted || event.effect !== "ask" || event.metadata || event.source?.type !== "tool" ||
         event.action === approval || event.action === bashApproval) return
+    // OpenCode 2.6.7 automation/code.ts probes capabilities with assertNotDenied
+    // and allows, then asserts with automation metadata. Leave the probes at
+    // ask; only the final assertion can request the actual owner's decision.
+    if (automations.has(key(event.sessionID,event.source))) return
     try {
       await ctx.permission.assert({sessionID:event.sessionID, agent:event.agent, source:event.source,
         action:approval, resources:event.resources.map((r:string)=>`${event.action}: ${r}`),
