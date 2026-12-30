@@ -2,22 +2,35 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "requireConfirmation", "trustedFallback", "groupedFallback", "changedPlugin", "unverifiedMcp"],
+  "required": [
+    "version",
+    "trustedFallback",
+    "groupedFallback",
+    "unverifiedMcp"
+  ],
   "properties": {
-    "version": { "const": 1 },
-    "groupedFallback": {"enum": ["ask", "deny"]},
-    "changedPlugin": {"enum": ["ask", "deny"]},
-    "unverifiedMcp": {"enum": ["ask", "deny"]},
-    "trustedFallback": {
-      "description": "Решение при отсутствии профиля и совпадений для подключённого MCP с проверенной идентичностью.",
-      "enum": ["allow", "ask", "deny"]
+    "version": {
+      "const": 1
     },
-    "requireConfirmation": {
-      "description": "Имена MCP, для которых allow требует подтверждения. Запреты сохраняются.",
-      "type": "array",
-      "minItems": 1,
-      "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^\\S+$" }
+    "groupedFallback": {
+      "enum": [
+        "ask",
+        "deny"
+      ]
+    },
+    "unverifiedMcp": {
+      "enum": [
+        "ask",
+        "deny"
+      ]
+    },
+    "trustedFallback": {
+      "description": "Решение для подключённого MCP без профиля и совпадений.",
+      "enum": [
+        "allow",
+        "ask",
+        "deny"
+      ]
     }
   }
 }

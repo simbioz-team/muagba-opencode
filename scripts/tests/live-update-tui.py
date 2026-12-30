@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -17,7 +18,11 @@ def check(home):
     project = home / "project"
     (project / ".opencode").mkdir(parents=True)
     template = (ROOT / "template/opencode.jsonc").read_text()
-    (project / "opencode.jsonc").write_text(template.replace("{", '{"plugins":[' + json.dumps(str(ROOT)) + '],', 1))
+    plugin = home / "plugin"
+    shutil.copytree(ROOT / "src", plugin / "src")
+    for name in ("package.json", "agents", "template", "node_modules", "sync", "scripts"):
+        (plugin / name).symlink_to(ROOT / name)
+    (project / "opencode.jsonc").write_text(template.replace("{", '{"plugins":[' + json.dumps(str(plugin)) + '],', 1))
 
     def run(*args):
         return subprocess.check_output(args, env=env, cwd=project, text=True, timeout=15)
@@ -51,40 +56,51 @@ def check(home):
         base = project / ".muagba/defaults/permissions/base.yaml"
         open_form()
         tm("send-keys", "F4")
-        wait_for(lambda screen: "План разрешений ·" in screen and "Предыдущее решение" in screen
-                 and "[=] 1." in screen)
-        tm("send-keys", "End")
+        wait_for(lambda screen: "План обновления ·" in screen and "Предыдущее решение" in screen
+                 and "[+] 1." in screen and "[=]" not in screen)
+        first = int(re.search(r"\[\+\] (\d+)\. .*permissions/base.yaml", tm("capture-pane", "-p"))[1])
+        day = None
+        for _ in range(60):
+            match = re.search(r"\[\+\] (\d+)\. .*permissions/day.yaml", tm("capture-pane", "-p"))
+            if match:
+                day = int(match[1])
+            if "reviewer-deep.yaml" in tm("capture-pane", "-p"):
+                break
+            tm("send-keys", "Down", "Down", "Down")
+            time.sleep(0.1)
         wait_for(lambda screen: "reviewer-deep.yaml" in screen)
         colors = tm("capture-pane", "-p", "-e")
-        assert "38;2;87;202;131m[+]" in colors and "38;2;245;203;92m[~]" in colors
+        assert "38;2;87;202;131m[+]" in colors
         reviewer = re.search(r"\[\+\] (\d+)\. .*roles/reviewer-deep.yaml", tm("capture-pane", "-p"))[1]
-        tm("send-keys", *(["Up"] * 10))
-        wait_for(lambda screen: "base.yaml" in screen)
-        first = int(re.search(r"\[\+\] (\d+)\. .*permissions/base.yaml", tm("capture-pane", "-p"))[1])
         tm("send-keys", "Escape")
-        wait_for(lambda screen: "План разрешений ·" not in screen and "Отмена без записи" in screen)
+        wait_for(lambda screen: "План обновления ·" not in screen and "Отмена без записи" in screen)
         assert not base.exists()
-        tm("send-keys", "Enter")
+        tm("send-keys", "Enter", "Enter", "Enter")
         wait_for(lambda screen: "обновление отменено" in screen)
         assert not base.exists()
         open_form()
-        tm("send-keys", "Down", "Down", "Down", "Enter")
-        tm("send-keys", "-l", f"{first}-{first+1}, {reviewer}")
-        tm("send-keys", "Enter")
-        wait_for(lambda screen: base.exists() and "Принять всё" not in screen)
+        tm("send-keys", "Down", "Down", "Down", "Down", "Enter")
+        assert day and day > first
+        tm("send-keys", "-l", f"{first}-{day}, {reviewer}")
+        tm("send-keys", "Enter", "Enter")
         role = base.parent / "roles/reviewer-deep.yaml"
+        wait_for(lambda screen: "Обновление применено частично" in screen)
+        assert base.exists()
         assert role.exists() and (base.parent / "day.yaml").exists() and not (base.parent / "night.yaml").exists()
         role.write_text("version: 1\ndeny: [{edit: fixture}]\n")
+        (plugin / "src/permissions/defaults/update.yaml").write_text("remove: [{edit: fixture}]\n")
         open_form()
         tm("send-keys", "F4")
-        wait_for(lambda screen: "План разрешений ·" in screen)
-        tm("send-keys", "End")
-        wait_for(lambda screen: "edit fixture" in screen and "конфликт" in screen and "Отклонено" in screen)
-        assert "38;2;255;104;104m[−]" in tm("capture-pane", "-p", "-e")
+        wait_for(lambda screen: "План обновления ·" in screen)
+        wait_for(lambda screen: "edit fixture" in screen and "конфликт" in screen)
+        colors = tm("capture-pane", "-p", "-e")
+        assert "38;2;193;139;255m[−]" in colors and "255;104;104" in colors, colors
         tm("send-keys", "Escape")
-        wait_for(lambda screen: "План разрешений ·" not in screen and "Отмена без записи" in screen)
-        tm("send-keys", "Down", "Down", "Enter")
-        wait_for(lambda screen: (base.parent / "night.yaml").exists() and "Принять всё" not in screen)
+        wait_for(lambda screen: "План обновления ·" not in screen and "Отмена без записи" in screen)
+        tm("send-keys", "Down", "Enter", "Enter", "Enter")
+        wait_for(lambda screen: "fixture" not in role.read_text() and
+                 ("MUAGBA обновлена" in screen or screen.count("Обновление применено частично") == 2))
+        assert not (base.parent / "night.yaml").exists()
         assert "fixture" not in role.read_text()
         print("PASS OpenCode TUI: F4, colors, cancel, range, history, conflict and accept all")
     finally:

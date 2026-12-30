@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto"
 import type { Rule } from "../permissions.ts"
+import { permissionMatches } from "../policy.ts"
 
 export type History = Record<string,"Принято" | "Отклонено" | "Автоматически">
 export type Row = {
   key:string; path:string; label:string; before:string; after:string
   conflict?:string; blocked?:string; previous?:string; reason?:string
+  subject?:Rule; outcome?:string; declined?:boolean
+  removalGroup?:string
 }
 export type PickRows = (row:Row)=>boolean
 export type Part = {rows:Row[]; render:(pick:PickRows)=>string|null;
@@ -27,7 +30,12 @@ export function formatRows(rows:Row[],plan=rows) {
       r.reason ?? (r.path === "MUAGBA" ? "выбран режим автоприменения" : !changed(r) ? "" :
       r.before === "—" ? "добавлено поставкой" : r.after === "—" ? "удалено из поставки" : "новое значение поставки")
     const detail = reason ? ` · ${reason}` : ""
-    const line = `[${tag}] ${numbers.get(r.key) ?? i+1}. ${r.path} · ${r.label} | ${r.before} → ${r.after} | ${r.previous ?? "—"}${detail}`
+    const color = r.conflict || r.blocked ? "🟣" : tag==="+"?"🟢":tag==="−"?"🔴":tag==="~"?"🟡":"⚪"
+    const label = tag==="−" ? `~~${r.label}~~` : r.label
+    const rank = (v:string)=>["deny","ask","allow"].indexOf(v.split(" ")[0])
+    const from=rank(r.before), to=rank(r.outcome ?? r.after)
+    const direction=from<0 || to<0 || from===to ? "" : from<to?" · расширение прав":" · сокращение прав"
+    const line = `[${tag}] ${numbers.get(r.key) ?? i+1}. ${r.path} · ${color} ${label} | ${r.before} → ${r.after}${r.outcome?` (итог: ${r.outcome})`:""}${direction} | ${r.previous ?? "—"}${detail}`
     return safePlanLine(line)
   })]
 }
@@ -66,11 +74,14 @@ export function selectPermissionChanges(decision:string,numbers:unknown,rows:Row
 
 // Ordinals distinguish repeated subjects. Never combine equal subjects from
 // opposite sides of the user's JSONC overrides.
-export function ruleRows(path:string,section:string,old:Rule[],next:Rule[]) {
+export const subjectKey = ({action,resource}:Pick<Rule,"action"|"resource">)=>JSON.stringify([action,resource])
+
+export function ruleRows(path:string,section:string,old:Rule[],next:Rule[],remove=new Set<string>()) {
+  next=next.filter(rule=>!remove.has(subjectKey(rule)))
   function index(rules:Rule[]) {
     const counts = new Map<string,number>()
     return rules.map(rule=>{
-      const key = JSON.stringify([rule.action,rule.resource])
+      const key = subjectKey(rule)
       const count = (counts.get(key) ?? 0)+1
       counts.set(key,count)
       return {id:JSON.stringify([section,key,count]),rule}
@@ -80,13 +91,20 @@ export function ruleRows(path:string,section:string,old:Rule[],next:Rule[]) {
   const prior=new Map(a.map(({id},i)=>[id,i]))
   const target=new Map(b.map(({id},i)=>[id,i]))
   const order = b.flatMap(({id})=>prior.has(id) ? [prior.get(id)!] : [])
-  const moved = order.some((v,i)=>i>0 && v<order[i-1])
+  const preserved=a.some(({id,rule})=>!target.has(id) && !remove.has(subjectKey(rule)))
+  const moved = !preserved && order.some((v,i)=>i>0 && v<order[i-1])
   const entries = [...b,...a.filter(({id})=>!target.has(id))].map(({id,rule})=>{
     const from = prior.get(id), to = target.get(id)
     const label = `${section} ${rule.action} ${rule.resource}`.trimStart()
     const position = moved && from!==undefined && to!==undefined && from!==to
     const item = row(path,label,from===undefined?"—":old[from].effect+(position?` (#${from+1})`:""),
       to===undefined?"—":next[to].effect+(position?` (#${to+1})`:""),id)
+    item.subject=rule
+    if (to===undefined && !remove.has(subjectKey(rule))) item.after=item.before
+    if (to===undefined && changed(item)) {
+      item.reason="явное удаление (remove)"
+      item.removalGroup=JSON.stringify([path,section,subjectKey(rule)])
+    }
     return {from,to,item}
   })
   const rows = entries.map(e=>e.item)
@@ -111,5 +129,13 @@ export function ruleRows(path:string,section:string,old:Rule[],next:Rule[]) {
     }
     return out.filter(x=>x.original===undefined || !replacements.has(x.original))
   }
-  return {rows,merge,byOriginal:(index:number)=>entries.find(e=>e.from===index)!.item}
+  return {rows,merge,preserved,byOriginal:(index:number)=>entries.find(e=>e.from===index)!.item}
+}
+
+export function previewRemovals(rows:Row[],rules:Rule[],fallback:string) {
+  for (const item of rows) {
+    if (!item.subject || item.after!=="—") continue
+    const {action,resource}=item.subject
+    item.outcome=rules.findLast(r=>permissionMatches(r.action,action) && permissionMatches(r.resource,resource,true))?.effect ?? fallback
+  }
 }

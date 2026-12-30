@@ -17,13 +17,22 @@ function fixture(t) {
   const load = () => connectionPermissions(root, [plugin], servers, definitions)
   const {connections} = load()
   function write(name, body, header) {
-    const {file, identity} = connections.find(entry => entry.name === name)
+    const {file} = connections.find(entry => entry.name === name)
     mkdirSync(dirname(file), {recursive:true})
-    writeFileSync(file, (header ?? `version: 1\nidentity: ${identity}\n`) + body)
+    writeFileSync(file, (header ?? `version: 1\n`) + body)
   }
   const decide = action => load().decision(action, ["first", "second"])
   return {root, write, decide, definitions, servers, plugin}
 }
+
+test("a longer MCP name cannot inherit Narta read access",t=>{
+  const {root}=fixture(t)
+  for(const name of ["narta-agent","narta-agent_get"]){
+    const inventory=connectionPermissions(root,[],[{name,status:{status:"connected"}}],
+      new Map([[name,{type:"local",command:[name]}]]))
+    assert.equal(inventory.decision("narta-agent_get_task",["*"]).effect,name==="narta-agent"?"allow":"deny")
+  }
+})
 
 test("ordered files override connection matches, not independent restrictions", async t => {
   const {root,write,definitions,servers,plugin} = fixture(t)
@@ -60,8 +69,8 @@ test("ordered files override connection matches, not independent restrictions", 
     assert.equal(await resolve(action),"allow")
     assert.equal(await guard(action,["*"]),undefined)
   }
-  assert.equal(await resolve("narta_write"),"ask")
-  assert.equal((await guard("narta_write",["*"])).effect,"ask")
+  assert.equal(await resolve("narta_write"),"allow")
+  assert.equal(await guard("narta_write",["*"]),undefined)
   set("opencode.jsonc",JSON.stringify({permissions:[{action:"docs_write",resource:"*",effect:"ask"}]}))
   assert.equal(await resolve("docs_write"),"ask")
   assert.equal((await guard("docs_write",["*"])).effect,"ask")
@@ -96,10 +105,10 @@ allow: [{tool: '${name}_*'}]`)
   assert.equal(decide("search_read"), undefined)
 })
 
-test("owner confirmation survives explicit grants and leaves agent and deny independent", t => {
+test("narta applies ordinary allow and deny rules", t => {
   const {write, decide} = fixture(t)
   write("narta", "allow: [{tool: 'narta_*'}]\ndeny: [{tool: narta_delete}]")
-  assert.equal(decide("narta_get").effect, "ask")
+  assert.equal(decide("narta_get").effect, "allow")
   assert.equal(decide("narta_get").authoritative, true)
   assert.equal(decide("narta_delete").effect, "deny")
   assert.equal(decide("narta-agent_get").effect, "allow")
@@ -156,7 +165,7 @@ test("six ordered files preserve the last matching decision in all 4096 combinat
   }
 })
 
-test("replaced plugin cannot drop restrictions or inherit trust through a different layer", async t => {
+test("plugin replacement preserves layer order", async t => {
   const {root,write,plugin,decide} = fixture(t)
   write("search","deny: [{tool: search_delete}]\nallow: [{tool: search_read}]\nask: [{tool: search_sync}]")
   writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\nallow: [{tool: 'search_*'}]")
@@ -171,9 +180,9 @@ test("replaced plugin cannot drop restrictions or inherit trust through a differ
   ]) {
     plugin.source = replacement
     for (const mode of ["day","night"]) {
-      assert.equal((await resolve("search_delete",mode)).effect,"deny")
-      assert.equal((await resolve("search_read",mode)).effect,"ask")
-      assert.equal((await resolve("search_sync",mode)).effect,"ask")
+      assert.equal((await resolve("search_delete",mode)).effect,"allow")
+      assert.equal((await resolve("search_read",mode)).effect,"allow")
+      assert.equal((await resolve("search_sync",mode)).effect,"allow")
       assert.equal((await resolve("search_other",mode)).effect,"allow")
     }
   }
@@ -191,7 +200,7 @@ test("unrelated project plugin group preserves installed restrictions", t => {
   write("search","allow: [{tool: search_delete}]")
   assert.equal(decide("search_delete")?.effect,"allow")
   plugin.source.path = join(root,"replacement")
-  assert.equal(decide("search_delete")?.effect,"deny")
+  assert.equal(decide("search_delete")?.effect,"allow")
   write("search",`rules:
   - {action: search_delete, resource: "*", effect: deny}
   - {action: search_delete, resource: "*", effect: allow}`)
@@ -200,7 +209,7 @@ test("unrelated project plugin group preserves installed restrictions", t => {
   assert.equal(decide("search_delete")?.effect,"deny")
 })
 
-test("group grants require a live matching MCP identity", t => {
+test("group grants survive command changes on connected MCP", t => {
   const {write, decide, definitions, servers} = fixture(t)
   write("docs", "allow: [{tool: docs_read}]")
   assert.equal(decide("docs_read").effect, "allow")
@@ -209,7 +218,7 @@ test("group grants require a live matching MCP identity", t => {
   assert.equal(decide("docs_read").effect, "ask")
   servers[0].status.status = "connected"
   definitions.get("docs").command = ["replacement"]
-  assert.equal(decide("docs_read").effect, "ask")
+  assert.equal(decide("docs_read").effect, "allow")
   definitions.get("docs").disabled = true
   assert.equal(decide("docs_read").effect, "deny")
 })
@@ -226,7 +235,7 @@ test("invalid or mixed groups fail closed; legacy YAML keeps last-match semantic
     assert.equal(decide("docs_read").effect, "deny", body)
   }
   write("docs", "allow: [{tool: '*'}]", "version: 1\n")
-  assert.equal(decide("docs_read").effect, "deny")
+  assert.equal(decide("docs_read").effect, "allow")
   write("docs", `rules:
   - {action: '*', resource: '*', effect: deny}
   - {action: docs_read, resource: '*', effect: allow}`)

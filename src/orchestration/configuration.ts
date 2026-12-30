@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { mechanisms } from "../configuration/general.ts"
+import { readSafe } from "../configuration/update-store.ts"
 import {
   parseConfiguration, readConfiguration, readProjectConfiguration, readProjectManifest, resolveConfiguration,
   type ConfigurationDefinition,
@@ -110,17 +111,40 @@ function readOverride(file: string) {
   return existsSync(file) ? parseConfiguration(readFileSync(file, "utf8"), file) : {}
 }
 
+function unregisteredOrchestration(root:string, manifest=readProjectManifest(root)) {
+  return topics.flatMap(name=>{
+    const relative=`orchestration/${name}.yaml`
+    if (Object.hasOwn(manifest?.schemaVersions ?? {},relative) ||
+        !lstatSync(defaultFile(root,name),{throwIfNoEntry:false})) return []
+    const path=`.muagba/defaults/${relative}`
+    const text=readSafe(root,path)
+    if (text===null) return []
+    if (text!==readFileSync(bundledFile(name),"utf8"))
+      throw new Error(`${path}: база вне манифеста отличается от поставки. Сверьте файл с Git перед обновлением.`)
+    return [path]
+  })
+}
+
+export function checkOrchestration(root:string) {
+  const missing=unregisteredOrchestration(root)
+  if (missing.length)
+    throw new Error(`${missing.join(", ")}: восстановите регистрацию через /muagba-base/permissions-update`)
+  const settings=readOrchestrationSettings(root)
+  if ((settings?.managed ?? mechanisms(root)?.orchestration==="managed") && !effectiveRouting(root,settings))
+    throw new Error("Для managed требуется маршрутизация: настройте пресеты YAML или .opencode/routing.json")
+}
+
 export function readOrchestrationSettings(root: string): Settings | undefined {
   if (!hasOrchestrationOverrides(root)) return
   const manifest = readProjectManifest(root)
+  // A checkout may restore an older manifest. Only the bundled defaults
+  // may stand in for detached files, after an exact comparison.
+  unregisteredOrchestration(root,manifest)
   const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
   function read<T>(name: Topic): T {
     const relative = `orchestration/${name}.yaml`
     if (manifest && Object.hasOwn(manifest.schemaVersions, relative)) {
       return readProjectConfiguration(root, relative, version, [1], schemas[name])!.value as T
-    }
-    if (existsSync(defaultFile(root, name))) {
-      throw new Error(`${defaultFile(root, name)}: базовые настройки отсутствуют в манифесте`)
     }
     const base = fileURLToPath(bundledFile(name))
     const project = projectFile(root, name)

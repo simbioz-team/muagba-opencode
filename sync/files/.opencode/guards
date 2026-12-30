@@ -4,73 +4,23 @@
 #   ! ./.opencode/guards on      — вернуть
 #   ! ./.opencode/guards status
 #
-# Пометка одна на репозиторий, в общем каталоге git, поэтому действует во
-# всех рабочих деревьях. Срока нет: снято, пока не вернёте.
+# Действует только в текущем дереве, пока человек не вернёт ограничения.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+plugin=$(bash "$ROOT/.opencode/plugin-root" 2>/dev/null) || plugin=""
+if [ -n "$plugin" ] && [ -f "$plugin/scripts/guards_switch.py" ] &&
+   grep -q '^def static_rules(' "$plugin/scripts/guards_switch.py"; then
+  exec python3 "$plugin/scripts/guards_switch.py" "${1:-status}" --cwd "$ROOT"
+fi
+if [ "${1:-status}" != status ]; then
+  echo "Не найден scripts/guards_switch.py. Проверьте .opencode/plugin-root; режим не изменён." >&2
+  exit 1
+fi
+COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)
 MARK="${COMMON:-$ROOT/.opencode}/muagba-guards-off"
 
-log() {
-  local plugin file primary
-  plugin=$(bash "$ROOT/.opencode/plugin-root" 2>/dev/null) || plugin=""
-  if [ -n "$plugin" ] && [ -f "$plugin/scripts/runtime_paths.py" ]; then
-    file=$(python3 "$plugin/scripts/runtime_paths.py" journal "$ROOT" 2>/dev/null)
-    [ -n "$file" ] || return 0
-  else
-    # Автономный каркас без плагина: сохраняем старый путь в основном дереве.
-    primary="$ROOT"
-    if [ -n "$COMMON" ]; then
-      IFS= read -r -d '' primary < <(git -C "$ROOT" worktree list --porcelain -z) || return 0
-      [[ "$primary" == 'worktree '* ]] || return 0
-      primary="${primary#worktree }"
-    fi
-    [ -d "$primary/.opencode/logs" ] || return 0
-    file="$primary/.opencode/logs/agents.jsonl"
-  fi
-  python3 - "$1" <<'PY' >> "$file" 2>/dev/null
-import datetime, json, sys
-print(json.dumps({"ts": datetime.datetime.now().isoformat(timespec="seconds"),
-                  "event": "guards", "decision": sys.argv[1]}, ensure_ascii=False))
-PY
-}
-
-case "${1:-status}" in
-  off)
-    if [ -f "$MARK" ]; then
-      echo "Ограничения уже сняты."
-      exit 0
-    fi
-    mkdir -p "$(dirname "$MARK")"
-    python3 - "$MARK" <<'PY'
-import datetime, json, sys
-open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({
-    "since": datetime.datetime.now().isoformat(timespec="seconds"),
-    "by": "human",
-}, ensure_ascii=False) + "\n")
-PY
-    log off
-    echo "Ограничения агентов сняты: protect-paths, guard-bash, heavy_guard, frame_lock, гейт."
-    echo "Вернуть: ./.opencode/guards on"
-    ;;
-  on)
-    if [ ! -f "$MARK" ]; then
-      echo "Ограничения и так действуют."
-      exit 0
-    fi
-    rm -f "$MARK"
-    log on
-    echo "Ограничения агентов действуют."
-    ;;
-  status)
-    if [ -f "$MARK" ]; then
-      echo "Ограничения сняты. Вернуть: ./.opencode/guards on"
-    else
-      echo "Ограничения действуют."
-    fi
-    ;;
-  *)
-    echo "guards: off | on | status" >&2
-    exit 2
-    ;;
-esac
+if [ -f "$MARK" ]; then
+  echo "Ограничения сняты. Вернуть: ./.opencode/guards on"
+else
+  echo "Ограничения действуют."
+fi

@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { askForm } from "../routing-admin.ts"
-import { permissionSupply, updatePlan, type Inventory, type Supply } from "./update.ts"
+import { permissionSupply, resetPlan, updatePlan, type Inventory, type Supply } from "./update.ts"
 import { recoverChanges } from "../configuration/update-store.ts"
 import { available, formatRows, selectPermissionChanges, SelectionError } from "./update-rows.ts"
 
@@ -16,6 +16,7 @@ type Options = {
   night:(id:string)=>boolean|Promise<boolean>
   log:(event:string,meta:Record<string,unknown>)=>void
   signal:AbortSignal
+  afterUpdate?:(sessionID:string)=>Promise<void>
 }
 
 function summary(p:Plan) {
@@ -43,8 +44,8 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
   const record = (source:string,result:string,p?:Plan) => log("permissions_update",{
     source,result,from:p?.from,to:p?.to,files:p?.count,conflicts:p?.conflicts.length,
   })
-  const send = async (sessionID:string,text:string) => {
-    await ctx.session.synthetic({sessionID,text,description,resume:false})
+  const send = async (sessionID:string,text:string,title=description) => {
+    await ctx.session.synthetic({sessionID,text,description:title,resume:false})
   }
   const failure = `Обновление остановлено. Проверьте конфигурацию, права файлов и доступность подключений. /${command} check`
   async function run(sessionID:string,action:string,automatic=false) {
@@ -56,15 +57,37 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       if (!automatic && !signal.aborted) return send(sessionID,"Обновление уже выполняется.")
       return
     }
-    if (!["","check","diff","rollback","enable","disable"].includes(action))
-      return send(sessionID,`/${command} [check | diff | rollback | enable | disable]`)
+    if (!["","check","diff","reset","rollback","enable","disable"].includes(action))
+      return send(sessionID,`/${command} [check | diff | reset | rollback | enable | disable]`)
     const source = automatic ? "auto" : action || "manual"
     const inspect = action === "check" || action === "diff"
     busy = true
     try {
+      if (action==="reset") {
+        const eligible=async ()=>{
+          const current=await ctx.session.get({sessionID})
+          return !current.parentID && current.location?.directory===root && !await night(sessionID) && !signal.aborted
+        }
+        if (!await eligible()) return send(sessionID,"Восстановление доступно днём в основной сессии проекта.")
+        const reset=()=>resetPlan(main,permissionSupply(pluginRoot,[]))
+        const p=reset()
+        if (!p.report.length) return send(sessionID,"Базовые файлы разрешений актуальны.")
+        const approval=AbortSignal.any([signal,AbortSignal.timeout(600_000)])
+        const text=[main,"Заменить все правила OpenCode (* * → ask), включая запреты агентов, очистить профили и локальные слои. Подключения и «Всегда» сохраняются. Предыдущий откат будет заменён.",...p.report].join("\n")
+        const answer=await askForm(ctx,sessionID,"Восстановить базовые разрешения MUAGBA?",[
+          {type:"string",key:"decision",title:"Решение владельца",description:"Заменить правила и запреты агентов. План в чате и по F4.",required:true,custom:false,
+            default:"cancel",options:[{value:"cancel",label:"Отмена"},{value:"apply",label:"Заменить разрешения"}]},
+        ],approval,async ()=>{await ctx.session.synthetic({sessionID,text,description:"MUAGBA: план восстановления",metadata:formNotice,resume:false})},
+        {muagbaPermissionPlan:text}).catch(()=>null)
+        if (answer?.decision!=="apply" || !await eligible() || approval.aborted || reset().id!==p.id)
+          return send(sessionID,"Восстановление отменено или условия изменились.")
+        p.apply()
+        record(source,"applied")
+        return send(sessionID,["Базовые разрешения восстановлены в основном дереве. Выполните /reload.",...p.report].join("\n"))
+      }
       const rollback = action === "rollback"
       let p = await plan(rollback)
-      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display()),
+      if (inspect) return await send(sessionID,[main,summary(p),...formatRows(p.display().filter(r=>action==="diff" || available(r) && !r.declined || r.blocked)),
         ...(action === "diff" ? p.details() : [])].join("\n"))
       if (automatic && (!p.active || !p.pending || p.paused || p.id === offered)) return
       const session = await ctx.session.get({sessionID})
@@ -75,15 +98,14 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         return
       }
       if (automatic) {
-        const allCompatible = p.auto && !p.conflicts.length && p.compatible
-        if (allCompatible || p.automaticRows.length) {
+        if (p.automaticRows.length) {
           if ((await plan()).id !== p.id || await night(sessionID) || signal.aborted)
             return await send(sessionID,"Условия обновления изменились. Проверьте новый план.")
-          const result = allCompatible ? p.apply(p.auto,true) : p.commit(p.auto,new Set(p.automaticRows),true)
+          const result = p.commit(p.auto,new Set(p.automaticRows),true)
+          if(result.count) await options.afterUpdate?.(sessionID).catch(()=>record(source,"notification_failed"))
           record(source,"applied",p)
           await send(sessionID,[`Обновлено автоматически. Файлов: ${result.count}.`,
              ...result.report,result.count?"Выполните /reload.":""].join("\n"))
-          if (allCompatible) return
           p = await plan()
           if (!p.pending || p.paused || signal.aborted) return
         }
@@ -91,8 +113,8 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
       }
       const text = summary(p)
       const enable = action === "enable" || (action !== "disable" && p.auto)
-      const rows = p.display(enable)
-      const fullPlan = [root,text,...(rollback?p.diff:[...formatRows(rows),...p.details()])].join("\n")
+      const rows = p.display(enable).filter(r=>r.blocked || available(r) && !r.declined)
+      const fullPlan = [root,text,...(rollback?p.diff:[...formatRows(rows),...p.details(rows)])].join("\n")
       if (!p.active || (rollback ? p.conflicts.length : !rows.some(available))) {
         record(source,p.conflicts.length ? "conflict" : "current",p)
         return await send(sessionID,fullPlan)
@@ -139,13 +161,14 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
         return await send(sessionID,"Изменились условия обновления. Повторите проверку.")
       }
       const result = rollback ? p.apply() : p.commit(enable,selected)
+      if(result.count) await options.afterUpdate?.(sessionID).catch(()=>record(source,"notification_failed"))
       record(source,!rollback && !selected.size?"rejected":"applied",{...p,count:result.count})
       const skipped = rows.filter(r=>r.blocked || (available(r) && !selected.has(r)))
       const status = rollback ? "Откат выполнен" : !selected.size ? "Все изменения отклонены" :
          skipped.length ? "Обновление применено частично" : "MUAGBA обновлена"
       await send(sessionID,[`${status}. Файлов: ${result.count}.`, ...result.report,
         ...skipped.length ? ["Не применено:",...formatRows(skipped,rows).slice(1)] : [],
-        result.count?"Выполните /reload.":""].join("\n"))
+        result.count?"Выполните /reload.":""].join("\n"),status)
     } catch (error) {
       if (error instanceof SelectionError) return await send(sessionID,`${error.message} Без записи. Повторите команду.`)
       if (!inspect) record(source,"error")
@@ -153,7 +176,7 @@ export async function registerPermissionUpdate(ctx:Pick<Plugin.Context,"command"
     } finally { busy = false }
   }
   await ctx.command.transform(editor=>editor.add({
-    name:command,description:`${description}: check, diff, rollback, enable, disable`,
+    name:command,description:`${description}: check, diff, reset, rollback, enable, disable`,
     execute:({sessionID,prompt})=>prompt.text.trim()==="offer" ? notify(sessionID) : run(sessionID,prompt.text.trim()),
   }))
   function notify(sessionID:string) {

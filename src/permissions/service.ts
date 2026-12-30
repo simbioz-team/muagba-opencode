@@ -13,7 +13,6 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
   main: string
   paths?: RuntimePaths
   night: (sessionID: string) => boolean | Promise<boolean>
-  projectMode: boolean
   connection?: ResolveConnection
   session: (id: string) => {agent?: string; parentID?: string} | undefined
   binding: (id: string) => Binding | undefined
@@ -71,7 +70,7 @@ export async function permissionService(ctx: Pick<Plugin.Context, "command" | "s
         const [role, action, ...args] = prompt.text.trim().split(/\s+/)
         if (!role || !action) throw new Error("Укажите роль и действие")
         const decision = policy.layers && await resolveOperation(policy.layers, action,
-          [args.join(" ") || "*"], role, options.connection)
+          [args.join(" ") || "*"], role, options.connection, !await options.night(sessionID),options.root)
         const text = policy.invalid ? "Ошибка конфигурации разрешений" : !decision ?
           "Старая политика: многослойная база не включена" : JSON.stringify({mode, ...decision}, null, 2)
         await ctx.session.synthetic({sessionID, text, description:"Правила MUAGBA до проверки среды", resume:false})

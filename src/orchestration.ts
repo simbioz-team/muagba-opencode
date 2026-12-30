@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { blocksDirectDispatch } from "./permissions/delegation.ts"
 import { modelName, resolvePreset, route, select, type Work, type Policy, type CatalogModel } from "./routing.ts"
 import { usageCollector, report, csv, type Binding, type Scope, type Usage, type Prices, type UsageFilter } from "./usage.ts"
-import type { GateFailure } from "./gate.ts"
+import type { GateCheck, GateFailure } from "./gate.ts"
 import { gateInputs } from "./gate-inputs.ts"
 import type { RuntimePaths } from "./shared/runtime-paths.ts"
 import { orchestrationStore } from "./shared/orchestration-store.ts"
@@ -21,11 +21,14 @@ export type Dispatch = {
 }
 type Authority = Scope & {epoch?: number}
 type Attempt = {
+  observation?: number
   dispatches?: Dispatch[]
   number: number; started: number; sessionID?: string; branch?: string; directory?: string; base?: string
   route: ReturnType<typeof route>; status: "starting" | "running" | "checking" | "failed" | "blocked" | "accepted" | "rework"
   evidence?: string; reason?: string; ended?: number; gate?: string; head?: string; policyHash?: string
   gateFailure?: GateFailure
+  checks?: GateCheck[]
+  previousGates?: {gate: string; head?: string; checks?: GateCheck[]}[]
   gateInputKey?: string
   gateClaim?: {id: string; owner?: ProcessOwner}
   startOwner?: ProcessOwner
@@ -43,6 +46,7 @@ export type Run = Scope & {
 type Direct = {id: string; owner: ProcessOwner; sessionID?: string}
 type State = { runs: Run[]; direct?: Direct[] }
 export type GateOutcome = {
+  checks?: GateCheck[]
   status: "checking" | "blocked" | "failed"; gate: string; head?: string; gateFailure?: GateFailure; inputKey?: string
 }
 type GateReceipt = Scope & GateOutcome & {
@@ -221,7 +225,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     if (status === "checking" && (!directory || !inputKey || gateInputs(directory) !== inputKey)) {
       Object.assign(w.attempt, {status: "blocked", gate: "inputs-changed", head, ended})
     } else {
-      Object.assign(w.attempt, {status, gate, head, gateFailure, ended, gateInputKey: inputKey})
+      Object.assign(w.attempt, {status, gate, head, gateFailure, ended, checks: receipt.checks, gateInputKey: inputKey})
     }
     return true
   }
@@ -248,6 +252,11 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     hasState: store.hasState,
     snapshot: store.snapshot,
     directWorkers: () => loadHistory().direct ?? [],
+    stoppedWorkers: (target?: Run) => (target ? [target] : loadHistory().runs).flatMap(run =>
+      run.managed && run.stopped && !run.closed ? run.steps.flatMap(step => {
+        const a = current(step)
+        return a?.status === "running" && !a.gateClaim && a.sessionID ? [a.sessionID] : []
+      }) : []),
     reserveDirect(limit: number) {
       return update(state => {
         checkWorkerLimit(state, limit)
@@ -415,6 +424,8 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           if (!run.managed || a.status !== "checking" || previous?.state !== "answered" ||
               previous.id !== continuation.previous || a.gateClaim) throw new Error("Stale or unresolved dispatch")
           capacity(state,w.step,a.route,continuation.policy,continuation.settings)
+          if (a.gate) (a.previousGates ??= []).push({gate: a.gate, head: a.head, checks: a.checks})
+          delete a.checks
           delete a.gate
           delete a.head
           delete a.ended
@@ -444,12 +455,23 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
         if (result === "uncertain") a.reason = "delivery-uncertain"
       })
     },
-    observe(sessionID: string, id: string, result?: {outcome:string; answer?:string}) {
+    beginStoppedObservation(sessionID: string) {
+      return update(state => {
+        const w = worker(state, sessionID)
+        if (!w?.run.stopped || !w.run.managed || w.run.closed || w.attempt !== current(w.step) ||
+            w.attempt.status !== "running" || w.attempt.gateClaim) return
+        const a = w.attempt
+        a.observation = (a.observation ?? 0) + 1
+        return a.observation
+      })
+    },
+    observe(sessionID: string, id: string, result?: {outcome:string; answer?:string}, observation?:number) {
       return update(state => {
         const w = worker(state, sessionID)
         const a = w?.attempt
         const d = a?.dispatches?.at(-1)
         if (!w || !a || a !== current(w.step) || a.status !== "running" || a.gateClaim || !d || d.id !== id) return false
+        if (w.run.stopped && w.run.managed && (observation === undefined || a.observation !== observation)) return false
         if (!result) {
           a.reason = "reconciliation-required"
           return false
@@ -458,11 +480,16 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
           d.answerID = result.answer
           d.state = "answered"
           delete a.reason
+          // A stopped run may release a verified worker, but must never start a gate.
+          if (w.run.stopped) {
+            Object.assign(a,{status:"blocked",reason:"run-stopped",ended:Date.now()})
+            return false
+          }
           return true
         }
         if (["failed","interrupted"].includes(result.outcome)) {
           d.state = "failed"
-          Object.assign(a,{status:"failed",reason:result.outcome,ended:Date.now()})
+          Object.assign(a,{status:w.run.stopped ? "blocked" : "failed",reason:result.outcome,ended:Date.now()})
         }
         return false
       })
@@ -477,7 +504,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     reserveGate(sessionID: string, dispatch?:string) {
       return update(state => {
         const w = worker(state, sessionID)
-        if (!w || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
+        if (!w || w.run.stopped || w.attempt !== current(w.step) || w.attempt.status !== "running" ||
             !w.attempt.route.writer || w.attempt.gateClaim ||
             (w.run.managed && (!dispatch || w.attempt.dispatches?.at(-1)?.id !== dispatch ||
               w.attempt.dispatches.at(-1)?.state !== "answered"))) return undefined
@@ -539,6 +566,7 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
       if (!active(worker(loadHistory(), sessionID)?.attempt)) return
       update(state => {
         const w = worker(state, sessionID)
+        if (w?.run.stopped && w.run.managed) return
         if (w?.run.managed && (!dispatch || w.attempt.dispatches?.at(-1)?.id !== dispatch ||
             w.attempt.dispatches.at(-1)?.state !== "answered")) return
         if (w && active(w.attempt) && !w.attempt.gateClaim)

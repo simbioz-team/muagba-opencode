@@ -10,7 +10,7 @@ import {once} from "node:events"
 import {createServer} from "node:http"
 import {orchestration} from "../../src/orchestration.ts"
 import {managed} from "../../src/managed.ts"
-import {createPermissionHooks} from "../../src/permission-hooks.ts"
+import {createPermissionHooks} from "../../tests/fixtures/permission-hooks.ts"
 import {recordGateFailure} from "../../src/gate.ts"
 import {runtimePaths} from "../../src/shared/runtime-paths.ts"
 

@@ -551,6 +551,12 @@ def main(argv=None):
             reason = "В группе готовности не настроена блокирующая проверка кода"
         if reason:
             print(reason, file=sys.stderr)
+        if os.environ.get("MUAGBA_MONITOR_CHECKS") == "1":
+            # Display data only. Do not copy command output, reasons or inputs.
+            print("MUAGBA_CHECKS " + json.dumps([
+                {k: item[k] for k in ("check", "outcome", "duration_ms", "reused") if k in item}
+                for item in records
+            ]), flush=True)
         if report_path:
             write_report(report_path, {
                 **report, "status": status, "key": key if status in ("passed", "failed", "unavailable") else None,

@@ -10,10 +10,11 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { slug } from "./worktree.ts"
+import { guardsOff } from "./config.ts"
 import { execFileSync } from "node:child_process"
 
 export type BranchRules = {
-  delivery?: { base: string; remote?: string | null; pushEveryTasks?: number;
+  delivery?: { base: string; remote?: string | null; pushEveryTasks?: number; allowUnprotected?: boolean;
     merge?: { method: "merge" | "squash" | "rebase"; requiredChecks: string[]; workflow?: string } }
   protected: string[]
   branches: Record<string, string>
@@ -56,7 +57,8 @@ export function validateRules(raw: unknown): { errors: string[]; rules?: BranchR
   const delivery = data.delivery as BranchRules["delivery"]
   if ("delivery" in data && (!delivery || !isStringList(data.protected) ||
       !data.protected.includes(delivery.base) ||
-      Object.keys(delivery).some(k => !["base","remote","pushEveryTasks","merge"].includes(k)) ||
+      Object.keys(delivery).some(k => !["base","remote","pushEveryTasks","merge","allowUnprotected"].includes(k)) ||
+      ("allowUnprotected" in delivery && typeof delivery.allowUnprotected !== "boolean") ||
       (delivery.remote != null && (typeof delivery.remote !== "string" || !/^[a-zA-Z0-9][\w.-]*$/.test(delivery.remote))) ||
       ("pushEveryTasks" in delivery && (!Number.isSafeInteger(delivery.pushEveryTasks) || delivery.pushEveryTasks! < 1)))) {
     errors.push("delivery: проверь base, remote и pushEveryTasks")
@@ -312,6 +314,14 @@ export function isDeliveryTask(projectDir: string, branch: string, pluginRoot = 
     // Unknown routes never qualify for reusing a successful check.
     return false
   }
+}
+
+export function dispatchForLocation(input: DispatchInput) {
+  if (!guardsOff(input.projectDir)) return planDispatch(input)
+  const feature = input.feature || undefined
+  const branch = input.branch || (feature ? `feature/${feature}` : undefined)
+  return {feature, branch, worktree: slug(branch ?? input.agent) + "-" + (input.now ?? Date.now()),
+    base:undefined, taskParent:undefined, rules:undefined}
 }
 
 /** Ветка и дерево до создания: неверное имя — BranchRulesError. */

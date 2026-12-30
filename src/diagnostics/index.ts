@@ -1,3 +1,4 @@
+import { pipelinePlan } from "./pipeline.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -10,17 +11,15 @@ import {
 import { agentDir, guardsOff } from "../config.ts";
 import { readProjectManifest } from "../configuration/index.ts";
 import { readPermissionRules } from "../permissions-config.ts";
-import { checkCommand, loadPolicy, projectRoot } from "../permissions.ts";
+import { projectRoot } from "../permissions.ts";
+import { loadProjectPolicy, profileEffect } from "../permissions/project-policy.ts";
 import {
-  parseProjectPermissions,
   permissionsFile,
   projectEffect,
-  readPolicyFile,
 } from "../project-permissions.ts";
 import {
   kinds,
   modelName,
-  normalizeRoutingPolicy,
   route,
   type CatalogModel,
 } from "../routing.ts";
@@ -223,7 +222,7 @@ function permissions({ root, evidence }: Context): Probe[] {
   const file = join(main, permissionsFile);
   const repair =
     "Исправьте политику в её источнике; не меняйте полномочия для обхода отказа.";
-  const disabled = guardsOff(root) || guardsOff(main);
+  const disabled = guardsOff(root);
   const checks: Probe[] = disabled
     ? [
         probe(
@@ -267,16 +266,14 @@ function permissions({ root, evidence }: Context): Probe[] {
     }
   }
   try {
-    const raw = disabled ? undefined : readPolicyFile(file);
-    const v2 = parseProjectPermissions(raw);
-    const v1 = v2 || disabled ? undefined : loadPolicy(main);
-    if (!v1 && !v2) {
+    const v2 = disabled ? undefined : loadProjectPolicy(main);
+    if (!v2 || !existsSync(file)) {
       if (!disabled)
         checks.push(
           probe(
             "project-policy",
             "not_applicable",
-            "Дополнительная проектная политика MUAGBA не подключена.",
+            "Действуют параметры V2 по умолчанию.",
             "",
             file,
           ),
@@ -298,12 +295,12 @@ function permissions({ root, evidence }: Context): Probe[] {
         probe(
           "project-policy",
           "ok",
-          `Прочитана проектная политика v${v2 ? 2 : 1}.`,
+          "Прочитана проектная политика v2.",
           "",
           file,
         ),
       );
-    if ((v1 || v2) && !evidence?.permissionCases?.length)
+    if (v2 && existsSync(file) && !evidence?.permissionCases?.length)
       checks.push(
         probe(
           "controls",
@@ -355,37 +352,9 @@ function permissions({ root, evidence }: Context): Probe[] {
           { observed, expected },
         ),
       );
-      if (!v1 && !v2) continue;
-      if (!v2 && (!v1 || tool !== "shell" || !command || !role)) {
-        checks.push(
-          probe(
-            check,
-            "unavailable",
-            "В политике v1 автономно проверяется допуск штатной команды по роли.",
-            "Укажите роль и штатную shell-команду или проверьте в OpenCode.",
-            file,
-          ),
-        );
-        continue;
-      }
-      // V1 exposes the launcher grant, not the overall OpenCode decision.
-      if (!v2 && expected !== "allow") {
-        checks.push(
-          probe(
-            check,
-            "unavailable",
-            "Проверка допуска v1 не различает отказ и запрос подтверждения.",
-            "Проверьте итоговое решение в OpenCode.",
-            file,
-          ),
-        );
-        continue;
-      }
-      const decision = v2
-        ? projectEffect(v2, tool, command)
-        : checkCommand(v1!, role!, command!, main, root)
-          ? "allow"
-          : "not_granted";
+      if (!v2 || !existsSync(file)) continue;
+      const grant = profileEffect(v2, role ?? "", tool, [command ?? "*"], root, false);
+      const decision = grant === "deny" ? grant : projectEffect(v2, tool, command, grant);
       const status =
         decision === expected
           ? "ok"
@@ -404,7 +373,7 @@ function permissions({ root, evidence }: Context): Probe[] {
           {
             decision,
             expected,
-            scope: v2 ? "project-policy" : "launcher-grant",
+            scope: "project-policy",
           },
         ),
       );
@@ -418,23 +387,14 @@ function permissions({ root, evidence }: Context): Probe[] {
 }
 
 function orchestration({ root, evidence }: Context): Probe[] {
-  const file = join(root, ".opencode/routing.json");
+  let file = join(root, ".opencode/routing.json");
   const repair = "Сверьте активный пресет, модели и роли в OpenCode.";
-  if (!existsSync(file))
-    return [
-      probe(
-        "routing",
-        "not_applicable",
-        "Проектная маршрутизация не настроена.",
-        "",
-        file,
-      ),
-    ];
   try {
-    const policy = normalizeRoutingPolicy(
-      JSON.parse(readFileSync(file, "utf8")),
-    );
-    if (!policy) throw new Error("Отсутствует политика маршрутизации.");
+    const { routing, settings } = pipelinePlan(root);
+    if (!routing) return [probe("routing", settings?.managed ? "defect" : "not_applicable",
+      "Проектная маршрутизация не настроена.", repair, file)];
+    if (routing.source === "yaml") file = join(root, ".muagba/orchestration/routing.yaml");
+    const { policy } = routing;
     if (!evidence?.models || !evidence.roles)
       return [
         probe(
@@ -452,7 +412,7 @@ function orchestration({ root, evidence }: Context): Probe[] {
         { kind, risk: [], complexity: "high" as const },
       ])
       .map((work) => {
-        const selection = route(policy, evidence.models!, work);
+        const selection = route(policy, evidence.models!, work, false, undefined, settings?.roles);
         if (!evidence.roles!.includes(selection.agent))
           throw new Error(`Нет активной роли ${selection.agent}.`);
         return {

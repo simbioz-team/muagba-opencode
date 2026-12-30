@@ -1,6 +1,7 @@
 import { rx, locationRules } from "./permissions/legacy/settings.ts"
 import { readerDenials, readers } from "./permissions.ts"
 import { permissionMatches } from "./policy.ts"
+import { guardsOff } from "./config.ts"
 import { execFile, execFileSync } from "node:child_process"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -112,6 +113,7 @@ export async function provisionSibling(main:string, directory:string, api = quer
 
 /** Resolve the coordinator's policy and permission-file errors without reserving a worker. */
 export function preflightLocation(root: string, selected?: RoutingSelection) {
+  if (guardsOff(root)) return
   let main: string
   try { main = dirname(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) }
   catch { return }
@@ -170,7 +172,9 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     const role = agents.data.find((r: any) => r.id === agent)
     if (role?.mode !== "subagent" || !Array.isArray(role.permissions))
       throw new Error(`Missing role ${agent} in ${location}`)
-    if (policy.version === 1 && readers.has(agent)) {
+    // Historical files always imply role restrictions, even when incomplete.
+    const rolePolicy = policy.version === 1 || Object.hasOwn(policy,"profiles")
+    if (!guardsOff(location) && rolePolicy && readers.has(agent)) {
       // Require the configured deny or a blanket one. Two different globs
       // may overlap, so a later non-deny must be provably disjoint.
       const overlaps = (a:string,b:string,resource = false) => /[*?]/.test(a) && /[*?]/.test(b) ||
@@ -224,7 +228,9 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
     if (!isDeepStrictEqual(policy, read(policyFile)) || !isDeepStrictEqual(routes, routing(routingRoot)) ||
         (directory !== main && routes?.source !== "yaml" && !isDeepStrictEqual(legacy, read(path))))
       throw new Error("Changed permissions or routing policy; check /reload")
-    if (!isDeepStrictEqual(expected, await snapshot(directory)))
+    const current = await snapshot(directory)
+    const independent = guardsOff(main) || guardsOff(directory)
+    if (independent ? !isDeepStrictEqual(expected.source, current.source) : !isDeepStrictEqual(expected, current))
       throw new Error(`MUAGBA plugin, restrictions or role ${agent} differ in ${directory}; check /reload`)
   }
   await check()

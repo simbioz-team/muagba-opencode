@@ -114,6 +114,10 @@ STAGE_TITLE = dict(STAGES)
 STAGE_ORDER = [s for s, _ in STAGES]
 
 TRAITS = {
+    "git": "пользователь выбрал настройку Git",
+    "narta": "задачи ведутся в Narta",
+    "managed": "выбрано управляемое назначение моделей",
+    "costs": "выбран учёт расходов",
     "ui": "есть интерфейс, который человек открывает в браузере",
     "storage": "есть постоянное хранилище",
     "remote": "есть удалённый репозиторий",
@@ -1916,6 +1920,13 @@ def pr_dry_baseline(c: Ctx) -> V:
 M = "docs/product/mission.md"
 PRESET_CONFIRMATION = "setup.presets"
 
+PERMISSION_INPUTS = (".muagba/config.yaml", ".muagba/defaults/config.yaml",
+                     ".muagba/permissions", ".muagba/defaults/permissions",
+                     ".muagba/local/permissions.yaml", ".opencode/permissions.json",
+                     ".opencode/mcp-permissions", ".opencode/agents",
+                     ".opencode/opencode.jsonc", ".opencode/opencode.json",
+                     "opencode.jsonc", "opencode.json", ".mcp.json")
+
 PROBES = [
     Probe("git.repo", "Э0", "это git-репозиторий", run=pr_git_repo),
     Probe("git.ignore", "Э0", "агентские записи в .gitignore",
@@ -2084,6 +2095,13 @@ PROBES = [
     Probe("dry.passed", "Э11", "задача прошла весь путь", kind=HUMAN,
           watch=[".opencode/check.sh"], fills=("выбор задачи для прогона", None)),
     Probe("dry.baseline", "Э11", "база зафиксирована", run=pr_dry_baseline),
+    Probe("selected.narta", "Э8", "проверены чтение задачи и маршрут Narta", kind=HUMAN,
+          needs="narta", watch=PERMISSION_INPUTS),
+    Probe("selected.managed", "Э8", "проверены модели, роли и ожидаемые запреты", kind=HUMAN,
+          needs="managed", watch=PERMISSION_INPUTS + (".muagba/orchestration",
+                                  ".muagba/defaults/orchestration", ".opencode/routing.json")),
+    Probe("selected.costs", "Э10", "проверены тарифы и полнота учёта", kind=HUMAN,
+          needs="costs", watch=[".muagba/local/usage.yaml", ".muagba/orchestration/routing.yaml"]),
 ]
 BY_ID = {p.id: p for p in PROBES}
 
@@ -2160,17 +2178,28 @@ class State:
         path.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def fingerprint(ctx: Ctx, watch) -> dict:
+def fingerprint(ctx: Ctx, watch, *, contents=False) -> dict:
     """Отпечаток наблюдаемых файлов. Каталог сворачивается в список имён:
     важно не содержимое рецепта, а то, что он есть и не подменён."""
     out = {}
     for rel in watch:
         p = ctx.p(rel)
-        if p.is_dir():
+        if contents and any(q.is_symlink() for q in (p, *p.parents) if q.is_relative_to(ctx.root)):
+            raise StateError("Нельзя подтвердить настройки через символическую ссылку")
+        if contents and p.is_dir():
+            digest = hashlib.sha256()
+            for child in sorted(p.rglob("*")):
+                if child.is_symlink() or not (child.is_file() or child.is_dir()):
+                    raise StateError("Проверьте тип файла настроек")
+                if child.is_file():
+                    digest.update(str(child.relative_to(p)).encode() + b"\0")
+                    digest.update(hashlib.sha256(child.read_bytes()).digest())
+            out[rel] = digest.hexdigest()
+        elif p.is_dir():
             names = sorted(x.name for x in p.iterdir())
             out[rel] = hashlib.sha256("\n".join(names).encode()).hexdigest()[:8]
         elif p.exists():
-            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:8]
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:64 if contents else 8]
         else:
             out[rel] = None
     return out
@@ -2181,7 +2210,9 @@ def check_confirmation(probe: Probe, ctx: Ctx, state: State) -> V:
     if not rec:
         return V(FAIL, "требует подтверждения",
                  f"выполни и подтверди: setup_state.py confirm {probe.id}")
-    now = fingerprint(ctx, probe.watch)
+    if probe.id.startswith("selected.") and not (rec.get("note") or "").strip():
+        return bad("Нет наблюдения для выбранной возможности")
+    now = fingerprint(ctx, probe.watch, contents=probe.id.startswith("selected."))
     was = rec.get("fingerprint") or {}
     # Сверяем по нынешнему списку наблюдаемых, а не по объединению с
     # записанным. Иначе файл, снятый из наблюдения, числится изменённым
@@ -2221,9 +2252,18 @@ def evaluate(ctx: Ctx, state: State, opts: Options) -> dict:
     """Вердикты по всем пробам. Дорогие откладываются до момента, когда нужны."""
     verdicts: dict[str, V] = {}
     deferred: list[Probe] = []
+    local = (state.traits.get("git") is False and not state.traits.get("remote")
+             and not ctx.exists(".git") and pr_git_repo(ctx).verdict != OK)
 
     for probe in PROBES:
         if opts.only_stage and opts.only_stage not in (probe.stage, blocking_stage(probe)):
+            continue
+        if local and (probe.id.startswith("git.") or probe.id in {
+                "dry.baseline", "cycle.branching", "roles.isolation", "roles.parallel"}):
+            verdicts[probe.id] = skip("Git отложен: история, ветки и рабочие деревья недоступны")
+            continue
+        if probe.id.startswith("selected.") and not state.traits.get(probe.needs):
+            verdicts[probe.id] = skip("возможность не выбрана")
             continue
         if probe.after_confirmation and not state.confirmed.get(probe.after_confirmation):
             verdicts[probe.id] = skip(f"нет подтверждения {probe.after_confirmation}")
@@ -2312,7 +2352,7 @@ def orphans(state: State) -> list[str]:
 
 
 def undeclared(state: State, verdicts: dict) -> list[str]:
-    need = {p.needs for p in PROBES if p.needs and p.id in verdicts}
+    need = {p.needs for p in PROBES if p.needs and p.id in verdicts and verdicts[p.id].verdict != SKIP}
     return sorted(t for t in need if state.traits.get(t) is None)
 
 
@@ -2576,11 +2616,14 @@ def cmd_confirm(ctx: Ctx, state: State, probe_id: str, note: str) -> int:
         print(f"{probe_id} — машинная проба, её нельзя закрыть словом. "
               f"Она пересчитывается при каждом запуске.")
         return 2
+    if probe_id.startswith("selected.") and not note.strip():
+        print(f"{probe_id}: укажите результат проверки в --note")
+        return 2
     if probe_id == PRESET_CONFIRMATION and not note.strip():
         print(f"{probe_id}: укажи, что владелец принял, в --note")
         return 2
     state.confirmed[probe_id] = {"at": today(), "note": note,
-                                 "fingerprint": fingerprint(ctx, probe.watch)}
+                                 "fingerprint": fingerprint(ctx, probe.watch, contents=probe_id.startswith("selected."))}
     state.save(ctx)
     print(f"подтверждено: {probe_id} ({probe.title})")
     if probe.watch:

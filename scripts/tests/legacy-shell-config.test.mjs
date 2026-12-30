@@ -132,6 +132,7 @@ function fixture(t, changes = {}) {
   const dir = mkdtempSync(join(tmpdir(), "legacy-shell-"))
   t.after(() => rmSync(dir, {recursive:true, force:true}))
   cpSync(join(repo,"src"), join(dir,"src"), {recursive:true})
+  cpSync(join(repo,"tests/fixtures"), join(dir,"tests/fixtures"), {recursive:true})
   symlinkSync(join(repo,"node_modules"), join(dir,"node_modules"), "dir")
   for (const [file, change] of Object.entries(changes)) {
     const path = join(dir, "src/permissions/legacy", file+".yaml")
@@ -139,7 +140,7 @@ function fixture(t, changes = {}) {
     change(doc)
     writeFileSync(path, stringify(doc))
   }
-  return name => import(join(dir,"src",name+".ts"))
+  return name => import(join(dir,name==="permission-hooks" ? "tests/fixtures" : "src",name+".ts"))
 }
 
 for (const changed of [false,true]) test(`V1: shipped overrides=${changed}`, async t => {

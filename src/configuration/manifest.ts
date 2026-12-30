@@ -222,7 +222,8 @@ export function planConfigurationUpdate(
   const initialManifest = readSafe(root, manifestPath)
   const current = readProjectManifest(root)
   if (initialManifest !== readSafe(root, manifestPath)) throw new Error("Манифест изменился при чтении")
-  if (current && current.muagbaVersion !== version) {
+  const upgrade = !!current && current.muagbaVersion !== version
+  if (upgrade) {
     const installed = parseVersion(version)
     const configured = parseVersion(current.muagbaVersion)
     if (!installed || !configured || installed[0] !== configured[0] ||
@@ -237,7 +238,9 @@ export function planConfigurationUpdate(
   const changes = new Map<string, Change>()
   const details = new Map<string, string[]>()
   const activationDetails: string[] = []
-  let compatible = !proposal.activatingOrchestration
+  // An older linked plugin cannot load a newer manifest. Keep the version
+  // change in the confirmed transaction so rollback restores it as well.
+  let compatible = !proposal.activatingOrchestration && !upgrade
   function stage(path: string, after: string | null, before = readSafe(root, path)) {
     const image = readSafeImage(root,path)
     if (image.text !== before) throw new Error(`${path}: файл изменился при сверке`)
@@ -275,6 +278,10 @@ export function planConfigurationUpdate(
         throw new Error(`${basePath}: для смены версии схемы нужна отдельная миграция`)
     } else if (previous !== null && previous !== defaults) {
       throw new Error(`${basePath}: происхождение существующей базы не подтверждено`)
+    }
+    if (previous !== null && !Object.hasOwn(next.schemaVersions,path)) {
+      compatible = false
+      activationDetails.push(`Восстановить регистрацию ${basePath}: совпадает с поставкой. Сохраните базу и манифест одним коммитом.`)
     }
     const user = readSafe(root, userPath)
     const override = layer(userPath, user ?? "")
@@ -361,6 +368,7 @@ export function planConfigurationUpdate(
   stage(manifestPath, isDeepStrictEqual(current, next) ? initialManifest : JSON.stringify(next, null, 2)+"\n", initialManifest)
   if (!isDeepStrictEqual(current,next)) details.set(manifestPath,[
     `Версия поставки: ${current?.muagbaVersion ?? "—"} → ${version}`,
+    ...upgrade ? [`До подтверждения обновите плагин в связанных рабочих деревьях до ${version}. Старая версия не прочитает новый манифест.`] : [],
     ...effectiveChanges(current?.schemaVersions ?? {},next.schemaVersions),
     ...activationDetails,
   ])

@@ -12,12 +12,29 @@ export function shouldGateSession(meta: {parentID?: string; agent?: string}) {
 }
 
 export interface GateResult {
+  checks?: GateCheck[]
   ok: boolean
   skipped?: boolean
   output: string
   durationMs: number
   timedOut: boolean
   code: number
+}
+
+export type GateCheck = { check: string; outcome: string; duration_ms: number; reused?: boolean }
+
+// Supplementary display data must never determine the gate verdict.
+export function displayedChecks(stdout: string): GateCheck[] | undefined {
+  const line = stdout.trimEnd().split("\n").at(-1)
+  if (!line?.startsWith("MUAGBA_CHECKS ") || line.length > 131072) return
+  try {
+    const records = JSON.parse(line.slice("MUAGBA_CHECKS ".length))
+    if (!Array.isArray(records) || !records.every(r =>
+      typeof r?.check === "string" && Number.isSafeInteger(r.duration_ms) && r.duration_ms >= 0 &&
+      ["passed", "failed", "unavailable", "invalidated"].includes(r.outcome))) return
+    return records.map(({ check, outcome, duration_ms, reused }) =>
+      ({ check, outcome, duration_ms, reused: reused === true }))
+  } catch { return }
 }
 
 export interface GateFailure {
@@ -75,6 +92,7 @@ export async function runGate(
       MUAGBA_GATE_BASE: "",
       MUAGBA_GATE_CHANGED: "",
       MUAGBA_CHECK_RESUME: "",
+      ...(event === "Ready" ? { MUAGBA_MONITOR_CHECKS: "1" } : {}),
     },
   })
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim()
@@ -87,6 +105,7 @@ export async function runGate(
     durationMs: Date.now() - started,
     timedOut: result.timedOut,
     code: result.code,
+    ...(event === "Ready" ? { checks: displayedChecks(result.stdout) } : {}),
   }
 }
 

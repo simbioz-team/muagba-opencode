@@ -9,39 +9,72 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["tool"],
-        "properties": { "tool": { "type": "string", "pattern": "^\\S+$" } }
+        "required": [
+          "tool"
+        ],
+        "properties": {
+          "tool": {
+            "type": "string",
+            "pattern": "^\\S+$"
+          }
+        }
       }
     }
   },
   "properties": {
-    "version": { "const": 1 },
-    "identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-    "allow": { "$ref": "#/$defs/group" },
-    "ask": { "$ref": "#/$defs/group" },
-    "deny": { "$ref": "#/$defs/group" },
+    "version": {
+      "const": 1
+    },
+    "identity": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "allow": {
+      "$ref": "#/$defs/group"
+    },
+    "ask": {
+      "$ref": "#/$defs/group"
+    },
+    "deny": {
+      "$ref": "#/$defs/group"
+    },
     "rules": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["action", "resource", "effect"],
+        "required": [
+          "action",
+          "resource",
+          "effect"
+        ],
         "properties": {
-          "action": { "type": "string", "minLength": 1 },
-          "resource": { "type": "string", "minLength": 1 },
-          "effect": { "enum": ["allow", "ask", "deny"] }
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "resource": {
+            "type": "string",
+            "minLength": 1
+          },
+          "effect": {
+            "enum": [
+              "allow",
+              "ask",
+              "deny"
+            ]
+          }
         }
       }
     }
   },
-  "dependentRequired": {
-    "identity": ["version"],
-    "rules": ["identity"],
-    "allow": ["identity"],
-    "ask": ["identity"],
-    "deny": ["identity"]
-  },
   "dependentSchemas": {
-    "rules": { "properties": { "allow": false, "ask": false, "deny": false } }
+    "rules": {
+      "properties": {
+        "allow": false,
+        "ask": false,
+        "deny": false
+      }
+    }
   }
 }

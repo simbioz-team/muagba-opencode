@@ -40,6 +40,7 @@ def scenario(root, decision):
 
         if decision == "night":
             command("offer")
+            command("reset")
             assert not api("GET", path)
             assert not (project / BASE).exists()
             return
@@ -51,10 +52,11 @@ def scenario(root, decision):
         assert {"apply", "apply_except", "reject", "reject_except", "cancel"} == values
         assert "Предыдущее решение" in plan and "каркас" in plan.lower()
         assert not (project / BASE).exists() and not frame.exists()
-        number = re.search(rf"^\[\+\] (\d+)\. {re.escape(BASE)} · ", plan, re.M)[1]
+        numbers = re.findall(rf"^\[\+\] (\d+)\. {re.escape(BASE)} · ", plan, re.M)
+        assert len(numbers) > 1
         answer = {"decision": decision}
         if decision in ("apply_except", "reject_except"):
-            answer["numbers"] = f"{number}–{number}"
+            answer["numbers"] = f"{numbers[0]}–{numbers[-1]}"
         if decision == "stale":
             document.write_text("# Fixture\n\nEdited while waiting.\n")
             answer["decision"] = "apply"
@@ -75,6 +77,15 @@ def scenario(root, decision):
             assert not frame.exists() and not (project / BASE).exists()
             assert document.read_text() == "# Fixture\n\nProject note.\n"
             command("offer")
+            assert not api("GET", path)
+            for choice in ("cancel", "apply"):
+                ticket = pool.submit(command, "reset")
+                form = WAIT(lambda: api("GET", path), "reset confirmation")[0]
+                assert {o["value"] for o in form["fields"][0]["options"]} == {"cancel", "apply"}
+                api("POST", f"{path}/{form['id']}/reply", {"answer": {"decision": choice}})
+                ticket.result()
+                assert (project / BASE).exists() == (choice == "apply")
+            command("reset")
             assert not api("GET", path)
 
 
@@ -152,6 +163,10 @@ def late_connection(root):
         wait_status("connected")
         api("POST", f"{path}/{stale['id']}/reply", {"answer": {"decision": "apply"}})
         ticket.result()
+        # Wait for the stale decision to finish before requesting the next plan.
+        WAIT(lambda: any("Изменились условия обновления" in i["payload"].get("text", "")
+                         for i in api("GET", f"session/{sid}/inbox") if i["type"] == "synthetic"),
+             "stale confirmation rejected")
         assert not (project / profile).exists() and not (project / BASE).exists()
 
         ticket = pool.submit(offer)
@@ -164,7 +179,27 @@ def late_connection(root):
             "answer": {"decision": "reject_except", "numbers": number},
         })
         ticket.result()
-        assert "identity: sha256:" in (project / profile).read_text()
+        installed = (project / profile).read_text()
+        assert "version: 1" in installed and "identity:" not in installed
+        stamp = (project / profile).stat().st_mtime_ns
+        for _ in range(2):
+            api("POST", "location/reload")
+            wait_status("connected")
+            for action, expected in (("disconnect", "disabled"), ("connect", "connected")):
+                api("POST", f"experimental/mcp/late/{action}" + location)
+                wait_status(expected)
+                # This fixture intentionally rejected the rest of the supply. Inspect
+                # the MCP proposal independently of unrelated configuration conflicts.
+                inbox = f"session/{sid}/inbox"
+                seen = {i["id"] for i in api("GET", inbox)}
+                api("POST", f"session/{sid}/command", {"name": COMMAND, "text": "check"})
+                report = WAIT(lambda: next((i["payload"]["text"] for i in api("GET", inbox)
+                                           if i["type"] == "synthetic" and i["id"] not in seen), None),
+                              "updated permission report")
+                assert "Изменений файлов:" in report and profile not in report, report
+                assert not api("GET", path)
+                assert (project / profile).read_text() == installed
+                assert (project / profile).stat().st_mtime_ns == stamp
 
 
 def main():

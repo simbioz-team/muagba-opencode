@@ -674,6 +674,10 @@ presets:
       await strict.complete(first.sessionID,child)
       assert.equal(strict.engine.worker(first.sessionID).attempt.reason,"reconciliation-required")
       rows.splice(4,1)
+      const missingRead = {type:"assistant",id:"read-error",finish:"tool-calls",
+        content:[{type:"tool",name:"read",state:{status:"error",input:{path:"node_modules"},
+          error:{type:"tool.execution",message:"File not found: node_modules"}}}]}
+      rows.splice(4,0,missingRead)
       await call("resume")
       const a = strict.engine.worker(first.sessionID).attempt
       assert.equal(a.status,"checking")
@@ -690,7 +694,9 @@ presets:
       await verify("plan",{steps:[{...review,needs:[]},
         {id:"acceptance",kind:"acceptance",risk:[],title:"Acceptance",needs:["review"]}]})
       const checked = await verify("dispatch",reviewJob)
-      await strict.complete(checked.sessionID,child)
+      rows.splice(1,0,missingRead)
+      await verify("resume")
+      assert.equal(strict.engine.worker(checked.sessionID).attempt.status,"checking")
       await verify("accept",{step:"review",attempt:1,evidence:"reviewed"})
       for (const [attempt,revision] of [[1,base],[2,reviewJob.base]]) {
         rows.length = 0
@@ -703,7 +709,154 @@ presets:
           await verify("rework",{...submit,evidence:"wrong revision"})
         } else assert.equal((await verify("accept",submit)).complete,true)
       }
+      const local = await verify("report",{summary:{done:"Local review and acceptance",checked:"Same commit"}})
+      assert.equal(local.complete,true)
+      assert.equal(local.narta,undefined)
+      assert.doesNotMatch(local.handoff.summary.checked,/Narta/)
+      assert.deepEqual(local.deliveries.map(d=>d.step),["review","acceptance","acceptance"])
+      assert.ok(local.spending)
       await verify("close")
+      rows.length = 0
+      const stale = (action,body={})=>call(action,{...body,run:"stopped-worker"})
+      const old = await stale("start",{...reviewJob,steps:[{...review,needs:[]}]})
+      const {epoch} = await stale("stop")
+      const close = ()=>stale("close",{epoch,evidence:"cancelled after dispatch"})
+      child.time = {busy:1}
+      await assert.rejects(close(),/Workers still active/)
+      child.time.idle = 2
+      rows.splice(1,0,{type:"user",id:"foreign"})
+      await assert.rejects(close(),/Workers still active/)
+      rows.splice(1,1)
+      const closed = await close()
+      assert.equal(closed.closed,true)
+      assert.equal(closed.complete,false)
+      assert.equal(closed.steps[0].attempts[0].sessionID,old.sessionID)
+      assert.equal(closed.steps[0].attempts[0].status,"blocked")
+      rows.length = 0
+      const recovery = (action,body={})=>call(action,{...body,run:"aborted-worker"})
+      const interrupted = await recovery("start",{...reviewJob,steps:[{...review,needs:[]}]})
+      child.time = {busy:1,idle:2}
+      rows.splice(1,0,{id:"aborted",type:"assistant",finish:"error",error:{type:"aborted"},
+        content:[{type:"tool",state:{status:"error",input:{},error:{type:"aborted",message:"cancelled"}}}]})
+      await strict.complete(interrupted.sessionID,child)
+      assert.equal(strict.engine.worker(interrupted.sessionID).attempt.reason,"reconciliation-required")
+      child.time = {busy:1}
+      const stop = await recovery("stop")
+      child.time.idle = 2
+      const finish = ()=>recovery("close",{epoch:stop.epoch,evidence:"Q-167: no credit"})
+      rows.splice(1,0,{type:"user",id:"foreign"})
+      await assert.rejects(finish(),/Workers still active/)
+      rows.splice(1,1)
+      const recovered = await finish()
+      assert.equal(recovered.closed,true)
+      assert.equal(recovered.complete,false)
+      assert.equal(recovered.steps[0].attempts[0].status,"blocked")
+      assert.equal(recovered.steps[0].attempts[0].reason,"run-stopped")
+      // The next coordinator must be able to use the sole worker slot
+      // after a missed idle notification, without taking over the old run.
+      rows.length = 0
+      const staleJob = await call("start",{run:"missed-idle",...reviewJob,steps:[{...review,needs:[]}]})
+      child.time = {busy:1}
+      const stopped = await call("stop",{run:"missed-idle"})
+      assert.equal(stopped.steps[0].attempts[0].status,"running")
+      coordinators.nextExpert = {...parent}
+      const other = async(action,body={})=>JSON.parse((await execute({...scope,task:"next-task",run:"next-expert",action,...body},
+        {sessionID:"nextExpert"})).content)
+      await other("plan",{steps:[{...review,needs:[]}]})
+      await assert.rejects(other("dispatch",reviewJob),/limit/)
+      child.time.idle = 2
+      const observe = strict.engine.observe
+      let collision = false
+      strict.engine.observe = (...args)=>{
+        if (collision) return observe(...args)
+        collision = true
+        child.time = {busy:3,idle:2}
+        throw Object.assign(new Error("locked"),{code:"EEXIST",path:"execution.lock"})
+      }
+      try {
+        await assert.rejects(other("dispatch",reviewJob),/limit/)
+        assert.ok(collision)
+        assert.equal(strict.engine.worker(staleJob.sessionID).attempt.status,"running")
+      } finally {
+        strict.engine.observe = observe
+        child.time = {busy:1,idle:2}
+      }
+      for (const change of ["busy","foreign","idle-changed"]) {
+        const entered = Promise.withResolvers()
+        const release = Promise.withResolvers()
+        const concurrent = managed(ctx,root,async()=>catalog,false,root,async()=>{
+          const snapshot = structuredClone(rows)
+          entered.resolve()
+          await release.promise
+          return snapshot
+        })
+        let launch
+        concurrent.register({add:t=>{if(t.name==="muagba_run") launch=t.execute}})
+        const delayed = launch({...scope,task:"next-task",run:"next-expert",action:"dispatch",...reviewJob},
+          {sessionID:"nextExpert"})
+        await entered.promise
+        if (change==="busy") child.time = {busy:3,idle:2}
+        if (change==="foreign") rows.splice(1,0,{type:"user",id:"foreign"})
+        if (change==="idle-changed") child.time = {busy:3,idle:4}
+        else {
+          const newer = await call("status",{run:"missed-idle"})
+          assert.equal(newer.steps[0].attempts[0].status,"running")
+        }
+        release.resolve()
+        await assert.rejects(delayed,/limit/)
+        assert.equal(strict.engine.worker(staleJob.sessionID).attempt.status,"running")
+        if (change==="foreign") rows.splice(1,1)
+        child.time = {busy:1,idle:2}
+      }
+      rows.splice(1,0,{type:"user",id:"foreign"})
+      await assert.rejects(other("dispatch",reviewJob),/limit/)
+      rows.splice(1,1)
+      const nextJob = await other("dispatch",reviewJob)
+      const prior = strict.engine.worker(staleJob.sessionID)
+      assert.equal(prior.attempt.status,"blocked")
+      assert.equal(prior.attempt.reason,"run-stopped")
+      assert.equal(prior.run.coordinator,"boss")
+      assert.ok(!prior.run.closed)
+      assert.notEqual(nextJob.sessionID,staleJob.sessionID)
+      rows.splice(0,3)
+      child.time = {busy:1,idle:2}
+      const released = await other("stop")
+      assert.equal(released.steps[0].attempts[0].status,"blocked")
+      await other("close",{epoch:released.epoch,evidence:"stopped without acceptance"})
+      await call("close",{run:"missed-idle",epoch:stopped.epoch,evidence:"released after idle"})
+      for (const writer of [false,true]) {
+        rows.length = 0
+        const run = writer ? "stop-before-gate" : "stop-before-finish"
+        const start = writer ? {...job,branch:"fix/stop-before-gate",steps:[steps[0]]}
+          : {...reviewJob,steps:[{...review,needs:[]}]}
+        const task = await call("start",{run,...start})
+        const id = task.sessionID
+        assert.equal(strict.engine.observe(id,task.dispatch,{outcome:"succeeded",answer:rows[1].id}),true)
+        child.time = {busy:3,idle:2}
+        const {epoch} = await call("stop",{run})
+        if (writer) assert.equal(strict.engine.reserveGate(id,task.dispatch),undefined)
+        else strict.engine.finish(id,"checking","read-only",task.base,undefined,task.dispatch)
+        assert.equal(strict.engine.worker(id).attempt.status,"running")
+        child.time.idle = 4
+        const closed = await call("close",{run,epoch,evidence:"stopped after observation"})
+        assert.equal(closed.steps[0].attempts[0].status,"blocked")
+      }
+      for (const outcome of ["failed","interrupted"]) {
+        rows.length = 0
+        const run = `stopped-${outcome}`
+        await call("start",{run,...reviewJob,steps:[{...review,needs:[]}]})
+        child.time = {busy:1}
+        const {epoch} = await call("stop",{run})
+        rows.splice(1,1,{id:"aborted",type:"assistant",finish:"error",error:{type:"aborted"},
+          content:[{type:"tool",state:{status:"error",input:{},error:{type:"aborted",message:"cancelled"}}}]})
+        rows.at(-1).outcome = child.outcome = outcome
+        child.time.idle = 2
+        const status = await call("status",{run})
+        assert.equal(status.steps[0].attempts[0].status,"blocked")
+        assert.equal(status.steps[0].attempts[0].reason,outcome)
+        assert.equal(status.complete,false)
+        await call("close",{run,epoch,evidence:"terminal failure, no credit"})
+      }
     } finally {ctx.session.prompt=saved}
   })
   rmSync(yamlRoot,{recursive:true})

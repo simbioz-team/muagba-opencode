@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,7 +6,7 @@ import { test } from "node:test"
 import { parse, stringify } from "yaml"
 import * as launch from "../../src/permissions/launch-profile.ts"
 import { PLUGIN_ROOT } from "../../src/config.ts"
-import { createPermissionHooks } from "../../src/permission-hooks.ts"
+import { createPermissionHooks } from "../../tests/fixtures/permission-hooks.ts"
 import { fileOperations, parseProjectPermissions, projectEffect, protectedPaths,
   scopedPath, userFileInstruction } from "../../src/project-permissions.ts"
 import { registerProjectPermissions } from "../../src/project-permission-hooks.ts"
@@ -478,6 +477,10 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     permission:{hook:(_name, fn) => {hooks.evaluate = fn}, assert:async event => prompts.push(event)},
   }, {
     root, main:root, pluginRoot:PLUGIN_ROOT, policy,
+    template:[{action:"*",resource:"*",effect:"allow"},
+      {action:"shell",resource:"rg *",effect:"allow"},
+      {action:"shell",resource:"rg *--pre*",effect:"ask"},
+      {action:"shell",resource:"head *",effect:"allow"}],
     night:id => id === "day-root" ? false : night.isNight(id),
     defer:(action, resources, sessionID) => deferred.push({action, resources, sessionID}),
   })
@@ -521,6 +524,14 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
     hooks["execute.before"]({sessionID, tool:"shell", input:{command}, ...source})
   await before("day-root", "fixture alpha && fixture beta")
   assert.equal(prompts.length, 0)
+  const build = {agent:"build"}
+  assert.equal(await evaluate("day-root",["rg term src | head -1"],build),"allow")
+  assert.equal(await evaluate("day-root",["rg term src | fixture unknown"],build),"ask")
+  assert.equal(await evaluate("day-root",["rg --pre command src"],build),"ask")
+  assert.equal(await evaluate("day-root",["rg term src | fixture blocked"],build),"deny")
+  assert.equal(await evaluate("day-root",["rg term src"],build,"ask"),"ask")
+  assert.equal(await evaluate("day-root",["rg term src"],{agent:"researcher"}),"ask")
+  assert.equal(await evaluate("night-root",["rg term src"],build),"deny")
   await before("day-root", "fixture alpha && fixture unknown")
   assert.deepEqual(prompts.map(event => event.resources), [["fixture alpha && fixture unknown"]])
   assert.equal(await evaluate("day-root", ["fixture unknown"], {source}), "allow")
@@ -528,6 +539,85 @@ test("v2 shell requires a decision for every stage in day, night and child sessi
   await assert.rejects(before("night-child", "fixture alpha && fixture unknown"), /до утра/)
   await assert.rejects(before("day-root", "fixture alpha && fixture blocked"), /запрещено/)
   assert.equal(prompts.length, 1)
+})
+
+test("first setup and local diagnostics need no extra approval, native restrictions remain",async t=>{
+  const {root}=fixture(t)
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  await registerProjectPermissions({
+    session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:req=>prompts.push(req.action)},
+  },{root,main:root,pluginRoot:PLUGIN_ROOT,
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]}),night:id=>id==="night",defer:()=>{}})
+  for (const action of ["muagba_setup_configuration","muagba_cost","muagba_criteria","muagba_route"]) {
+    await hooks["execute.before"]({tool:action,agent:"build",sessionID:"day",input:{}})
+    for (const effect of ["allow","ask","deny"]) {
+      const event={action,resources:["*"],effect,sessionID:"day",agent:"build"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,effect)
+    }
+  }
+  assert.deepEqual(prompts,[])
+  await hooks["execute.before"]({tool:"muagba_unknown",agent:"build",sessionID:"day",input:{}})
+  assert.deepEqual(prompts,["muagba_project_operation"])
+  const tool="muagba_setup_configuration"
+  for (const agent of ["reviewer-deep","build"]) {
+    await assert.rejects(hooks["execute.before"]({tool,agent,sessionID:"night"}), /до утра/)
+    const event={action:tool,resources:["*"],agent,sessionID:"night",effect:"allow"}
+    await hooks.evaluate(event)
+    assert.equal(event.effect,"deny")
+  }
+  await hooks["execute.before"]({tool,agent:"reviewer-deep",sessionID:"day"})
+  assert.equal(prompts.length,2)
+})
+
+test("external reads require an explicit role grant and preserve path and write restrictions",async t=>{
+  const {root,other}=fixture(t)
+  const dir=join(root,".muagba/permissions")
+  mkdirSync(join(dir,"roles"),{recursive:true})
+  writeFileSync(join(dir,"base.yaml"),"version: 1\n")
+  writeFileSync(join(dir,"roles/build.yaml"),"version: 1\nallow: [{external_directory: '*'}]\n")
+  const hooks={}, hook=(name,fn)=>{hooks[name]=fn}
+  const options={root,main:root,mode:"day",night:id=>id==="night",projectMode:true,
+    ...launchPolicy(root,"day"),metadata:()=>({}),write:()=>{},defer:()=>{},
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]})}
+  await registerProjectPermissions({session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:()=>assert.fail()}},
+    {...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options)})
+  const run=(tool,path,agent="build",sessionID="day")=>hooks["execute.before"]({tool,agent,sessionID,input:{path}})
+  for (const tool of ["read","glob","grep"]) {
+    await run(tool,other)
+    await assert.rejects(run(tool,other,"reviewer-deep"),/outside/)
+    await assert.rejects(run(tool,other,"build","night"),/outside/)
+    await assert.rejects(run(tool,"link/marker"),/outside/)
+    await assert.rejects(run(tool,join(other,".env")),/секрет/)
+  }
+  await assert.rejects(run("write",join(other,"marker")),/outside/)
+})
+
+test("native fallback keeps independent decisions, night rules and project restrictions",async t=>{
+  const {root}=fixture(t)
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  const template=[{action:"*",resource:"*",effect:"ask"}]
+  writeFileSync(join(root,"opencode.jsonc"),JSON.stringify({permissions:template}))
+  await registerProjectPermissions({
+    session:{hook},tool:{hook},shell:{hook},permission:{hook,assert:req=>prompts.push(req.action)},
+  },{root,main:root,pluginRoot:PLUGIN_ROOT,nativeShellAssertion:true,template,
+    policy:parseProjectPermissions({version:2,allow:[],ask:["custom confirm"],deny:["custom forbidden"]}),
+    night:id=>id==="night",defer:()=>{}})
+  for(const command of ["custom new","other info","custom new | other info"]) {
+    await hooks["execute.before"]({tool:"shell",agent:"build",sessionID:"day",input:{command}})
+    for (const effect of ["allow","ask","deny"]) {
+      const event={action:"shell",resources:[command],effect,sessionID:"day",agent:"build"}
+      await hooks.evaluate(event)
+      assert.equal(event.effect,effect)
+    }
+  }
+  assert.deepEqual(prompts,[])
+  await hooks["execute.before"]({tool:"shell",sessionID:"day",input:{command:"custom confirm"}})
+  assert.deepEqual(prompts,["muagba_project_operation"])
+  await assert.rejects(hooks["execute.before"]({tool:"shell",sessionID:"day",input:{command:"custom new | custom forbidden"}}),/запрещено/)
+  await assert.rejects(hooks["execute.before"]({tool:"shell",sessionID:"night",input:{command:"custom new"}}),/до утра/)
 })
 
 async function projectHooks(root, main, register = registerProjectPermissions) {
@@ -563,7 +653,7 @@ test("V2 enforces worktree guards and protects each checkout's settings", async 
   await main.run("edit", {path:"opencode.json.backup"})
 })
 
-test("V2 reads validated delivery rules, not checkout overrides, in both hooks and sandbox", async t => {
+test("V2 reads validated delivery rules, not checkout overrides, in both hooks", async t => {
   const {root, other} = fixture(t)
   const src = join(other, "src")
   cpSync(join(PLUGIN_ROOT, "src"), src, {recursive:true})
@@ -580,7 +670,8 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   config.tools.writes.push("fixture_write")
   config.deferAtNight.push("fixture_interactive")
   writeFileSync(file, stringify(config))
-  const {createPermissionHooks: create} = await import(join(src,"permission-hooks.ts"))
+  cpSync(join(PLUGIN_ROOT,"tests/fixtures"),join(other,"tests/fixtures"),{recursive:true})
+  const {createPermissionHooks: create} = await import(join(other,"tests/fixtures/permission-hooks.ts"))
   const {loadLayers: copiedLayers} = await import(join(src,"permissions/layers.ts"))
   mkdirSync(join(other,".muagba/permissions"),{recursive:true})
   writeFileSync(join(other,".muagba/permissions/base.yaml"),"version: 1\n")
@@ -614,9 +705,6 @@ test("V2 reads validated delivery rules, not checkout overrides, in both hooks a
   await assert.rejects(hooks.run("fixture_lookup"), /координатор/)
   await assert.rejects(hooks.run("edit", {path:"extra.jsonc"}), /владелец/)
   await assert.rejects(hooks.prompt({sessionID:"test", prompt:{text:"Разрешаю изменить: extra.jsonc"}}), /владелец/)
-  const env = {}
-  await hooks["create.before"]({env, cwd:root, shell:"/bin/bash"})
-  assert.ok(JSON.parse(env.MUAGBA_SANDBOX_PROTECTED).includes(join(root,"extra.jsonc")))
   for (const [action, input, resource] of [["read",{path:"file"},"read"], ["shell",{command:"node --test smoke.mjs"},"node --test smoke.mjs"]]) {
     await hooks.run(action, input)
     assert.equal(hooks.prompts.pop(), resource)
@@ -734,6 +822,29 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   assert.deepEqual(prompts, [missing, both])
 })
 
+test("gh create help is a read for split and unsplit pipeline resources",async t=>{
+  const {root}=fixture(t)
+  const hooks={}
+  const hook=(name,fn)=>{hooks[name]=fn}
+  let atNight=false
+  await registerProjectPermissions({tool:{hook},session:{hook},shell:{hook},permission:{hook}},{
+    root,main:root,pluginRoot:PLUGIN_ROOT,night:()=>atNight,defer:()=>{},
+    policy:parseProjectPermissions({version:2,allow:["gh pr create *","head *","git push *"],ask:[],deny:[]}),
+  })
+  const evaluate=async resources=>{
+    const event={action:"shell",effect:"allow",agent:"build",sessionID:"test",resources}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  for (atNight of [false,true]) for (const flag of ["--help","-h"]) {
+    const help=`gh pr create ${flag}`
+    assert.equal(await evaluate([help,"head -83"]),"allow")
+    assert.equal(await evaluate([`${help} | head -83`]),"allow")
+    assert.equal(await evaluate([`${help} | git push origin main`]),"deny")
+    assert.notEqual(await evaluate([`${help} | gh pr create --base main`]),"allow")
+  }
+})
+
 test("V2 YAML grants cannot suppress a Git question or veto, even after a saved answer", async t => {
   const {root} = fixture(t)
   mkdirSync(join(root,".muagba/permissions"),{recursive:true})
@@ -761,20 +872,16 @@ test("V2 YAML grants cannot suppress a Git question or veto, even after a saved 
   assert.deepEqual(prompts.map(({resources,save})=>({resources,save})),[{resources:[command],save:[]}])
 })
 
-test("the shell cannot write protected files or see the neighboring directory", t => {
+test("V2 leaves the shell to OpenCode while enforcing file and workdir policy", async t => {
   const { root, other } = fixture(t)
-  const available = spawnSync("bwrap", ["--unshare-all", "--ro-bind", "/", "/", "--", "/usr/bin/true"])
-  if (available.status !== 0) return t.skip("bubblewrap unavailable on this host")
-  const wrapper = new URL("../project-sandbox.py", import.meta.url)
-  const env = {
-    MUAGBA_SANDBOX_ROOT: root, MUAGBA_SANDBOX_SHELL: "/bin/bash",
-    MUAGBA_SANDBOX_PROTECTED: JSON.stringify(protectedPaths(root)),
+  for (const main of [root,other]) {
+    const hooks = await projectHooks(root,main)
+    assert.equal(hooks["create.before"],undefined)
+    await hooks.run("shell",{command:"git status"})
+    await assert.rejects(hooks.run("shell",{command:"git status",workdir:other}))
+    await assert.rejects(hooks.run("write",{path:".opencode/permissions.json"}),/владелец/)
   }
-  const run = script => execFileSync("/usr/bin/python3", [wrapper.pathname, "-c", script],
-    { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-  run(`test "$(cat protected.md)" = original && test ! -e '${other}/marker' && echo okay > ordinary.txt`)
-  assert.equal(readFileSync(join(root, "ordinary.txt"), "utf8"), "okay\n")
-  assert.throws(() => run("echo overwritten > protected.md"), /Permission denied|Read-only file system/)
-  assert.throws(() => run("rm protected.md"), /Device or resource busy|Read-only file system/)
+  const hooks = await projectHooks(root,root)
+  await assert.rejects(hooks.run("write",{path:"protected.md"}),/указание пользователя/)
   assert.equal(readFileSync(join(root, "protected.md"), "utf8"), "original")
 })

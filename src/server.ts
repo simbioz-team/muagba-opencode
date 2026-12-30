@@ -1,9 +1,11 @@
 import { Plugin } from "@opencode/plugin"
 import { execFileSync } from "node:child_process"
+import { criteriaRun, criteriaTool } from "./orchestration/criteria.ts"
+import { journalAfterCompaction, journalKey, journalNotice } from "./orchestration/journal.ts"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { agentDir, guardsOff, PLUGIN_ROOT } from "./config"
+import { agentDir, guardsOff, whenGuarded, watchGuards, PLUGIN_ROOT } from "./config"
 import { runtimePaths } from "./shared/runtime-paths.ts"
 import { usageService } from "./usage/service.ts"
 import { archiveCompaction } from "./context/compaction-archive.ts"
@@ -13,23 +15,27 @@ import { planFrame } from "./updates/frame.ts"
 import { withChecksSetup } from "./checks/setup.ts"
 import { orchestrationDefinitions } from "./orchestration/configuration.ts"
 import { runScript } from "./adapter"
-import { projectRoot, loadPolicy } from "./permissions"
-import { hasCompiledPermissions } from "./permissions-config.ts"
+import { projectRoot } from "./permissions"
+import { loadProjectPolicy, applyProfile } from "./permissions/project-policy.ts"
+import { operationChecks } from "./permissions/operation-checks.ts"
 import { activeTemplate } from "./permissions/update.ts"
-import { createPermissionHooks } from "./permission-hooks.ts"
 import { registerConnectionPermissions } from "./permissions/connection-hooks.ts"
 import { createLaunchProfiles } from "./permissions/launch-profile.ts"
 import { permissionService } from "./permissions/service.ts"
 import { recoverPermissions, registerPermissionUpdate } from "./permissions/update-command.ts"
-import { parseProjectPermissions, permissionsFile, readPolicyFile } from "./project-permissions"
+import { registerPipeline } from "./diagnostics/pipeline-command.ts"
+import { startupNotice } from "./diagnostics/readiness.ts"
 import { registerProjectPermissions } from "./project-permission-hooks"
+import { guardShell, policyHook, registerGuardControl } from "./permissions/guard-control.ts"
 import { environmentNames } from "./policy"
-import { BranchRulesError, planDispatch } from "./branches"
+import { BranchRulesError, dispatchForLocation } from "./branches"
 import { directDispatch, managed } from "./managed"
 import { routingCommandPrompt } from "./routing-admin"
 import { prepareLocation } from "./location-policy"
 import { Progress } from "./progress-rpc"
-import { readTaskProgress } from "./task-progress"
+import { progressSource, readTaskProgress } from "./task-progress"
+import { assignmentStore, readerFor } from "./progress/narta.ts"
+import { collectMonitor } from "./progress/source.ts"
 import {
   looksLikeQuestion,
   recordGateFailure,
@@ -77,28 +83,29 @@ export default Plugin.define({
     const main = projectRoot(root)
     let recoveryFailed = false
     try { recoverPermissions(main) } catch { recoveryFailed = true }
-    const configFile = join(root,"opencode.jsonc")
     const configTemplate = readFileSync(join(PLUGIN_ROOT,"template/opencode.jsonc"),"utf8")
     const templatePermissions = activeTemplate(main,configTemplate)
-    let compiledPermissions = false
-    try { compiledPermissions = hasCompiledPermissions(configFile) } catch { /* native config reports invalid input */ }
-    let permissions: ReturnType<typeof loadPolicy>
-    let projectPermissions: ReturnType<typeof parseProjectPermissions>
+    let projectPermissions: ReturnType<typeof loadProjectPolicy> | undefined
     let invalidPolicy = recoveryFailed
+    let invalidReason = "recovery"
     try {
-      projectPermissions = parseProjectPermissions(readPolicyFile(join(main, permissionsFile)))
-      if (!projectPermissions) permissions = loadPolicy(main)
-    } catch { invalidPolicy = true }
+      projectPermissions = loadProjectPolicy(main)
+    } catch { invalidReason = "permissions.json"; invalidPolicy = true }
     const projectID = ctx.location.project?.id
     const pluginRoot = PLUGIN_ROOT
+    const assignments = assignmentStore(readerFor(main))
+    await ctx.tool.hook("execute.after", assignments.observe)
     await ctx.rpc.register(Progress, {
       snapshot: async (input) => {
-        const { sessionID, feature } = input as { sessionID: string; feature?: string }
+        const { sessionID, feature, links, monitor } = input as {
+          sessionID: string; feature?: string; links?: string[]; monitor?: boolean
+        }
         if (feature !== undefined && !/^\d{3}$/.test(feature)) return { progress: null }
         let session = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!session || (projectID ? session.projectID !== projectID : session.location?.directory !== root)) {
           return { progress: null }
         }
+        const current = session
         while (session.parentID) {
           const parent = await ctx.session.get({ sessionID: session.parentID }).catch(() => undefined)
           if (!parent || (projectID ? parent.projectID !== projectID : parent.location?.directory !== root)) {
@@ -107,7 +114,15 @@ export default Plugin.define({
           session = parent
         }
         const directory = session.location?.directory ?? root
-        return { progress: readTaskProgress(directory, session.id, feature) }
+        const source = progressSource(directory)
+        const cards = await assignments.snapshot(sessionID, source.runs, links, source.usage)
+        const delegated = session.id !== sessionID && source.runs.some(run => run.coordinator === session.id && run.narta)
+        const progress = cards.length || delegated ? null : readTaskProgress(directory, session.id, feature, source)
+        return {
+          progress, ...(cards.length ? { assignments: cards } : {}),
+          ...(monitor ? { monitor: await collectMonitor(current, source, cards, progress, root,
+            query => ctx.session.list(query), usage?.monitor, main) } : {}),
+        }
       },
     })
     const logEvent = (event: string, extra: Record<string, unknown> = {}) => {
@@ -160,6 +175,7 @@ export default Plugin.define({
 
     // Project data lives in .opencode; scripts can still be called with this env.
     await ctx.shell.hook("create.before", (event: any) => {
+      guardShell(event, root, pluginRoot)
       event.env.MUAGBA_PLUGIN_ROOT = pluginRoot
       event.env.MUAGBA_PROJECT_DIR = root
       event.env.MUAGBA_DIR = agentDir(root)
@@ -172,30 +188,18 @@ export default Plugin.define({
       async sessionID => ctx.session.get({sessionID}))
     const nightMode = launch.isNight
     const policy = await permissionService(ctx, {
-      root, main, paths, connection, night:nightMode, projectMode:!!projectPermissions, session:id => sessions.get(id),
+      root, main, paths, connection, night:nightMode, session:id => sessions.get(id),
       binding:id => managedRun?.engine.binding(id), usage:() => usage, defer: noteMorning,
     })
     const profile = policy.layers ? undefined : launch.restriction
-    if (policy.invalid) invalidPolicy = true
-    const policyHooks = createPermissionHooks(ctx, {
-      root, main, pluginRoot, permissions, projectMode: !!projectPermissions, templatePermissions,
-      invalidPolicy: () => invalidPolicy,
-      compiledPermissions: () => compiledPermissions,
-      sessionAgent: (id) => sessions.get(id)?.agent,
-      nightMode, profile, noteMorning, connection:policy.guard,
-      logEvent: (event, extra) => {
-        if (typeof extra.cwd === "string" || typeof extra.session_id !== "string") {
-          logEvent(event, extra)
-        } else {
-          void auditDirectory(extra.session_id).then(cwd => {
-            if (cwd) logEvent(event, {...extra, cwd})
-          }).catch(() => undefined)
-        }
-      },
-    })
-    await ctx.tool.hook("execute.before", projectPermissions ? policyHooks.before : policy.monitor.before(policyHooks.before))
-    await ctx.tool.hook("execute.after", policyHooks.after)
-    await ctx.permission.hook("evaluate", projectPermissions ? policyHooks.evaluate : policy.monitor.evaluate(policyHooks.evaluate))
+    if (policy.invalid) {invalidReason = "layers"; invalidPolicy = true}
+    await registerGuardControl(ctx, root)
+    await ctx.tool.hook("execute.before", policyHook(root, () => {
+      if (invalidPolicy) throw Error(`MUAGBA: проверьте настройки разрешений и выполните /reload (${invalidReason})`)
+    }))
+    await ctx.permission.hook("evaluate", policyHook(root, event => {
+      if (invalidPolicy) event.effect = "deny"
+    }))
 
     // Register base roles from agents/*.md. Models stay in the project's opencode.jsonc.
     const agentsDir = join(pluginRoot, "agents")
@@ -212,16 +216,14 @@ export default Plugin.define({
     }
     if (roleBodies.size) {
       await ctx.agent.transform((editor: any) => {
-        policyHooks.applyBuiltinRoles(editor, roleBodies)
+        const disabled = guardsOff(root)
+        if (!disabled && projectPermissions) applyProfile(editor, projectPermissions, root, roleBodies.keys())
         for (const [id, role] of roleBodies) {
           editor.update(id, (agent: any) => {
             agent.description = role.description
             agent.mode = "subagent"
-            agent.system = role.body + "\nДля диапазона строк используй read(offset, limit), для поиска grep. " +
-              "Запускай штатные проверки напрямую, без time, обёрток bash и лишних команд в цепочке. " +
-              "При delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
+            agent.system = role.body + "\nПри delivery в .opencode/branch-rules.json не пушь ветки задач и не запускай полный набор на задачу: " +
               "проверяй затронутое, укажи SHA сдачи; полная проверка — на финальном кандидате."
-            policyHooks.applyRole(id, agent)
           })
         }
       })
@@ -398,7 +400,11 @@ export default Plugin.define({
       })
     })
 
-    const managedRun = managed(ctx, root, listModels, !!(permissions || projectPermissions), main)
+    const managedRun = managed(ctx, root, listModels, !!projectPermissions, main)
+    const criteria = criteriaTool(ctx, root, (input, sid) => criteriaRun(managedRun?.engine,input,sid))
+    await ctx.tool.hook("execute.after", criteria.observe)
+    await ctx.tool.hook("execute.before", criteria.before)
+    await ctx.session.hook?.("context", criteria.instruct)
     const usage = paths && (paths.journal || managedRun) ? usageService({
       root, paths, projectID, models:listModels, engine:managedRun?.engine,
       session: sessionID => ctx.session.get({sessionID}),
@@ -415,7 +421,7 @@ export default Plugin.define({
     }
     const direct = directDispatch(ctx, root, managedRun?.engine)
     if (managedRun) {
-      await ctx.tool.hook("execute.before", managedRun.before)
+      await ctx.tool.hook("execute.before", whenGuarded(root, managedRun.before))
       await ctx.session.hook?.("context", managedRun.instruct)
       await ctx.command.transform((editor: any) => {
         editor.add({
@@ -434,6 +440,7 @@ export default Plugin.define({
     // Worktree-isolated child session. OpenCode has no per-subagent worktree option.
     await ctx.tool.transform((editor: any) => {
       managedRun?.register(editor)
+      criteria.register(editor)
       if (usage) editor.add(usage.tool)
       editor.add({
         name: "muagba_dispatch",
@@ -461,7 +468,7 @@ export default Plugin.define({
           // дерево, которое никто не найдёт. Источник правил — branch-rules.json.
           let plan
           try {
-            plan = planDispatch({
+            plan = dispatchForLocation({
               feature: input.feature ? String(input.feature) : undefined,
               branch: input.branch ? String(input.branch) : undefined,
               agent: String(input.agent),
@@ -495,7 +502,7 @@ export default Plugin.define({
             }
           }
           const verify = await prepareLocation(ctx, root, directory ?? root, input.agent)
-          const model = permissions || projectPermissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
+          const model = projectPermissions ? (await ctx.agent.get({agentID:input.agent})).data.model : undefined
           const child = await ctx.session.create({
             parentID: context.sessionID,
             agent: input.agent,
@@ -562,22 +569,37 @@ export default Plugin.define({
         )
       }).catch(() => undefined) // An audit write cannot affect authorization.
     }
-    let projectRunner: Awaited<ReturnType<typeof registerProjectPermissions>> | undefined
     if (projectPermissions) {
       try {
-        projectRunner = await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
+        await registerProjectPermissions(ctx, { root, main, pluginRoot, policy: projectPermissions,
+          checks: operationChecks(pluginRoot,root),
+          nativeShellAssertion:true, template: templatePermissions,
           night: nightMode, profile, connection:policy.guard, defer: noteMorning, monitor: policy.monitor })
       } catch {
+        invalidReason = "permission hooks"
         invalidPolicy = true
       }
     }
     const controller = new AbortController()
+    await registerPipeline(ctx,root,main,id=>invalidPolicy || nightMode(id),controller.signal,listModels,async()=>{
+      const agents:any=await ctx.agent.list()
+      const list=Array.isArray(agents)?agents:agents?.agents??agents?.data
+      return list.filter((a:any)=>a.mode==="subagent"&&Array.isArray(a.permissions)).map((a:any)=>a.id)
+    })
+    const notice = startupNotice(root,main)
+    const showReadiness = async (sessionID:string) => {
+      if (controller.signal.aborted || await nightMode(sessionID)) return
+      await notice(text=>ctx.session.synthetic({sessionID,text,description:text,resume:false}))
+    }
+    watchGuards(root, () => ctx.agent.reload(), controller.signal)
     const notifyUpdate = await registerPermissionUpdate(ctx,{
       root,main,pluginRoot,inventory:connection?.inventory,night:nightMode,log:logEvent,signal:controller.signal,
       configuration: async () => projectConfigurationProposal(main,await listModels()),
+      afterUpdate: showReadiness,
       frame: () => planFrame(main,pluginRoot),
     })
     const showPermissionUpdate = (sessionID:string) => {
+      if (guardsOff(root)) return
       void notifyUpdate(sessionID).catch(()=>logEvent("permissions_update",{result:"notification_failed"}))
     }
     await ctx.session.hook("prompt", ({sessionID}) => showPermissionUpdate(sessionID))
@@ -605,7 +627,8 @@ export default Plugin.define({
     }
 
     const gateSession = async (sessionID: string, meta: SessionMeta, location: string) => {
-      if (invalidPolicy || (projectPermissions && (!projectRunner || location !== root))) return
+      if (guardsOff(location)) return
+      if (invalidPolicy || location !== root) return
       const event = meta.parentID ? "SubagentStop" : "Stop"
       const state = treeState(location)
 
@@ -624,7 +647,7 @@ export default Plugin.define({
         }
       }
 
-      const result = await runGate(location, event, gateTimeoutMs, projectRunner)
+      const result = await runGate(location, event, gateTimeoutMs)
       if (result.skipped) {
         logEvent("gate", {session_id:sessionID,decision:"skipped",reason:result.output.slice(-400)})
         return
@@ -713,8 +736,10 @@ export default Plugin.define({
               location: data.location?.directory,
             }
             sessions.set(data.sessionID, meta)
-            if (!data.parentID && meta.location === root)
+            if (!data.parentID && meta.location === root) {
               showPermissionUpdate(data.sessionID)
+              void showReadiness(data.sessionID).catch(()=>logEvent("readiness",{result:"notification_failed"}))
+            }
             logEvent("agent_start", {
               cwd: e.location?.directory ?? meta.location,
               session_id: data.sessionID,
@@ -730,6 +755,14 @@ export default Plugin.define({
                 session_id: data.parentID,
                 model: data.model,
               })
+            }
+            try {
+              await ctx.session.instructions.entry.put({
+                sessionID: data.sessionID, key: "muagba-tools",
+                value: readFileSync(join(pluginRoot, "src/context/tools.md"), "utf8").trim(),
+              })
+            } catch {
+              console.warn("MUAGBA: не удалось подключить инструкцию по инструментам")
             }
             try {
               if (existsSync(invariantsPath)) {
@@ -751,8 +784,7 @@ export default Plugin.define({
                   sessionID: data.sessionID,
                   key: "muagba-guards-off",
                   value:
-                    "⚠ Ограничения агентов muagba сняты человеком: пропускаются проверки из skipWhenOff " +
-                    "и гейт. Обязательные проверки действуют. Вернуть — человек: " +
+                    "⚠ Все ограничения MUAGBA сняты в этом дереве. Вернуть: " +
                     "! ./.opencode/guards on",
                 })
               } else {
@@ -899,7 +931,7 @@ export default Plugin.define({
             if (meta.parentID) {
               try {
                 const runner = managedRun ?? (!invalidPolicy
-                  ? managed(ctx, root, listModels, !!(permissions || projectPermissions), main) : undefined)
+                  ? managed(ctx, root, listModels, !!projectPermissions, main) : undefined)
                 if (await runner?.complete(sessionID, info)) continue
               } catch (error) {
                 logEvent("managed_error", { session_id:sessionID, error:String(error) })
@@ -970,7 +1002,7 @@ export default Plugin.define({
               try {
                 await ctx.session.instructions.entry.remove({
                   sessionID: data.sessionID,
-                  key: "muagba-journal",
+                  key: journalKey,
                 })
                 journalReminder.delete(data.sessionID)
                 if (existsSync(invariantsPath)) {
@@ -988,10 +1020,8 @@ export default Plugin.define({
                 if (existsSync(join(root, "docs", "journal"))) {
                   await ctx.session.instructions.entry.put({
                     sessionID: data.sessionID,
-                    key: "muagba-journal",
-                    value:
-                      "После сжатия перечитай последнюю запись в `docs/journal/` — " +
-                      "что сделано, что осталось, следующий шаг — и продолжи с него.",
+                    key: journalKey,
+                    value: journalAfterCompaction,
                   })
                 }
               } catch {
@@ -1013,10 +1043,8 @@ export default Plugin.define({
             try {
               await ctx.session.instructions.entry.put({
                 sessionID,
-                key: "muagba-journal",
-                value:
-                  `Контекст вырос до ~${Math.round(used / 1000)}k токенов. ` +
-                  "Обнови `docs/journal/`: что сделано, что осталось, следующий шаг.",
+                key: journalKey,
+                value: journalNotice(Math.round(used / 1000)),
               })
               journalReminder.set(sessionID, Date.now())
               logEvent("journal_reminder", { session_id: sessionID, used })

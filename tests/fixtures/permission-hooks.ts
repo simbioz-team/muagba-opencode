@@ -1,27 +1,28 @@
-import { daytime, rx, settings, secretRead } from "./permissions/legacy/settings.ts"
+// Historical reference for regression tests only. Not part of the plugin package.
+import { daytime, rx, settings, secretRead } from "../../src/permissions/legacy/settings.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
-import { claudeToolInput, runScript } from "./adapter.ts"
-import { loadRules } from "./branches.ts"
-import { agentDir } from "./config.ts"
-import { matchingSiblingPolicy, provisionSibling } from "./location-policy.ts"
-import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
-import { deferAtNight, tools } from "./permissions/project-defaults.ts"
+import { claudeToolInput, runScript } from "../../src/adapter.ts"
+import { loadRules } from "../../src/branches.ts"
+import { agentDir } from "../../src/config.ts"
+import { matchingSiblingPolicy, provisionSibling } from "../../src/location-policy.ts"
+import { nightAllowed, nightDenied, nightPolicyFiles } from "../../src/night.ts"
+import { deferAtNight, tools } from "../../src/permissions/project-defaults.ts"
 import {
   baseShell, checkCommand, gitConfigured, gitDirectory, inheritsToolFallback, mergeRules, needsApproval,
   legacyReadOnlyRules, nightGrant, ownerAllows, projectPython, projectRoot, readers, shellRecheck,
   verifyInvocation, protectedInvocation, hasAccess, owner, launcher, readerDenied, type Policy, type Rule,
-} from "./permissions.ts"
+} from "../../src/permissions.ts"
 import {
   branchStage, evaluateBranchPolicy, inheritedPushWorktree, inheritsShell, mentionsPublication, requiresBranchPolicy,
   registeredPushWorktree, shellParts, shellRule, timeoutCommand,
-} from "./policy.ts"
-import { routineShell } from "./routine-shell.ts"
-import { canonicalPath, isInside, permissionsFile } from "./project-permissions.ts"
-import { connectionPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
-import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
+} from "../../src/policy.ts"
+import { routineShell } from "../../src/routine-shell.ts"
+import { canonicalPath, isInside, permissionsFile } from "../../src/project-permissions.ts"
+import { connectionPolicyDir, legacyMcpPolicyDir } from "../../src/permissions/connection-rules.ts"
+import type { ResolveConnection } from "../../src/permissions/connection-hooks.ts"
+import type { IsNight, ProfileEffect } from "../../src/permissions/launch-profile.ts"
 
 const bashApproval = "muagba_bash_operation"
 
@@ -90,8 +91,7 @@ export function createPermissionHooks(ctx: any, options: Options) {
         throw new Error(`MUAGBA: действие ${action} отложено до утра`)
       }
     }
-    // The target project's guards apply skipWhenOff per check. Never skip
-    // the entire hook: mandatory checks also run with the marker present.
+    // The registration wraps both this hook and the monitor in whenGuarded.
     if (permissions && event.tool === "execute" && typeof input.code === "string") {
       const move = /\btools\.opencode\.session\.move\(\s*\{\s*directory\s*:\s*(['"])([^'"\n]+)\1\s*\}\s*\)/.exec(input.code)
       if (move) await provisionSibling(main,resolve(root,move[2]))

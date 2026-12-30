@@ -1,11 +1,11 @@
 version: 1
-# Общая проверка до выбора обработчика V1/V2.
+# Интерактивные действия, откладываемые до утра.
 deferAtNight: [question]
 # Только поставка. Проект не может переопределять границы своих полномочий.
 tools:
   reads: [read, glob, grep]
   writes: [edit, write, patch]
-  local: [execute]
+  local: [execute, muagba_cost, muagba_criteria, muagba_models, muagba_roles, muagba_check_role, muagba_route]
   coordinatorOnly: [opencode_session_move, opencode_worktree_create]
   ownLinkedTreeWithoutForce: [opencode_worktree_remove]
 fallback:

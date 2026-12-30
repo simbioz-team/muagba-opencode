@@ -123,7 +123,9 @@ test("packed OpenCode plugin archives actual compaction and logs the session's w
   mkdirSync(main)
   git(main, "init", "-q")
   put(join(main, ".gitignore"), Buffer.concat([ignored, Buffer.from("\n/.opencode/\n/.claude/\n/opencode.jsonc\n")]))
-  put(join(main, ".muagba/manifest.json"), "{}")
+  put(join(main, ".muagba/manifest.json"), JSON.stringify({
+    muagbaVersion:"0.8.0",schemaVersions:{},managedFiles:{},
+  }))
   put(join(main, ".muagba/permissions/base.yaml"), `version: 1
 allow:
   - shell: "git *"

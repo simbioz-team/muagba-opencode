@@ -47,8 +47,12 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
     try {
       const configured = existsSync(config)
       const boundary = configured && matchingRule(template, action, resources)
-      if (boundary && boundary.effect === "deny")
-        return {effect:"deny", source:"Шаблон MUAGBA: обязательный запрет", authoritative:true}
+      if (boundary && boundary.effect === "deny") {
+        const guidance = action === "read" ? "защита секретов. Используйте обезличенный образец." :
+          action === "shell" ? "обязательные проверки публикации. Выполните push без отключения проверок." :
+            "обязательное ограничение. Обратитесь к владельцу."
+        return {effect:"deny", source:`Шаблон MUAGBA: ${guidance}`, authoritative:true}
+      }
       const current = (await snapshot()).decision(action, resources)
       const native = configured ? readIntegrationPermissionLayers(readFileSync(config, "utf8")) : undefined
       const cached = native && matchingRule(native.cached, action, resources)
@@ -82,9 +86,7 @@ export async function registerConnectionPermissions(ctx: Pick<Plugin.Context, "c
         ? JSON.stringify(await decide(action, parts.length ? [parts.join(" ")] : ["*"]) ?? null, null, 2)
         : JSON.stringify((await snapshot()).connections.map(connection => ({
           ...connection,
-          proposal: connection.identity
-            ? `version: 1\nidentity: ${connection.identity}\n# rules: [{action: "...", resource: "*", effect: ask}]\n`
-            : undefined,
+          proposal: "version: 1\n# rules: [{action: \"...\", resource: \"*\", effect: ask}]\n",
         })), null, 2)
       await ctx.session.synthetic({sessionID, text, description:"Правила подключений MUAGBA", resume:false})
     },

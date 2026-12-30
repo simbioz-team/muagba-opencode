@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
-import { planDispatch } from "./branches.ts"
+import { dispatchForLocation } from "./branches.ts"
 import { workerPermissions } from "./permissions/delegation.ts"
 import { preflightLocation, prepareLocation } from "./location-policy.ts"
 import { orchestration, type GateOutcome } from "./orchestration.ts"
@@ -12,7 +12,7 @@ import {
   type RoutingSelection, type Settings,
 } from "./orchestration/configuration.ts"
 import { executionReport } from "./orchestration/report.ts"
-import { correlate, transcript } from "./orchestration/history.ts"
+import { correlate, stoppedHistory, transcript } from "./orchestration/history.ts"
 import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, route } from "./routing.ts"
 import { recordGateFailure, runGate, treeState } from "./gate.ts"
@@ -44,9 +44,9 @@ const worktrees = (dir: string) =>
 const isBusy = (info: any) =>
   info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
 
-async function transaction<T>(action: () => T): Promise<T> {
+async function transaction<T>(action: () => T | Promise<T>): Promise<T> {
   for (const ms of [25, 75, 175, 350]) {
-    try { return action() } catch (error) {
+    try { return await action() } catch (error) {
       const lock = error as NodeJS.ErrnoException
       if (lock.code !== "EEXIST" || !lock.path?.endsWith(".lock")) throw error
       await delay(ms)
@@ -161,11 +161,11 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     if (!target || !run.ready.includes(target.id)) throw new Error("Step is not ready")
     const choice = route(selected.policy, catalog, target, target.attempts.at(-1)?.reason === "repeated-defect",
       undefined, configured?.roles)
-    const plan = planDispatch({branch: input.branch, agent: choice.agent, projectDir: root,
+    const plan = dispatchForLocation({branch: input.branch, agent: choice.agent, projectDir: root,
       now: Date.now() * 1000 + randomInt(1000)})
     const { branch } = plan
     if (choice.writer && !branch) throw new Error("Writer requires an isolated branch")
-    if (branch && (!choice.writer || plan.rules.rules.protected.includes(branch)))
+    if (branch && plan.rules && (!choice.writer || plan.rules.rules.protected.includes(branch)))
       throw new Error("Expected an unprotected writer branch")
     if (plan.base && !plan.taskParent) throw new Error("Writer requires a configured task branch")
     const baseRef = input.base ?? plan.base
@@ -181,6 +181,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const existing = new Set(worktrees(root))
     preflightLocation(root, selected)
     await reconcileDirect(ctx, engine)
+    await reconcileStopped(engine.stoppedWorkers())
     const {attempt} = await transaction(() => engine.reserve(input, coordinator, input.step,
       selected.policy, catalog, configured, target.attempts.length, processOwner()))
     const patch = (changes: Partial<typeof attempt>) =>
@@ -280,18 +281,58 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     await transaction(()=>engine.acknowledge(sessionID,id,"sent"))
     return json({sessionID,dispatch:id,step:target.id,attempt:a.number})
   }
-  async function complete(sessionID: string, info: any) {
+  // A missed idle event can hold the project's last expert slot. Reuse
+  // normal verification; never close another coordinator's run or accept work.
+  async function reconcileStopped(ids: string[]) {
+    for (const id of ids) {
+      // Fence older checks before any async reads, including a busy or
+      // unavailable session that must keep its reservation.
+      const observation = await transaction(()=>engine.beginStoppedObservation(id))
+      if (observation === undefined) continue
+      const info = await getSession(id).catch(() => undefined)
+      if (info?.id !== id || !info.time?.idle || isBusy(info)) continue
+      const w = engine.worker(id)
+      if (!w?.run.stopped || !w.run.managed || w.run.closed || w.attempt.gateClaim ||
+          w.attempt.status !== "running" || w.attempt.directory !== info.location?.directory ||
+          w.attempt.route.agent !== info.agent || modelName(w.attempt.route.model) !== modelName(info.model)) continue
+      await complete(id, info, observation)
+    }
+  }
+  async function complete(sessionID: string, info: any, observation?:number) {
     const worker = engine.worker(sessionID)
     if (!worker) return false
     const attempt = worker.attempt
     if (attempt.status !== "running" || attempt.gateClaim) return true
+    if (isBusy(info)) return true
     const delivery = attempt.dispatches?.at(-1)
+    const busy = info.time?.busy, idle = info.time?.idle, outcome = info.outcome
+    const stillIdle = async () => {
+      const latest = await getSession(sessionID).catch(()=>undefined)
+      return latest?.id === sessionID && !isBusy(latest) && latest.time?.busy === busy &&
+        latest.time?.idle === idle && latest.outcome === outcome &&
+        latest.location?.directory === attempt.directory && latest.agent === attempt.route.agent &&
+        modelName(latest.model) === modelName(attempt.route.model)
+    }
     if (worker.run.managed) {
-      if (!delivery || isBusy(info)) return true
-      const observed = info.id === sessionID && info.projectID === projectID ?
-        correlate(await history(sessionID).catch(() => []),attempt.dispatches!) : undefined
-      const matched = observed && observed.outcome === info.outcome ? observed : undefined
-      if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched))) return true
+      if (worker.run.stopped && observation === undefined) {
+        await reconcileStopped([sessionID])
+        return true
+      }
+      if (!delivery) return true
+      const bound = info.id === sessionID && info.projectID === projectID
+      const rows = bound ? await history(sessionID).catch(() => []) : []
+      let observed = correlate(rows,attempt.dispatches!)
+      if (!observed && bound && worker.run.stopped && info.time?.idle && attempt.base &&
+          attempt.directory && info.location?.directory === attempt.directory &&
+          info.agent === attempt.route.agent && modelName(info.model) === modelName(attempt.route.model))
+        observed = await stoppedHistory(rows,attempt.dispatches!,attempt.directory,attempt.base)
+      const matched = observed && observed.outcome === outcome ? observed : undefined
+      const proceed = await transaction(async()=>{
+        // A lock retry must also renew the session observation.
+        if (observation !== undefined && !await stillIdle()) return false
+        return engine.observe(sessionID,delivery.id,matched,observation)
+      })
+      if (!proceed) return true
     }
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {
@@ -303,7 +344,14 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       return true
     }
     const claim = await transaction(() => engine.reserveGate(sessionID,delivery?.id))
-    if (!claim) return true
+    if (!claim) {
+      // Standalone runs have no dispatch history for reconcileStopped.
+      if (!worker.run.managed && engine.worker(sessionID)?.run.stopped)
+        await transaction(async()=>{
+          if (idle && await stillIdle()) engine.finish(sessionID,"blocked","run-stopped")
+        })
+      return true
+    }
     const publish = async (outcome: GateOutcome) => {
       if (engine.rememberGateResult(sessionID, claim.id, outcome))
         await transaction(() => engine.publishGateResult(sessionID, claim.id))
@@ -334,7 +382,7 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
     const gate = result.timedOut ? "timeout" : result.skipped ? "no-check" :
       !result.ok ? "block" : !sameTree ? "tree-or-commit" : !unchanged ? "inputs-changed" : "pass"
     await publish({status: passed ? "checking" : "blocked", gate, head: after.head,
-      gateFailure: failure, inputKey: passed ? inputs : undefined})
+      gateFailure: failure, checks: result.checks, inputKey: passed ? inputs : undefined})
     return true
   }
   return {
@@ -444,18 +492,29 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
                 return {sessionID:a.sessionID,requested:true}
               } catch {return {sessionID:a.sessionID,requested:false}}
             }))
-            return json({...run,interrupts})
+            await reconcileStopped(engine.stoppedWorkers(run))
+            return json({...engine.control(input,coordinator,"status",input),interrupts})
           }
           if (input.action === "status" || input.action === "report") {
-            const run = engine.control(input, coordinator, "status", input)
+            let run = engine.control(input, coordinator, "status", input)
+            if (run.stopped && run.managed && !run.closed && input.action === "status") {
+              await reconcileStopped(engine.stoppedWorkers(run))
+              run = engine.control(input, coordinator, "status", input)
+            }
             const spending = engine.spending(run)
             if (input.action === "status") return json({...run,spending})
             return json({...executionReport(run, input, settings()?.reporting ?? defaultReporting()),spending})
           }
+          if (input.action === "close") {
+            const run = engine.control(input, coordinator, "status", input)
+            if (run.stopped && run.managed && run.epoch === input.epoch && input.evidence?.trim()) {
+              await reconcileStopped(engine.stoppedWorkers(run))
+            }
+          }
           if (input.action === "resume") {
             if (input.previousCoordinator) input = {...input, epoch:await recoverCoordinator(input, input.previousCoordinator, coordinator)}
             const run = engine.control(input, coordinator, "status", input)
-            if (run.stopped) throw new Error("Stopped run; use status to reconcile")
+            if (run.stopped) throw new Error("Stopped run; use close with evidence to reconcile")
             for (const s of run.steps) {
               const a = s.attempts.at(-1)
               if (a?.status === "starting") {

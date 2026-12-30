@@ -6,7 +6,7 @@ import { planJsonc } from "../../src/permissions/update-jsonc.ts"
 
 const template = readFileSync(new URL("../../template/opencode.jsonc", import.meta.url), "utf8")
 const base = readPermissionRules(template)
-const changed = template.replace('"pwd"', '"pwd -P"').replace('"*.env"', '"*.env.*"')
+const changed = template.replace('"pwd *"', '"pwd -P"').replace('"*.env"', '"*.env.*"')
 const local = {action: "shell", resource: "PRIVATE", effect: "ask"}
 const project = `\uFEFF{ // PRIVATE
   "permissions": [ // comment
@@ -21,7 +21,7 @@ const compiled = renderPermissions(project, base, [
 
 test("0.8.0 with local overrides upgrades diagnostics without replacing project decisions",()=>{
   const prior = base.filter(rule=>!/^(?:df |free |nproc |uptime |systemctl |git (?:ls-tree|check-ignore) )/.test(rule.resource))
-  const own = '{"permissions":[{"action":"shell","resource":"df *","effect":"ask"},{"action":"shell","resource":"pwd","effect":"allow"}]}'
+  const own = '{"permissions":[{"action":"shell","resource":"df *","effect":"ask"},{"action":"shell","resource":"pwd *","effect":"allow"}]}'
   const text = renderPermissions(own,prior,[])
   for (const source of [text,text.replaceAll("\n","\r\n")]) {
     const update=planJsonc(source,template)
@@ -43,7 +43,7 @@ test("plain array and generated blocks: byte boundaries, minimal diff and replay
       assert.equal(noop.compatible, true)
       assert.deepEqual(noop.diff, [])
       const update = planJsonc(text, changed)
-      assert.equal(update.text, text.replace('"pwd"', '"pwd -P"').replace('"*.env"', '"*.env.*"'))
+      assert.equal(update.text, text.replace('"pwd *"', '"pwd -P"').replace('"*.env"', '"*.env.*"'))
       assert.equal(update.compatible, false)
       assert.equal(update.diff.length, 4)
       assert.doesNotMatch(update.diff.join("\n"), /PRIVATE/)
@@ -70,7 +70,7 @@ test("deduplicated defaults require a verifiable baseline", () => {
   const first = planJsonc(text, template)
   assert.equal(first.text, text)
   assert.equal(planJsonc(text, changed, first.fingerprint).compatible, false)
-  assert.throws(() => planJsonc(text.replace('"pwd"', '"PRIVATE"'), template))
+  assert.throws(() => planJsonc(text.replace('"pwd *"', '"PRIVATE"'), template))
 })
 
 test("order and effects matter; a comment-only change is compatible", () => {
@@ -90,7 +90,7 @@ test("unknown, edited and ambiguous documents fail without disclosing input", ()
   for (const text of [
     "{}", project, '{"permissions": []}', '{"token": PRIVATE}',
     template.replace("навигация", "PRIVATE"),
-    compiled.replace('"pwd"', '"PRIVATE"'),
+    compiled.replace('"pwd *"', '"PRIVATE"'),
     compiled.replace(end, ""), compiled.replace(end, end + "\n" + end),
     compiled.replace(end, `/*\n${end}\n*/`),
     compiled.replace(end, `/*\n    // MCP PRIVATE\n*/\n${end}`),

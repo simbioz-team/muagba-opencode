@@ -1,0 +1,6 @@
+# Exact subjects to retire across installed, project and personal rules.
+remove:
+  - shell: "git tag *"
+  - shell: "git push"
+  - shell: "git push --force *"
+  - shell: "gh release *"

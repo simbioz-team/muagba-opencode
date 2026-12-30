@@ -58,7 +58,17 @@ function readLayer(
   main: string,
   name: string,
   profile = false,
+  preview?: ReadonlyMap<string,string|null>,
 ): Entry[] | undefined {
+  const replacement=preview?.get(name)
+  if (replacement===null) return
+  const file=join(main,name)
+  const text=replacement ?? readText(main,name)
+  if (text===undefined) return
+  return parseLayer(text,file,name,profile)
+}
+
+function readText(main:string,name:string) {
   const stat = inspect(main, name);
   if (!stat) return;
   const file = join(main, name);
@@ -75,6 +85,10 @@ function readLayer(
   } finally {
     closeSync(fd);
   }
+  return text
+}
+
+function parseLayer(text:string,file:string,name:string,profile:boolean) {
   const values = parseConfiguration(text, file);
   const entries: Entry[] = [];
   if (profile && ("rules" in values || !Object.keys(values).length)) {
@@ -111,15 +125,17 @@ function readLayer(
   );
 }
 
-function readRoles(main: string, directory: string) {
+function readRoles(main: string, directory: string,preview?:ReadonlyMap<string,string|null>) {
   const roles = new Map<string, Entry[]>();
-  if (!inspect(main, directory, true)) return roles;
-  for (const name of readdirSync(join(main, directory))) {
+  const names=new Set(inspect(main,directory,true)?readdirSync(join(main,directory)):[])
+  for (const path of preview?.keys() ?? []) if (path.startsWith(directory+"/")) names.add(path.slice(directory.length+1))
+  for (const name of names) {
     if (!name.endsWith(".yaml")) continue;
     if (!/^[\w-]+\.yaml$/.test(name))
       throw new Error(`${directory}/${name}: недопустимое имя роли`);
     const file = `${directory}/${name}`;
-    const entries = readLayer(main, file);
+    if (preview?.get(file)===null) continue
+    const entries = readLayer(main, file,false,preview);
     if (!entries) throw new Error(`${file}: файл роли исчез при загрузке`);
     roles.set(name.slice(0, -5), entries);
   }
@@ -140,40 +156,79 @@ function matches(entry: Entry, action: string, resource: string) {
   );
 }
 
-export function loadLayers(main: string, mode: "day" | "night") {
+// A literal prefix or suffix can prove two glob patterns disjoint. With
+// multiple stars, retain ambiguous restrictions rather than guessing files.
+function mayOverlap(left: string, right: string) {
+  const a = left.replace(/ +/g, " ")
+  const b = right.replace(/ +/g, " ")
+  if (!b.includes("*")) return ruleMatches(a, b)
+  if (!a.includes("*")) return ruleMatches(b, a)
+  const start = (s:string) => s.slice(0, s.indexOf("*"))
+  const end = (s:string) => s.slice(s.lastIndexOf("*")+1)
+  return (a.startsWith(start(b)) || b.startsWith(start(a))) &&
+    (a.endsWith(end(b)) || b.endsWith(end(a)))
+}
+
+export const personalPermissions = ".muagba/local/permissions.yaml"
+
+export function loadLayers(main: string, mode: "day" | "night",preview?:ReadonlyMap<string,string|null>) {
   main = resolve(main);
   const policy = mechanisms(main)?.permissions;
   if (policy === "legacy") return;
-  const base = readLayer(main, `${connectionPolicyDir}/base.yaml`);
+  const base = readLayer(main, `${connectionPolicyDir}/base.yaml`,false,preview);
   if (!base && policy)
     throw new Error(`${connectionPolicyDir}/base.yaml: база многослойной политики не установлена`);
   if (!base) return;
   if (mode !== "day" && mode !== "night")
     throw new Error("Неизвестный режим разрешений");
   const defaults = installedPolicyDir;
-  const defaultBase = readLayer(main, `${defaults}/base.yaml`);
-  const defaultRoles = readRoles(main, `${defaults}/roles`);
-  const defaultMode = readLayer(main, `${defaults}/${mode}.yaml`, true);
-  const roles = readRoles(main, `${connectionPolicyDir}/roles`);
+  const defaultBase = readLayer(main, `${defaults}/base.yaml`,false,preview);
+  const defaultRoles = readRoles(main, `${defaults}/roles`,preview);
+  const defaultMode = readLayer(main, `${defaults}/${mode}.yaml`, true,preview);
+  const roles = readRoles(main, `${connectionPolicyDir}/roles`,preview);
   const selectedMode = readLayer(
     main,
     `${connectionPolicyDir}/${mode}.yaml`,
     true,
+    preview,
   );
-  const local = readLayer(main, ".muagba/local/permissions.yaml");
+  const local = readLayer(main, personalPermissions,false,preview);
 
   function decide(
     action: string,
     resource: string,
     role: string | undefined,
     connection?: ConnectionDecision,
+    overlap?: {patterns: string[]; ignoreCase?: boolean; matches?: (rule:string)=>boolean},
   ) {
     const trace: Match[] = [];
+    // Resolve each overlapping restriction in layer order before combining
+    // files. An exception for one path cannot grant the rest of the glob.
+    const partial = new Map<string, Match>()
     function apply(entries: Entry[] = []) {
       for (const entry of entries) {
-        if (!matches(entry, action, resource)) continue;
         const { effect, file, group, position } = entry;
-        trace.push({ effect, source: file, file, group, position });
+        const match = { effect, source: file, file, group, position }
+        if (!matches(entry, action, resource)) {
+          if (!overlap || !ruleMatches(entry.action, action)) continue
+          const fold = (s:string) => overlap.ignoreCase ? s.toLowerCase() : s
+          const applies = overlap.matches && !entry.resource.includes("*")
+            ? overlap.matches(entry.resource)
+            : overlap.patterns.some(pattern=>mayOverlap(fold(pattern),fold(entry.resource)))
+          if (!applies) continue
+          for (const pattern of partial.keys()) {
+            if (!matches(entry, action, pattern)) continue
+            // An overriding allow explains why the general grant still
+            // applies. Never turn it into a grant for an unmatched list.
+            if (effect === "allow" && trace.at(-1)?.effect === "allow")
+              trace.push(partial.get(pattern)!, match)
+            partial.delete(pattern)
+          }
+          if (effect !== "allow") partial.set(entry.resource, match)
+          continue
+        }
+        partial.clear()
+        trace.push(match);
       }
     }
     function applyConnection() {
@@ -195,6 +250,9 @@ export function loadLayers(main: string, mode: "day" | "night") {
     if (role) apply(roles.get(role));
     apply(selectedMode);
     apply(local);
+    for (const restriction of partial.values()) {
+      if (trace.at(-1)?.effect !== "deny") trace.push(restriction)
+    }
     if (!trace.length && connection?.layer === "fallback") applyConnection();
     const { effect, source } = trace.at(-1) ?? {
       effect: fallback.unmatched,

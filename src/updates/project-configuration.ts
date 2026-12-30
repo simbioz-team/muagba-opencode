@@ -38,11 +38,13 @@ export function projectConfigurationProposal(root: string, catalog:CatalogModel[
   const missing: NonNullable<ConfigurationProposal["missing"]> = []
   const equivalent: NonNullable<ConfigurationProposal["equivalentMechanisms"]> = []
   const dormantManaged = active?.orchestration === "managed" && !hasOrchestrationOverrides(root)
+  const settings=readOrchestrationSettings(root)
+  if (settings?.managed && !effectiveRouting(root,settings))
+    missing.push({path:".muagba/orchestration/routing.yaml",reason:"Для managed отсутствует маршрутизация ролей"})
   let orchestration = orchestrationDefinitions()
   let routingEvidence: unknown
   if (!active?.orchestration || dormantManaged) {
     try {
-      const settings = readOrchestrationSettings(root)
       if (settings?.managed !== undefined) {
         wanted.orchestration = settings.managed ? "managed" : "native"
         equivalent.push("orchestration")
