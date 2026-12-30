@@ -26,6 +26,27 @@ test("report access is limited to one reviewed file in both policies", () => {
   }
 })
 
+test("release checks allow reviewed reads without enabling writes or CI restarts", () => {
+  const tree = "git -C .opencode/worktrees/release-090"
+  const main = "git -C ../../.."
+  const check = "uv run --locked --offline --no-sync pytest"
+  for (const [expected, commands] of [
+    [true, [`${tree} status --short --branch`, `${tree} diff --check origin/main...HEAD`,
+      `${main} rev-parse --abbrev-ref HEAD`, `${main} ls-files --stage .muagba/orchestration/parallelism.yaml`,
+      "cat ../../../.muagba/orchestration/config.yaml", "git config --get core.hooksPath", `${check} --durations=15 -q`]],
+    [false, [`${tree} restore --worktree -- opencode.jsonc`, `${tree} diff --output=opencode.jsonc`,
+      `${tree} diff --check --output=opencode.jsonc`, `${main} restore -- .muagba/orchestration/parallelism.yaml`,
+      `${main} diff --exit-code --output=other -- .muagba/orchestration/parallelism.yaml`,
+      "cat ../../../.muagba/orchestration/config.yaml .env", "git config core.hooksPath other",
+      "uv run --locked --offline --no-sync other", "gh run rerun 123 --failed"]],
+  ]) {
+    for (const command of commands) {
+      assert.equal(config.findLast(r=>r.action==="shell" && permissionMatches(r.resource,command,true))?.effect==="allow",expected,command)
+      assert.equal(profile.allow.some(r=>r.shell && ruleMatches(r.shell,command)),expected,command)
+    }
+  }
+})
+
 test("temporary worktree reads cannot grant extra Git arguments", () => {
   const dir="/home/test/.local/share/opencode/worktree/project/review"
   for (const tail of ["status -sb","diff --stat","diff -- opencode.jsonc"]) {
