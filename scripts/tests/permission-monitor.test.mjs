@@ -169,7 +169,7 @@ deny: [{shell: 'head -c 10'}]
     assert.equal((await check(cmd)).effect,"ask",cmd)
 })
 
-function diffPolicy(t, effect) {
+function diffPolicy(t, effect, mode="day") {
   const {root}=fixture(t,"version: 1\n")
   mkdirSync(join(root,".muagba/permissions/roles"))
   mkdirSync(join(root,".muagba/local"))
@@ -177,9 +177,23 @@ function diffPolicy(t, effect) {
     "version: 1\nallow: [{shell: 'git diff *'}, {shell: 'tail *'}, {shell: 'git status *'}]\n")
   writeFileSync(join(root,".muagba/local/permissions.yaml"),
     `version: 1\n${effect}: [{shell: 'git diff --stat HEAD -- src/config.ts'}, {shell: 'tail -2'}]\n`)
-  const {layers}=policyForLaunch(root,"day")
-  return async command=>(await resolveOperation(layers,"shell",[command],"build",undefined,true)).effect
+  const {layers}=policyForLaunch(root,mode)
+  return async command=>(await resolveOperation(layers,"shell",[command],"build",undefined,mode==="day")).effect
 }
+
+test("quoted Git globs and personal operand restrictions survive day and night",async t=>{
+  for (const mode of ["day","night"]) for (const effect of ["ask","deny"]) {
+    const check=diffPolicy(t,effect,mode)
+    const prefix="git diff --stat HEAD -- "
+    for (const path of ["'src/*.ts'",'"src/*.ts"',"src/config.ts"]) {
+      for (const files of [`README.md ${path}`,`${path} README.md`])
+        assert.equal(await check(prefix+files),effect,`${mode}: ${files}`)
+    }
+    assert.equal(await check(prefix+"README.md 'src/*.md'"),"allow")
+    for (const stage of ["tail -2 2>&1","tail 2>&1 -2"])
+      assert.equal(await check(`git status -sb | ${stage}`),effect,mode)
+  }
+})
 
 test("git diff checks each path against personal rules regardless of order",async t=>{
   for (const effect of ["deny","ask"]) {
