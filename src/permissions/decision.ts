@@ -75,7 +75,7 @@ export function fileListStages(command: string) {
 
 // Extra subjects are for restrictions only. Never use this scan to grant
 // an opaque command. An unsupported operand must not hide a later stage.
-function listChecks(command: string) {
+function listChecks(command: string, cwd?: string) {
   const checks = new Set<string>()
   const git = new Map<string,ReturnType<typeof gitPaths>>()
   const stages: string[] = []
@@ -104,7 +104,7 @@ function listChecks(command: string) {
           for (const path of [raw,literal,literal.replace(/^(?:\.\/)+/, "")])
             if (path) checks.add(`${match[1]} ${path}`)
           if (match[1].startsWith("git ") && literal)
-            specs.set(`${match[1]} ${literal}`,gitPaths(match[1],literal))
+            specs.set(`${match[1]} ${literal}`,gitPaths(match[1],literal,cwd))
         }
         offset += raw.length + 1
       }
@@ -113,8 +113,9 @@ function listChecks(command: string) {
       const all = specs.size === exclusions.length
       for (const [key,spec] of specs) {
         if (all) spec.patterns.push(`${match[1]} *`)
-        git.set(key,{...spec,matches:rule=>rule.startsWith(match[1]+" ") &&
-          (all || (!spec.exclude && spec.matches(rule))) && !exclusions.some(item=>item.matches(rule))})
+        const previous = git.get(key)
+        git.set(key,{...spec,matches:rule=>previous?.matches(rule) || (rule.startsWith(match[1]+" ") &&
+          (all || (!spec.exclude && spec.matches(rule))) && !exclusions.some(item=>item.matches(rule)))})
       }
     }
     words = []
@@ -151,11 +152,11 @@ const policyPaths = [
 // Each subject has its own ordered policy. A later subject cannot grant
 // access to a different file or command in the same tool invocation.
 export async function resolveOperation(layers: Layers, action: string, resources: string[],
-    role?: string, connection?: ResolveConnection, daytime = false): Promise<Decision> {
+    role?: string, connection?: ResolveConnection, daytime = false, cwd?: string): Promise<Decision> {
   let result: Decision | undefined
   const evidence = new Map<string,Decision["trace"][number]>()
   const inputs = (resources.length ? resources : ["*"]).map(resource=>{
-    const list = action === "shell" && role === "build" ? listChecks(resource) : undefined
+    const list = action === "shell" && role === "build" ? listChecks(resource,cwd) : undefined
     return {resource, operands:list?.operands ?? new Set<string>(), git:list?.git}
   })
   const list = inputs.some(input=>input.operands.size > 0)

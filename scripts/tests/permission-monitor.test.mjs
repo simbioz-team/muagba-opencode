@@ -178,7 +178,7 @@ function diffPolicy(t, effect, mode="day") {
   writeFileSync(join(root,".muagba/local/permissions.yaml"),
     `version: 1\n${effect}: [{shell: 'git diff --stat HEAD -- src/config.ts'}, {shell: 'tail -2'}]\n`)
   const {layers}=policyForLaunch(root,mode)
-  return async command=>(await resolveOperation(layers,"shell",[command],"build",undefined,mode==="day")).effect
+  return async (command,cwd=root)=>(await resolveOperation(layers,"shell",[command],"build",undefined,mode==="day",cwd)).effect
 }
 
 test("quoted Git globs and personal operand restrictions survive day and night",async t=>{
@@ -207,11 +207,12 @@ test("Git pathspecs selecting a restricted file keep its personal rule",async t=
   const paths=["src/c?nfig.ts",":(glob)src/confi*.ts",":(top,glob)src/**/config.ts",
     "src/c[oa]nfig.ts","src/co[[:lower:]]fig.ts",":/src/config.ts",":(icase)SRC/CONFIG.TS",
     "src/../src/config.ts","src","./src/",".","src/c\\onfig.ts",":(glob)src/c\\onfi*.ts",
-    "src/[!sg]*.ts",":(glob)src/??????.ts",":(glob)src/[ac]onfig.ts","*.ts",":(icase)src/[[:upper:]]*.ts"]
+    "src/[!sg]*.ts",":(glob)src/??????.ts",":(glob)src/[ac]onfig.ts","*.ts",":(icase)src/[[:upper:]]*.ts",
+    ":(glob)src/[^]]onfig.ts",":(glob)src/[!\\w]onfig.ts"]
   const unrelated=["src/c?nfig.md",":(glob)docs/*.ts","docs",":(literal)src/c?nfig.ts",":(exclude)docs",
     ":(glob)src/????.ts",":(glob)src/[sg]*.ts",":(literal)src/*.ts",":(glob)*.ts",
     "src/[!c]*.ts","src/co[[:digit:]]fig.ts",":(literal)src/c\\onfig.ts","src/\\*.ts",
-    "src/config.ts/","src/*/",":(glob)src/**/onfig.ts"]
+    "src/config.ts/","src/*/",":(glob)src/**/onfig.ts",":(glob)src/[\\w]onfig.ts"]
   assert.equal(git("diff","--name-only","HEAD","--",":(exclude)docs"),"src/config.ts")
   for (const path of [...paths,...unrelated])
     assert.equal(git("diff","--name-only","HEAD","--","README.md",path),
@@ -223,6 +224,34 @@ test("Git pathspecs selecting a restricted file keep its personal rule",async t=
       for (const files of [`README.md '${path}'`, /[\\!]/.test(path) ? `'${path}' README.md` : `"${path}" README.md`])
         assert.equal(await check("git diff --stat HEAD -- "+files),
           paths.includes(path)?effect:"allow",`${mode} ${effect}: ${files}`)
+    }
+  }
+})
+
+test("Git exclusions are local to the command and respect worktree attributes",async t=>{
+  const {root}=fixture(t)
+  const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim()
+  git("init","-q")
+  mkdirSync(join(root,"src"))
+  writeFileSync(join(root,"src/config.ts"),"before\n")
+  git("add","src/config.ts")
+  git("-c","user.name=test","-c","user.email=test@example.invalid","commit","-qm","fixture")
+  writeFileSync(join(root,"src/config.ts"),"after\n")
+  const command="git diff --stat HEAD -- README.md ':(glob)src/c*.ts'"
+  const excluded=command+" ':(exclude)src/config.ts'"
+  for (const generated of [false,true]) {
+    writeFileSync(join(root,".gitattributes"),generated?"src/config.ts generated\n":"")
+    const positive=":(glob,attr:generated)src/c*.ts"
+    const negative=":(exclude,attr:generated)src/config.ts"
+    assert.equal(git("diff","--name-only","HEAD","--",positive),generated?"src/config.ts":"")
+    assert.equal(git("diff","--name-only","HEAD","--",":(glob)src/c*.ts",negative),generated?"":"src/config.ts")
+    for (const mode of ["day","night"]) for (const effect of ["ask","deny"]) {
+      const check=diffPolicy(t,effect,mode)
+      assert.equal(await check(`${command} && ${excluded}`,root),effect)
+      assert.equal(await check(`${excluded} && ${command}`,root),effect)
+      assert.equal(await check(excluded,root),"allow")
+      assert.equal(await check(`${command} '${negative}'`,root),generated?"allow":effect)
+      assert.equal(await check(`git diff --stat HEAD -- README.md '${positive}'`,root),generated?effect:"allow")
     }
   }
 })
