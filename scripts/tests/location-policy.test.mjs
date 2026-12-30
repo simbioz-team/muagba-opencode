@@ -31,6 +31,29 @@ for (const nested of [true,false]) test(`prepare worker environment before dispa
   assert.equal(readFileSync(target,"utf8"),"local")
 })
 
+test("prepare a complete private environment on a different filesystem",async t=>{
+  const {root}=fixture(t)
+  const shm=statSync("/dev/shm",{throwIfNoEntry:false})
+  if(!shm || shm.dev===statSync(root).dev) return t.skip("requires a separate tmpfs")
+  const parent=mkdtempSync("/dev/shm/muagba-env-")
+  t.after(()=>rmSync(parent,{recursive:true,force:true}))
+  const dir=join(parent,"tree"), target=join(dir,".env")
+  execFileSync("git",["-C",root,"worktree","add","-q","--detach",dir])
+  writeFileSync(join(root,".git/info/exclude"),".env\n")
+  const sample=Buffer.alloc(131073,65)
+  writeFileSync(join(root,".env"),sample)
+  await Promise.all([1,2,3].map(async()=>{
+    await prepareWorktreeEnv(dir,root)
+    assert.deepEqual(readFileSync(target),sample)
+  }))
+  assert.equal(statSync(target).mode & 0o777,0o600)
+  assert.equal(statSync(target).nlink,1)
+  assert.equal(execFileSync("git",["-C",dir,"status","--porcelain"],{encoding:"utf8"}),"")
+  writeFileSync(target,"local")
+  await prepareWorktreeEnv(dir,root)
+  assert.equal(readFileSync(target,"utf8"),"local")
+})
+
 test("manual gate prepares an existing tree before invoking its check",async t=>{
   const {root,dir}=fixture(t)
   writeFileSync(join(root,".git/info/exclude"),".env\n")

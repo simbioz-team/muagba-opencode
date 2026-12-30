@@ -39,6 +39,7 @@ Claude Code копирует их только в деревья, которые
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -135,6 +136,24 @@ def prepare_env(directory: Path, coordinator: Path) -> bool:
                 os.link(staged.name, target)
             except FileExistsError:
                 return False
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                # Git хранит метаданные на другом томе. У безымянной
+                # копии на целевом томе до публикации нет пути для git add.
+                directory_fd = os.open(tree, os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory_fd)
+                    with os.fdopen(fd, "wb") as local:
+                        staged.seek(0)
+                        shutil.copyfileobj(staged, local)
+                        local.flush()
+                        os.link(f"/proc/self/fd/{fd}", target.name, dst_dir_fd=directory_fd,
+                                follow_symlinks=True)
+                except FileExistsError:
+                    return False
+                finally:
+                    os.close(directory_fd)
     return True
 
 
