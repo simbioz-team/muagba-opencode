@@ -164,6 +164,7 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
       },
     },
     root,
+    (input) => input.run ? {steps:[{kind:"acceptance",attempts:[]}],complete:false} : undefined,
   );
   let tool;
   plugin.register({
@@ -219,6 +220,15 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
     (await call({ task: other, results: result(pending) })).ready,
     false,
   );
+  const managed = {task:other,assignment:"review",run:"first",independent:true};
+  unconfirmed();
+  await assert.rejects(call({...managed,results:result(pending)}), /Маршрут/);
+  unconfirmed();
+  assert.equal((await call(managed)).independent,true);
+  for (const change of [{task:other},{...managed,run:"second"},{...managed,independent:false}]) {
+    unconfirmed();
+    await assert.rejects(call(change), /Маршрут/);
+  }
   read();
   const initial = await call({});
   const results = result(initial);
@@ -274,6 +284,8 @@ test("Narta: fresh MCP card, actual table, submission and failure closed", async
     read();
     duringPublish = revoke;
     await assert.rejects(call({ results }), /при публикации/);
+    assert.match(messages.at(-1).text, /Отчёт отозван.*\nГотовность: нет$/);
+    assert.equal(messages.at(-1).description, messages.at(-1).text);
     assert.throws(() => submit(report.table));
     duringPublish = undefined;
   }
