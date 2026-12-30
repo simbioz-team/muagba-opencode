@@ -184,6 +184,46 @@ def option(args: list[str], *names: str) -> str | None:
     return None
 
 
+def pr_branches(args: list[str]) -> tuple[str | None, str | None] | None:
+    """Read gh's original argv once, consuming values even when they look like flags."""
+    branches = {}
+    positional = []
+    tokens = iter(args)
+    for token in tokens:
+        if token.startswith("--"):
+            flag, sep, value = token.partition("=")
+            if flag in {"--draft", "--dry-run", "--editor", "--fill", "--fill-first",
+                        "--fill-verbose", "--no-maintainer-edit", "--web"}:
+                continue
+            if flag not in {"--base", "--head", "--repo", "--assignee", "--attach", "--body",
+                            "--body-file", "--label", "--milestone", "--project", "--recover",
+                            "--reviewer", "--template", "--title"}:
+                return None
+            if not sep:
+                value = next(tokens, None)
+        elif token.startswith("-"):
+            # Boolean shorthands can precede a value flag, e.g. -dBdevelop.
+            short = token[1:].lstrip("defw")
+            if not short or short in ("=true", "=false"):
+                continue
+            if short[0] not in "BHRabFlmprTt":
+                return None
+            flag = {"B": "--base", "H": "--head"}.get(short[0])
+            value = short[1:].removeprefix("=") if len(short) > 1 else next(tokens, None)
+        else:
+            positional.append(token)
+            continue
+        if value is None:
+            return None
+        if flag in ("--base", "--head"):
+            if flag in branches or not value or value.startswith("-"):
+                return None
+            branches[flag] = value
+    if positional != ["pr", "create"]:
+        return None
+    return branches.get("--base"), branches.get("--head")
+
+
 def github_json(args: list[str], cwd: str | None):
     out = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                          text=True, timeout=4, env={**os.environ, "GH_PROMPT_DISABLED": "1"})
@@ -385,12 +425,11 @@ def judge(cmd: str, cwd: str | None) -> dict | None:
     if tool == "gh" and sub == ["pr", "create"]:
         if not base_branch:
             return decision(effects["missingBase"], "маршрут PR не задан в delivery.base")
-        if (os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\") or
-                any(sum(arg in names or any(arg.startswith(name + "=") for name in names)
-                        for arg in words[3:]) > 1 for names in (("--base", "-B"), ("--head", "-H")))):
+        branches = pr_branches(segs[0][1:])
+        if os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\") or branches is None:
             return decision(effects["unverifiedCreate"], "не удалось однозначно определить ветки PR")
-        base = option(words, "--base", "-B")
-        head = option(words, "--head", "-H") or current_branch(cwd)
+        base, head = branches
+        head = head or current_branch(cwd)
         if base == base_branch and publishable(head, rules):
             return decision(effects["verifiedCreate"], f"PR из ветки фичи {head} в {base_branch}")
         return decision(effects["unverifiedCreate"], f"PR {head or '?'} → {base or 'ветка по умолчанию'}: "

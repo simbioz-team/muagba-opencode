@@ -16,6 +16,7 @@ const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
 const fileCommand = /^(wc -l|node --test(?: --test-reporter=dot)?|git add|git commit -m '[^'\r\n]*' --) +(.+)$/s
+const diffPaths = /^(git diff --stat [\w][\w./-]* --) +(.+)$/s
 
 // A quoted delimiter makes stdin literal. Require its first occurrence on
 // a line of its own to end the entire input; never absorb a second command.
@@ -35,7 +36,7 @@ export function buildStages(command: string) {
   if (/^python3 ~\/(?:[\w.-]+\/)*[\w.-]+\.py --preview$/.test(command) ||
       /^git log -\d+ --oneline --first-parent [\w./-]+~\d+$/.test(command) ||
       /^ls -d ~\/develop\/\*opencode\* ~\/develop\/\*\/\*opencode\*$/.test(command) ||
-      /^git diff --stat [\w][\w./-]* --(?: [\w.][\w./*-]*)+$/.test(command)) return [command]
+      /^[\w.][\w./*-]*(?: [\w.][\w./*-]*)*$/.test(diffPaths.exec(command)?.[2] ?? "")) return [command]
   const diff = /^git diff --stat \$\((git merge-base [\w./-]+ [\w./-]+)\) [\w./-]+(?: \| head -\d+)?$/.exec(command)
   if (diff) return [...command.split(" | "),diff[1]]
   const api = /^opencode api get (?:\/api\/session\/\$OPENCODE_SESSION_ID|"\/api\/(?:experimental\/)?session\/\$OPENCODE_SESSION_ID(?:\/(?:log|message))?(?:\?[a-z]+=\d+(?:&follow=false)?)?")(?= \||$)/.exec(command)
@@ -81,15 +82,15 @@ function listChecks(command: string) {
     if (!words.length) return
     const text = words.join(" ")
     stages.push(text)
-    // Keep the original stage too. A descriptor redirect is not an argv
-    // operand and must not hide an exact rule for the command.
+    // Keep the original stage and check argv even for pipelines without a file list.
     const argv = words.filter(word=>!/^\d*[<>]&(?:\d+|-)$/.test(word))
-    if (argv.length && argv.length !== words.length) stages.push(argv.join(" "))
-    const match = fileCommand.exec(text)
+    const plain = argv.join(" ")
+    if (argv.length && argv.length !== words.length) checks.add(plain)
+    const match = fileCommand.exec(plain) ?? diffPaths.exec(plain)
     if (match) {
-      const start = text.length - match[2].length
+      const start = plain.length - match[2].length
       let offset = 0
-      for (const raw of words) {
+      for (const raw of argv) {
         if (offset >= start && !raw.startsWith("-")) {
           const literal = raw.replace(/'([^']*)'|"([^"]*)"|\\(.)/g,"$1$2$3")
           for (const path of [raw,literal,literal.replace(/^(?:\.\/)+/, "")])

@@ -167,6 +167,41 @@ deny: [{shell: 'head -c 10'}]
     assert.equal((await check(cmd)).effect,"ask",cmd)
 })
 
+function diffPolicy(t, effect) {
+  const {root}=fixture(t,"version: 1\n")
+  mkdirSync(join(root,".muagba/permissions/roles"))
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,".muagba/permissions/roles/build.yaml"),
+    "version: 1\nallow: [{shell: 'git diff *'}, {shell: 'tail *'}, {shell: 'git status *'}]\n")
+  writeFileSync(join(root,".muagba/local/permissions.yaml"),
+    `version: 1\n${effect}: [{shell: 'git diff --stat HEAD -- src/config.ts'}, {shell: 'tail -2'}]\n`)
+  const {layers}=policyForLaunch(root,"day")
+  return async command=>(await resolveOperation(layers,"shell",[command],"build",undefined,true)).effect
+}
+
+test("git diff checks each path against personal rules regardless of order",async t=>{
+  for (const effect of ["deny","ask"]) {
+    const check=diffPolicy(t,effect)
+    const prefix="git diff --stat HEAD -- "
+    for (const path of ["src/*.ts","src/config.ts","./src/confi*.ts"]) {
+      for (const files of [path,`README.md ${path}`,`${path} README.md`])
+        assert.equal(await check(prefix+files),effect,files)
+    }
+    assert.equal(await check(prefix+"README.md src/*.md"),"allow")
+  }
+})
+
+test("descriptor redirects preserve personal rules on ordinary pipeline stages",async t=>{
+  for (const effect of ["deny","ask"]) {
+    const check=diffPolicy(t,effect)
+    for (const prefix of ["git diff --stat HEAD -- README.md","git status -sb"]) {
+      for (const stage of ["tail -2","tail -2 2>&1","tail 2>&1 -2"])
+        assert.equal(await check(`${prefix} | ${stage}`),effect,stage)
+      assert.equal(await check(`${prefix} | tail -3 2>&1`),"allow")
+    }
+  }
+})
+
 test("each operand retains its own restriction and personal override",async t=>{
   for (const effect of ["ask","deny"]) {
     const {root}=fixture(t,`version: 1
