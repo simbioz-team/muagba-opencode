@@ -162,6 +162,7 @@ function mayOverlap(left: string, right: string) {
   const a = left.replace(/ +/g, " ")
   const b = right.replace(/ +/g, " ")
   if (!b.includes("*")) return ruleMatches(a, b)
+  if (!a.includes("*")) return ruleMatches(b, a)
   const start = (s:string) => s.slice(0, s.indexOf("*"))
   const end = (s:string) => s.slice(s.lastIndexOf("*")+1)
   return (a.startsWith(start(b)) || b.startsWith(start(a))) &&
@@ -198,7 +199,7 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
     resource: string,
     role: string | undefined,
     connection?: ConnectionDecision,
-    fileList = false,
+    overlap?: {patterns: string[]; ignoreCase?: boolean},
   ) {
     const trace: Match[] = [];
     // Resolve each overlapping restriction in layer order before combining
@@ -209,7 +210,9 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
         const { effect, file, group, position } = entry;
         const match = { effect, source: file, file, group, position }
         if (!matches(entry, action, resource)) {
-          if (!fileList || !ruleMatches(entry.action, action) || !mayOverlap(resource, entry.resource)) continue
+          if (!overlap || !ruleMatches(entry.action, action)) continue
+          const fold = (s:string) => overlap.ignoreCase ? s.toLowerCase() : s
+          if (!overlap.patterns.some(pattern=>mayOverlap(fold(pattern),fold(entry.resource)))) continue
           for (const pattern of partial.keys()) {
             if (!matches(entry, action, pattern)) continue
             // An overriding allow explains why the general grant still

@@ -195,6 +195,34 @@ test("quoted Git globs and personal operand restrictions survive day and night",
   }
 })
 
+test("Git pathspecs selecting a restricted file keep its personal rule",async t=>{
+  const {root}=fixture(t)
+  const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim()
+  git("init","-q")
+  mkdirSync(join(root,"src"))
+  writeFileSync(join(root,"src/config.ts"),"before\n")
+  git("add","src/config.ts")
+  git("-c","user.name=test","-c","user.email=test@example.invalid","commit","-qm","fixture")
+  writeFileSync(join(root,"src/config.ts"),"after\n")
+  const paths=["src/c?nfig.ts",":(glob)src/confi*.ts",":(top,glob)src/**/config.ts",
+    "src/c[oa]nfig.ts","src/co[[:lower:]]fig.ts",":/src/config.ts",":(icase)SRC/CONFIG.TS",
+    "src/../src/config.ts","src","./src/","."]
+  const unrelated=["src/c?nfig.md",":(glob)docs/*.ts","docs",":(literal)src/c?nfig.ts",":(exclude)docs"]
+  assert.equal(git("diff","--name-only","HEAD","--",":(exclude)docs"),"src/config.ts")
+  for (const path of [...paths,...unrelated])
+    assert.equal(git("diff","--name-only","HEAD","--","README.md",path),
+      paths.includes(path)?"src/config.ts":"",path)
+  for (const mode of ["day","night"]) for (const effect of ["ask","deny"]) {
+    const check=diffPolicy(t,effect,mode)
+    assert.equal(await check("git diff --stat HEAD -- ':(exclude)docs'"),effect)
+    for (const path of [...paths,...unrelated]) {
+      for (const files of [`README.md '${path}'`,`"${path}" README.md`])
+        assert.equal(await check("git diff --stat HEAD -- "+files),
+          paths.includes(path)?effect:"allow",`${mode} ${effect}: ${files}`)
+    }
+  }
+})
+
 test("git diff checks each path against personal rules regardless of order",async t=>{
   for (const effect of ["deny","ask"]) {
     const check=diffPolicy(t,effect)
