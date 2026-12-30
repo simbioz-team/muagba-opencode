@@ -19,10 +19,9 @@ function control(event: any) {
     event.action === "shell" && event.resources?.length === 1 && guardCommand(event.resources[0])
 }
 
-// Only the quoted search term can contain command-like text. No options,
-// substitutions or pipeline stages other than numeric head/tail/cut.
+// Only literal search terms, line numbers/context and read-only filters.
 export function literalSearch(command: string) {
-  return /^rg(?: -n)? '([^'\r\n]*)'(?: [\w./*][\w./{},*-]*)+(?: \| (?:head|tail|cut) -[\dc-]+)*$/.exec(command)?.[1]
+  return /^rg(?: -n)? '([^'\r\n]*)'(?: [\w./*][\w./{},*-]*)+(?: -(?:n|[ABC]\d+))?(?: \| grep -E '[\w |.-]+')?(?: \| (?:head|tail|cut) -[\dc-]+)*$/.exec(command)?.[1]
 }
 
 // A wrapper must not turn a switch into an unattended operation when off.

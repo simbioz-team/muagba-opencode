@@ -20,11 +20,13 @@ const diffPaths = /^(git diff --stat [\w][\w./-]* --) +(.+)$/s
 // A quoted delimiter makes stdin literal. Require its first occurrence on
 // a line of its own to end the entire input; never absorb a second command.
 export function literalProgram(command: string) {
-  const header = /^((?:STATIC=1 )?python3 -|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
+  const header = /^((?:STATIC=1 )?python3 (?:-u )?-|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
   if (!header || /[\r\0]/.test(command)) return null
   const lines = command.slice(header[0].length).split("\n")
   if (lines.at(-1) === "") lines.pop()
-  return lines.indexOf(header[2]) === lines.length - 1 && lines.length > 0 ? [header[1]] : null
+  if (!lines.length || lines.indexOf(header[2]) !== lines.length - 1) return null
+  // Unbuffered output does not change restrictions on the stdin program.
+  return header[1].endsWith("-u -") ? [header[1].replace("-u -","-"),header[1]] : [header[1]]
 }
 
 // Only fixed forms from the daytime build workflow. Keep the original text
@@ -32,6 +34,8 @@ export function literalProgram(command: string) {
 export function buildStages(command: string) {
   const literal = literalProgram(command)
   if (literal) return literal
+  if (/^git rev-parse v\d+\.\d+\.\d+\^\\\{commit\\\}$/.test(command))
+    return [command,command.replaceAll("\\","")]
   if (/^python3 ~\/(?:[\w.-]+\/)*[\w.-]+\.py --preview$/.test(command) ||
       /^git log -\d+ --oneline --first-parent [\w./-]+~\d+$/.test(command) ||
       /^ls -d ~\/develop\/\*opencode\* ~\/develop\/\*\/\*opencode\*$/.test(command) ||
@@ -45,7 +49,9 @@ export function buildStages(command: string) {
     if (/^ \| (?:head -c \d+|python3 -c '[^'\r\0]*')$/.test(tail))
       return [api[0],tail.slice(3)]
   }
-  if (/^(?:ls -l[hd] (?:\/tmp\/[\w.*-]+(?: \/tmp\/[\w.*-]+)*|~\/\.local\/share\/opencode(?:\/[\w.*-]+)?)|git ls-files \.opencode\/\*)(?: \| (?:head|tail) -\d+)?$/.test(command))
+  if (/^ls -d ~\/\.cache\/opencode\/\*(?: \| head -\d+)?$/.test(command) ||
+      command === "ls -ld ~/.cache/opencode/npm ~/.local/share/opencode/*plugin*" ||
+      /^(?:ls -l[hd] (?:\/tmp\/[\w.*-]+(?: \/tmp\/[\w.*-]+)*|~\/\.local\/share\/opencode(?:\/[\w.*-]+)?)|git ls-files \.opencode\/\*)(?: \| (?:head|tail) -\d+)?$/.test(command))
     return command.split(" | ")
   const log = / > \/tmp\/[A-Za-z0-9][\w.-]*\.log 2>&1$/.exec(command)
   if (log) {
