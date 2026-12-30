@@ -11,7 +11,8 @@ import marker from "../configuration/update-marker.json" with { type: "json" }
 
 export type Mode = "day" | "night"
 type Layers = NonNullable<ReturnType<typeof loadLayers>>
-export type Decision = ReturnType<Layers["decide"]>
+type LayerDecision = ReturnType<Layers["decide"]>
+export type Decision = LayerDecision & { relatedRules?: LayerDecision["trace"] }
 const rank = { allow: 0, ask: 1, deny: 2 }
 // Only recognize path globs in simple, option-free file lists. Do not
 // broaden the parser used for saved approvals, publications or night grants.
@@ -191,7 +192,11 @@ export async function resolveOperation(layers: Layers, action: string, resources
   }
   // An unmatched stage delegates to the project hook. Adding another
   // stage's trace would turn that fallback into an explicit policy ask.
-  if (!list || !result?.trace.length) return result!
+  if (!list) return result!
+  if (!result?.trace.length) {
+    const relatedRules = [...evidence.values()]
+    return relatedRules.some(rule=>rule.file === personalPermissions) ? {...result!, relatedRules} : result!
+  }
   // Keep the decisive rule last, without losing other paths' provenance.
   for (const item of result.trace) evidence.delete(JSON.stringify(item))
   return {...result, trace:[...evidence.values(), ...result.trace]}
