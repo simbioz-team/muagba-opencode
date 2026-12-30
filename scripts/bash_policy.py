@@ -1,6 +1,7 @@
 """Validated distribution policy. Never resolve it relative to the guarded cwd."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -235,6 +236,35 @@ def batch(mode, work):
         print(decision)
 
 
+def printed_membership(command, patterns):
+    """Only exempt a single literal tested for membership in a printed report."""
+    header, _, body = command.partition("\n")
+    match = re.fullmatch(r"(?:STATIC=1 )?python3 - <<'([A-Za-z_][A-Za-z_0-9]*)'", header)
+    if not match or "\r" in command:
+        return False
+    lines = body.removesuffix("\n").split("\n")
+    if lines[-1] != match[1] or match[1] in lines[:-1]:
+        return False
+    source = "\n".join(lines[:-1])
+    try:
+        program = ast.parse(source)
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    for node in ast.walk(program):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"):
+            continue
+        for arg in node.args:
+            if not (isinstance(arg, ast.Compare) and len(arg.ops) == 1 and isinstance(arg.ops[0], ast.In)
+                    and isinstance(arg.comparators[0], ast.Name) and isinstance(arg.left, ast.Constant)
+                    and isinstance(arg.left.value, str) and matches(patterns, arg.left.value)):
+                continue
+            literal = ast.get_source_segment(source, arg.left)
+            if (literal in (f"'{arg.left.value}'", f'"{arg.left.value}"')
+                    and not matches(patterns, command.replace(literal, "", 1))):
+                return True
+    return False
+
+
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
     if mode == "skip":
@@ -245,6 +275,8 @@ if __name__ == "__main__":
         command = sys.stdin.read()
         for name in ("frame-unlock", "guards-off", "guards-marker"):
             if matches(POLICY["locks"][name], command):
+                if name == "guards-marker" and printed_membership(command, POLICY["locks"][name]):
+                    continue
                 print(name)
                 break
     elif mode in ("delete", "write"):

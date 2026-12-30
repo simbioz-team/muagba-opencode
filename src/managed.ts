@@ -44,9 +44,9 @@ const worktrees = (dir: string) =>
 const isBusy = (info: any) =>
   info.time?.busy && (!info.time.idle || info.time.busy > info.time.idle)
 
-async function transaction<T>(action: () => T): Promise<T> {
+async function transaction<T>(action: () => T | Promise<T>): Promise<T> {
   for (const ms of [25, 75, 175, 350]) {
-    try { return action() } catch (error) {
+    try { return await action() } catch (error) {
       const lock = error as NodeJS.ErrnoException
       if (lock.code !== "EEXIST" || !lock.path?.endsWith(".lock")) throw error
       await delay(ms)
@@ -285,23 +285,40 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
   // normal verification; never close another coordinator's run or accept work.
   async function reconcileStopped(ids: string[]) {
     for (const id of ids) {
+      // Fence older checks before any async reads, including a busy or
+      // unavailable session that must keep its reservation.
+      const observation = await transaction(()=>engine.beginStoppedObservation(id))
+      if (observation === undefined) continue
       const info = await getSession(id).catch(() => undefined)
       if (info?.id !== id || !info.time?.idle || isBusy(info)) continue
       const w = engine.worker(id)
       if (!w?.run.stopped || !w.run.managed || w.run.closed || w.attempt.gateClaim ||
           w.attempt.status !== "running" || w.attempt.directory !== info.location?.directory ||
           w.attempt.route.agent !== info.agent || modelName(w.attempt.route.model) !== modelName(info.model)) continue
-      await complete(id, info)
+      await complete(id, info, observation)
     }
   }
-  async function complete(sessionID: string, info: any) {
+  async function complete(sessionID: string, info: any, observation?:number) {
     const worker = engine.worker(sessionID)
     if (!worker) return false
     const attempt = worker.attempt
     if (attempt.status !== "running" || attempt.gateClaim) return true
+    if (isBusy(info)) return true
     const delivery = attempt.dispatches?.at(-1)
+    const busy = info.time?.busy, idle = info.time?.idle, outcome = info.outcome
+    const stillIdle = async () => {
+      const latest = await getSession(sessionID).catch(()=>undefined)
+      return latest?.id === sessionID && !isBusy(latest) && latest.time?.busy === busy &&
+        latest.time?.idle === idle && latest.outcome === outcome &&
+        latest.location?.directory === attempt.directory && latest.agent === attempt.route.agent &&
+        modelName(latest.model) === modelName(attempt.route.model)
+    }
     if (worker.run.managed) {
-      if (!delivery || isBusy(info)) return true
+      if (worker.run.stopped && observation === undefined) {
+        await reconcileStopped([sessionID])
+        return true
+      }
+      if (!delivery) return true
       const bound = info.id === sessionID && info.projectID === projectID
       const rows = bound ? await history(sessionID).catch(() => []) : []
       let observed = correlate(rows,attempt.dispatches!)
@@ -309,8 +326,13 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           attempt.directory && info.location?.directory === attempt.directory &&
           info.agent === attempt.route.agent && modelName(info.model) === modelName(attempt.route.model))
         observed = await stoppedHistory(rows,attempt.dispatches!,attempt.directory,attempt.base)
-      const matched = observed && observed.outcome === info.outcome ? observed : undefined
-      if (!await transaction(()=>engine.observe(sessionID,delivery.id,matched))) return true
+      const matched = observed && observed.outcome === outcome ? observed : undefined
+      const proceed = await transaction(async()=>{
+        // A lock retry must also renew the session observation.
+        if (observation !== undefined && !await stillIdle()) return false
+        return engine.observe(sessionID,delivery.id,matched,observation)
+      })
+      if (!proceed) return true
     }
     if (modelName(info.model) !== modelName(attempt.route.model) ||
         info.location?.directory !== attempt.directory || info.agent !== attempt.route.agent) {
@@ -322,7 +344,14 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       return true
     }
     const claim = await transaction(() => engine.reserveGate(sessionID,delivery?.id))
-    if (!claim) return true
+    if (!claim) {
+      // Standalone runs have no dispatch history for reconcileStopped.
+      if (!worker.run.managed && engine.worker(sessionID)?.run.stopped)
+        await transaction(async()=>{
+          if (idle && await stillIdle()) engine.finish(sessionID,"blocked","run-stopped")
+        })
+      return true
+    }
     const publish = async (outcome: GateOutcome) => {
       if (engine.rememberGateResult(sessionID, claim.id, outcome))
         await transaction(() => engine.publishGateResult(sessionID, claim.id))

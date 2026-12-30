@@ -138,7 +138,8 @@ export function trial(root: string, main = root, models?: CatalogModel[]) {
               /Workers still active/,
             ),
           );
-          engine.observe(run, run, { outcome: "interrupted" });
+          const observation = engine.beginStoppedObservation(run);
+          engine.observe(run, run, { outcome: "interrupted" }, observation);
           const closed = engine.control(end, "owner", "close", evidence);
           check(
             "После прерывания можно закрыть без зачёта",

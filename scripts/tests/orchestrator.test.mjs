@@ -765,6 +765,49 @@ presets:
       await other("plan",{steps:[{...review,needs:[]}]})
       await assert.rejects(other("dispatch",reviewJob),/limit/)
       child.time.idle = 2
+      const observe = strict.engine.observe
+      let collision = false
+      strict.engine.observe = (...args)=>{
+        if (collision) return observe(...args)
+        collision = true
+        child.time = {busy:3,idle:2}
+        throw Object.assign(new Error("locked"),{code:"EEXIST",path:"execution.lock"})
+      }
+      try {
+        await assert.rejects(other("dispatch",reviewJob),/limit/)
+        assert.ok(collision)
+        assert.equal(strict.engine.worker(staleJob.sessionID).attempt.status,"running")
+      } finally {
+        strict.engine.observe = observe
+        child.time = {busy:1,idle:2}
+      }
+      for (const change of ["busy","foreign","idle-changed"]) {
+        const entered = Promise.withResolvers()
+        const release = Promise.withResolvers()
+        const concurrent = managed(ctx,root,async()=>catalog,false,root,async()=>{
+          const snapshot = structuredClone(rows)
+          entered.resolve()
+          await release.promise
+          return snapshot
+        })
+        let launch
+        concurrent.register({add:t=>{if(t.name==="muagba_run") launch=t.execute}})
+        const delayed = launch({...scope,task:"next-task",run:"next-expert",action:"dispatch",...reviewJob},
+          {sessionID:"nextExpert"})
+        await entered.promise
+        if (change==="busy") child.time = {busy:3,idle:2}
+        if (change==="foreign") rows.splice(1,0,{type:"user",id:"foreign"})
+        if (change==="idle-changed") child.time = {busy:3,idle:4}
+        else {
+          const newer = await call("status",{run:"missed-idle"})
+          assert.equal(newer.steps[0].attempts[0].status,"running")
+        }
+        release.resolve()
+        await assert.rejects(delayed,/limit/)
+        assert.equal(strict.engine.worker(staleJob.sessionID).attempt.status,"running")
+        if (change==="foreign") rows.splice(1,1)
+        child.time = {busy:1,idle:2}
+      }
       rows.splice(1,0,{type:"user",id:"foreign"})
       await assert.rejects(other("dispatch",reviewJob),/limit/)
       rows.splice(1,1)
@@ -781,6 +824,23 @@ presets:
       assert.equal(released.steps[0].attempts[0].status,"blocked")
       await other("close",{epoch:released.epoch,evidence:"stopped without acceptance"})
       await call("close",{run:"missed-idle",epoch:stopped.epoch,evidence:"released after idle"})
+      for (const writer of [false,true]) {
+        rows.length = 0
+        const run = writer ? "stop-before-gate" : "stop-before-finish"
+        const start = writer ? {...job,branch:"fix/stop-before-gate",steps:[steps[0]]}
+          : {...reviewJob,steps:[{...review,needs:[]}]}
+        const task = await call("start",{run,...start})
+        const id = task.sessionID
+        assert.equal(strict.engine.observe(id,task.dispatch,{outcome:"succeeded",answer:rows[1].id}),true)
+        child.time = {busy:3,idle:2}
+        const {epoch} = await call("stop",{run})
+        if (writer) assert.equal(strict.engine.reserveGate(id,task.dispatch),undefined)
+        else strict.engine.finish(id,"checking","read-only",task.base,undefined,task.dispatch)
+        assert.equal(strict.engine.worker(id).attempt.status,"running")
+        child.time.idle = 4
+        const closed = await call("close",{run,epoch,evidence:"stopped after observation"})
+        assert.equal(closed.steps[0].attempts[0].status,"blocked")
+      }
       for (const outcome of ["failed","interrupted"]) {
         rows.length = 0
         const run = `stopped-${outcome}`

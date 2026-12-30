@@ -14,6 +14,13 @@ function finishedTool({state}: any) {
     typeof state.error.message === "string" && state.error.message.trim()
 }
 
+// OpenCode 2.6.7 reports shell calls cancelled before launch as tool.execution.
+function interruptedBeforeStart(part: any) {
+  return part?.type === "tool" && part.name === "shell" && finishedTool(part) &&
+    part.state.status === "error" && part.state.error.type === "tool.execution" &&
+    part.state.error.message === "Command interrupted by the user before it started."
+}
+
 // The plugin SessionDomain does not expose message.list. Read only the
 // bound child's transcript, never include its contents in diagnostics.
 export async function transcript(sessionID: string) {
@@ -102,6 +109,11 @@ function matchHistory(rows: unknown[], deliveries: Dispatch[], stopped?: Set<unk
       outcome = undefined
     } else if (row.type === "assistant" && pending && !answer && Array.isArray(row.content)) {
       const tools = row.content.filter((p:any) => p?.type === "tool")
+      const end = rows.at(-1) as Record<string,unknown>
+      if (stopped && index === deliveries.length - 1 && row === rows.at(-2) &&
+          end?.type === "idle" && end.outcome === "interrupted" &&
+          row.finish === "error" && row.error?.type === "aborted" &&
+          tools.length && row.content.every(interruptedBeforeStart)) continue
       if (stopped && row.finish === "error" && row.error?.type === "aborted" &&
           tools.some((p:any)=>p.state?.status === "error" && p.state.error?.type === "aborted") &&
           tools.every(finishedTool)) continue

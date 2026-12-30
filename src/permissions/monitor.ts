@@ -116,7 +116,8 @@ export function createMonitor(options: Options) {
           stage = "tool"
           const {action, resources} = toolSubjects(root, main, event)
           const role = event.agent ?? options.metadata(event.sessionID).role
-          result = await resolveOperation(layers, action, resources, role, connection, !await options.night(event.sessionID))
+          result = await resolveOperation(layers, action, resources, role, connection, !await options.night(event.sessionID),
+            typeof event.input?.workdir === "string" ? resolve(root,event.input.workdir) : root)
           if (result.effect === "deny") {
             stage = "policy"
             throw new Error(`MUAGBA: ${action} запрещено (${result.source}). Ограничение задано политикой. Передайте владельцу источник правила для проверки.`)
@@ -194,7 +195,8 @@ export function createMonitor(options: Options) {
         }
         if (layers && original !== "deny" && event.action !== "muagba_project_operation") {
           const role = event.agent ?? options.metadata(event.sessionID).role
-          result = await resolveOperation(layers, event.action, resources, role, connection, !unattended)
+          result = await resolveOperation(layers, event.action, resources, role, connection, !unattended,
+            typeof cwd === "string" ? resolve(root,cwd) : root)
           // A native ask may be an explicit restriction. Only OpenCode can
           // discharge that request from its own saved permissions.
           if (!result.trace.length) {
@@ -308,5 +310,9 @@ export function createMonitor(options: Options) {
         request:data.requestID, answer:data.reply, at:event.created, id:event.id})
     }
   }
-  return {before, evaluate, observe, finish, connection}
+  function externalRead(path: string, role: string) {
+    const decision = layers?.decide("external_directory",path,role)
+    return decision?.effect === "allow" && !!decision.trace.length
+  }
+  return {before, evaluate, observe, finish, connection, externalRead}
 }

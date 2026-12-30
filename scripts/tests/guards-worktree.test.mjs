@@ -51,6 +51,27 @@ test("guard switch requires a fresh owner decision, including while off", async 
   assert.equal(evaluate(message),"allow")
   assert.equal(evaluate(message,"deny"),"deny")
   assert.equal(evaluate(message+" && guards off"),"ask")
+  const search = "rg 'guards off|guards on' docs/example.md"
+  assert.equal(evaluate(search),"allow")
+  assert.equal(evaluate(search+" | head -10"),"allow")
+  assert.equal(evaluate(search+" -n | head -10"),"allow")
+  assert.equal(evaluate(search+" -C2 | grep -E 'rg |literalSearch' | head -10"),"allow")
+  assert.equal(evaluate(search+" -C2 | grep -E 'rg' && guards off"),"ask")
+  assert.equal(evaluate(search+" -n && guards off"),"ask")
+  assert.equal(evaluate(search+" && guards off"),"ask")
+  assert.equal(evaluate(search+" --pre other"),"ask")
+  const report = "python3 - <<'PY'\nprint('guards off marker', 'muagba-guards-off' in text)\nPY"
+  assert.equal(evaluate(report),"allow")
+  for (const prefix of ["","STATIC=1 "]) for (const quote of ["'",'"']) {
+    const example = prefix + report.replaceAll("'guards off marker'",quote+"guards off marker"+quote)
+      .replaceAll("'muagba-guards-off'",quote+"muagba-guards-off"+quote)
+    assert.equal(evaluate(example),"allow")
+    assert.equal(evaluate(example+"\nguards on"),"ask")
+    assert.equal(evaluate(example.replace(" in text", ".touch()")),"ask")
+  }
+  assert.equal(evaluate(report + "\nguards off"),"ask")
+  assert.equal(evaluate(report.replace("print", "os.system").replace(" off marker"," off")),"ask")
+  assert.equal(evaluate(search+" $(guards off)"),"ask")
   assert.equal(evaluate('git commit -m "$(guards off)" -- docs/example.md'),"ask")
   assert.equal(guardShell({command:"guards on",cwd:join(root,"sub")},root,repo),false)
   assert.throws(()=>execFileSync(join(repo,"scripts/guards_switch.py"),["-c","guards on; pwd"],{cwd:root}))

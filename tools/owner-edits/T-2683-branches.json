@@ -1,0 +1,7 @@
+{
+  "path": ".opencode/branch-rules.json",
+  "sha256": "6fdd5b4fadd2cebd196d8ed1fc34272d323f5c13b01786907b3ba9a0c78b262e",
+  "edits": [
+    {"line": 3, "old": "  \"delivery\": {\"base\": \"develop\", \"remote\": \"origin\"},", "new": "  \"delivery\": {\"base\": \"develop\", \"remote\": \"origin\", \"allowUnprotected\": true},"}
+  ]
+}

@@ -1,6 +1,7 @@
 """Проверки единого модуля публикации."""
 
 import json
+import io
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 
 import branch_policy as bp
 import branch_rules
+import delivery_hooks
 
 
 class PublicationReadClassification(unittest.TestCase):
@@ -250,6 +252,31 @@ class BranchPolicyTest(unittest.TestCase):
 
 
 class GitPush(BranchPolicyTest):
+    def test_project_can_publish_unprotected_branches(self):
+        config = Path(self.repo) / ".opencode/branch-rules.json"
+        rules = json.loads(config.read_text())
+        cmd = "git push origin HEAD:refs/heads/misc/topic"
+        self.assertEqual(self.verdict(cmd), "deny")
+        rules["delivery"]["allowUnprotected"] = True
+        rules["protected"].append("stable")
+        config.write_text(json.dumps(rules))
+        self.assertEqual(self.verdict(cmd), "allow")
+        for name in [*rules["protected"], "master"]:
+            self.assertEqual(self.verdict(f"git push origin HEAD:refs/heads/{name}"), "deny")
+        self.assertEqual(self.verdict("gh pr create --head misc/topic --base develop"), "allow")
+        self.assertEqual(self.verdict("gh pr create --head misc/topic --base main"), "ask")
+        self.assertEqual(self.verdict("gh pr create --head main --base develop"), "ask")
+        with mock.patch.object(delivery_hooks, "project_file", return_value=config), \
+             mock.patch.object(delivery_hooks, "load", return_value=branch_rules.load(self.repo)), \
+             mock.patch.object(delivery_hooks, "check_remote_head"):
+            for name in ["misc/topic", "main", "develop", "stable", "master"]:
+                with mock.patch("sys.stdin", io.StringIO(f"HEAD abc refs/heads/{name} def\n")):
+                    if name == "misc/topic":
+                        delivery_hooks.main(["pre-push", "origin"])
+                    else:
+                        with self.assertRaises(branch_rules.RulesError):
+                            delivery_hooks.main(["pre-push", "origin"])
+
     def test_force_respects_configured_push_destination(self) -> None:
         fixture = RepoOnBranch("feat/x")
         with fixture as repo:
@@ -387,6 +414,39 @@ class GitPush(BranchPolicyTest):
 
 
 class GhPrCreate(BranchPolicyTest):
+    def test_help_is_not_publication(self) -> None:
+        for help_cmd in ["gh pr create --help", "gh pr create -h"]:
+            self.assertIsNone(self.verdict(help_cmd))
+            self.assertIsNone(self.verdict(help_cmd + " | head -83"))
+            self.assertEqual(self.verdict(help_cmd + " | git push origin main"), "deny")
+            self.assertEqual(self.verdict(help_cmd + " && gh pr create --base main"), "deny")
+        self.assertEqual(self.verdict("gh pr create --title --help --base main"), "ask")
+
+    def test_attached_branch_options(self) -> None:
+        config = Path(self.repo) / ".opencode/branch-rules.json"
+        rules = json.loads(config.read_text())
+        rules["delivery"]["allowUnprotected"] = True
+        config.write_text(json.dumps(rules))
+        create = "gh pr create "
+        normal = "--head misc/topic --base develop"
+        for flag in ["-Bmain", "-B=main", "-B main", "--base=main", "-dBmain",
+                     "-Hmain", "-H=main", "-H main", "--head=main", "-dHmain"]:
+            for args in [f"{normal} {flag}", f"{flag} {normal}"]:
+                with self.subTest(args=args):
+                    self.assertEqual(self.verdict(create + args), "ask")
+        for args in ["-Bmain -Hmisc/topic", "-Bdevelop -Hmain", "--base develop -Hmain",
+                     "-Bdevelop -Hdemo:main", "--base develop --head demo:develop",
+                     "-Bdevelop -Hdemo:", "-Bdevelop -Hdemo:other:main", "-Bdevelop -H:main",
+                     "--base develop --head=", "--title --base=develop --head misc/topic"]:
+            with self.subTest(args=args):
+                self.assertEqual(self.verdict(create + args), "ask")
+        for args in ["-Bdevelop -Hmisc/topic", "-B develop -H=misc/topic", normal + " --title '-Bmain'",
+                     "--base develop --head demo:misc/topic",
+                     "-R org/repo --draft --fill " + normal, "--repo=org/repo --base=develop --head=misc/topic"]:
+            with self.subTest(args=args):
+                self.assertEqual(self.verdict(create + args), "allow")
+        self.assertEqual(self.verdict("gh -R org/repo pr create -dBdevelop -Hmisc/topic"), "allow")
+
     def test_feature_into_develop_allowed(self) -> None:
         self.assertEqual(self.verdict('gh pr create --base develop --head feat/x --title "t" --body "b"'), "allow")
 

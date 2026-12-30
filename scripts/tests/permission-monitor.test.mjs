@@ -124,6 +124,163 @@ async function project(t, yaml, extra) {
   return {check,audit,hooks,requests:()=>requests}
 }
 
+test("quoted stdin uses the explicit interpreter grant for one daytime command",async t=>{
+  const rules = "version: 1\nallow: [{shell: 'python3 *'}, {shell: 'node *'}]\n"
+  const safe = await project(t,rules)
+  const python = "python3 - <<'PY'\nprint('ok')\nPY"
+  for (const command of [python,python.replace("python3 -","python3 -u -"), "node --input-type=module - <<'JS'\nconsole.log(1)\nJS\n"])
+    assert.deepEqual(await safe.check("shell",command),[0,"allow"])
+  for (const command of [python+"\nother\nPY",python.replace("'PY'","PY"),python+"\nother"]) {
+    const p = await project(t,rules)
+    assert.ok((await p.check("shell",command))[0] > 0)
+  }
+  const restricted = await project(t,rules+"deny: [{shell: 'python3 -'}]\n")
+  await assert.rejects(restricted.check("shell",python),/запрещено/)
+  await assert.rejects(restricted.check("shell",python.replace("python3 -","python3 -u -")),/запрещено/)
+})
+
+test("only explicit build rules admit API pipelines, listings and test logs",async t=>{
+  const {root}=fixture(t,"version: 1\nallow: [{shell: 'ls *'}, {shell: 'node *'}]\n")
+  const sample="ls -ld /tmp/test-*"
+  const check=(cmd,day=true)=>resolveOperation(policyForLaunch(root,"day").layers,"shell",[cmd],"build",undefined,day)
+  assert.equal((await check(sample)).effect,"ask")
+  mkdirSync(join(root,".muagba/permissions/roles"))
+  writeFileSync(join(root,".muagba/permissions/roles/build.yaml"),`version: 1
+allow: [{shell: 'opencode *'}, {shell: 'python3 *'}, {shell: 'ls *'}, {shell: 'node *'}, {shell: 'head *'}, {shell: 'git diff *'}, {shell: 'git merge-base *'}, {shell: 'git log *'}, {shell: 'git rev-parse *'}]
+deny: [{shell: 'head -c 10'}]
+`)
+  const api='opencode api get "/api/session/$OPENCODE_SESSION_ID/message?limit=100"'
+  const log="node --test scripts/tests/a.mjs > /tmp/test.log 2>&1"
+  const diff = "git diff --stat $(git merge-base origin/main origin/develop) origin/main | head -32"
+  assert.equal((await check(diff.replace("merge-base","push"))).effect,"ask")
+  assert.equal((await check("git diff --stat --output=out -- src/*")).effect,"ask")
+  for (const cmd of [sample,api+" | head -c 400",api+" | python3 -c 'print(1)'",log,diff,
+    "git rev-parse v0.8.1^\\{commit\\}","ls -d ~/.cache/opencode/* | head -32",
+    "ls -ld ~/.cache/opencode/npm ~/.local/share/opencode/*plugin*",
+    "git diff --stat origin/main -- .github/workflows package*.json","python3 ~/tools/test.py --preview",
+    "git diff --stat origin/develop..HEAD -- .github scripts/release* tests/e2e",
+    "git log -8 --oneline --first-parent release/v0.9.0~3","ls -d ~/develop/*opencode* ~/develop/*/*opencode*"]) {
+    assert.equal((await check(cmd)).effect,"allow",cmd)
+    assert.equal((await check(cmd,false)).effect,"ask",cmd)
+    assert.equal((await check(cmd+"; other")).effect,"ask",cmd)
+  }
+  assert.equal((await check(api+" | head -c 10")).effect,"deny")
+  for (const cmd of [api.replace("$OPENCODE_SESSION_ID","$(other)"),api+" | sh",log.replace("/tmp/","../"),
+    log.replace("a.mjs","$(other)"),"ls -lh ~/other/*","ls -d ~/.cache/opencode/* | other",
+    "git rev-parse $(other)^\\{commit\\}"])
+    assert.equal((await check(cmd)).effect,"ask",cmd)
+})
+
+function diffPolicy(t, effect, mode="day") {
+  const {root}=fixture(t,"version: 1\n")
+  mkdirSync(join(root,".muagba/permissions/roles"))
+  mkdirSync(join(root,".muagba/local"))
+  writeFileSync(join(root,".muagba/permissions/roles/build.yaml"),
+    "version: 1\nallow: [{shell: 'git diff *'}, {shell: 'tail *'}, {shell: 'git status *'}]\n")
+  writeFileSync(join(root,".muagba/local/permissions.yaml"),
+    `version: 1\n${effect}: [{shell: 'git diff --stat HEAD -- src/config.ts'}, {shell: 'tail -2'}]\n`)
+  const {layers}=policyForLaunch(root,mode)
+  return async (command,cwd=root)=>(await resolveOperation(layers,"shell",[command],"build",undefined,mode==="day",cwd)).effect
+}
+
+test("quoted Git globs and personal operand restrictions survive day and night",async t=>{
+  for (const mode of ["day","night"]) for (const effect of ["ask","deny"]) {
+    const check=diffPolicy(t,effect,mode)
+    const prefix="git diff --stat HEAD -- "
+    for (const path of ["'src/*.ts'",'"src/*.ts"',"src/config.ts"]) {
+      for (const files of [`README.md ${path}`,`${path} README.md`])
+        assert.equal(await check(prefix+files),effect,`${mode}: ${files}`)
+    }
+    assert.equal(await check(prefix+"README.md 'src/*.md'"),"allow")
+    for (const stage of ["tail -2 2>&1","tail 2>&1 -2"])
+      assert.equal(await check(`git status -sb | ${stage}`),effect,mode)
+  }
+})
+
+test("Git pathspecs selecting a restricted file keep its personal rule",async t=>{
+  const {root}=fixture(t)
+  const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim()
+  git("init","-q")
+  mkdirSync(join(root,"src"))
+  writeFileSync(join(root,"src/config.ts"),"before\n")
+  git("add","src/config.ts")
+  git("-c","user.name=test","-c","user.email=test@example.invalid","commit","-qm","fixture")
+  writeFileSync(join(root,"src/config.ts"),"after\n")
+  const paths=["src/c?nfig.ts",":(glob)src/confi*.ts",":(top,glob)src/**/config.ts",
+    "src/c[oa]nfig.ts","src/co[[:lower:]]fig.ts",":/src/config.ts",":(icase)SRC/CONFIG.TS",
+    "src/../src/config.ts","src","./src/",".","src/c\\onfig.ts",":(glob)src/c\\onfi*.ts",
+    "src/[!sg]*.ts",":(glob)src/??????.ts",":(glob)src/[ac]onfig.ts","*.ts",":(icase)src/[[:upper:]]*.ts",
+    ":(glob)src/[^]]onfig.ts",":(glob)src/[!\\w]onfig.ts"]
+  const unrelated=["src/c?nfig.md",":(glob)docs/*.ts","docs",":(literal)src/c?nfig.ts",":(exclude)docs",
+    ":(glob)src/????.ts",":(glob)src/[sg]*.ts",":(literal)src/*.ts",":(glob)*.ts",
+    "src/[!c]*.ts","src/co[[:digit:]]fig.ts",":(literal)src/c\\onfig.ts","src/\\*.ts",
+    "src/config.ts/","src/*/",":(glob)src/**/onfig.ts",":(glob)src/[\\w]onfig.ts"]
+  assert.equal(git("diff","--name-only","HEAD","--",":(exclude)docs"),"src/config.ts")
+  for (const path of [...paths,...unrelated])
+    assert.equal(git("diff","--name-only","HEAD","--","README.md",path),
+      paths.includes(path)?"src/config.ts":"",path)
+  for (const mode of ["day","night"]) for (const effect of ["ask","deny"]) {
+    const check=diffPolicy(t,effect,mode)
+    assert.equal(await check("git diff --stat HEAD -- ':(exclude)docs'"),effect)
+    for (const path of [...paths,...unrelated]) {
+      for (const files of [`README.md '${path}'`, /[\\!]/.test(path) ? `'${path}' README.md` : `"${path}" README.md`])
+        assert.equal(await check("git diff --stat HEAD -- "+files),
+          paths.includes(path)?effect:"allow",`${mode} ${effect}: ${files}`)
+    }
+  }
+})
+
+test("Git exclusions are local to the command and respect worktree attributes",async t=>{
+  const {root}=fixture(t)
+  const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim()
+  git("init","-q")
+  mkdirSync(join(root,"src"))
+  writeFileSync(join(root,"src/config.ts"),"before\n")
+  git("add","src/config.ts")
+  git("-c","user.name=test","-c","user.email=test@example.invalid","commit","-qm","fixture")
+  writeFileSync(join(root,"src/config.ts"),"after\n")
+  const command="git diff --stat HEAD -- README.md ':(glob)src/c*.ts'"
+  const excluded=command+" ':(exclude)src/config.ts'"
+  for (const generated of [false,true]) {
+    writeFileSync(join(root,".gitattributes"),generated?"src/config.ts generated\n":"")
+    const positive=":(glob,attr:generated)src/c*.ts"
+    const negative=":(exclude,attr:generated)src/config.ts"
+    assert.equal(git("diff","--name-only","HEAD","--",positive),generated?"src/config.ts":"")
+    assert.equal(git("diff","--name-only","HEAD","--",":(glob)src/c*.ts",negative),generated?"":"src/config.ts")
+    for (const mode of ["day","night"]) for (const effect of ["ask","deny"]) {
+      const check=diffPolicy(t,effect,mode)
+      assert.equal(await check(`${command} && ${excluded}`,root),effect)
+      assert.equal(await check(`${excluded} && ${command}`,root),effect)
+      assert.equal(await check(excluded,root),"allow")
+      assert.equal(await check(`${command} '${negative}'`,root),generated?"allow":effect)
+      assert.equal(await check(`git diff --stat HEAD -- README.md '${positive}'`,root),generated?effect:"allow")
+    }
+  }
+})
+
+test("git diff checks each path against personal rules regardless of order",async t=>{
+  for (const effect of ["deny","ask"]) {
+    const check=diffPolicy(t,effect)
+    const prefix="git diff --stat HEAD -- "
+    for (const path of ["src/*.ts","src/config.ts","./src/confi*.ts"]) {
+      for (const files of [path,`README.md ${path}`,`${path} README.md`])
+        assert.equal(await check(prefix+files),effect,files)
+    }
+    assert.equal(await check(prefix+"README.md src/*.md"),"allow")
+  }
+})
+
+test("descriptor redirects preserve personal rules on ordinary pipeline stages",async t=>{
+  for (const effect of ["deny","ask"]) {
+    const check=diffPolicy(t,effect)
+    for (const prefix of ["git diff --stat HEAD -- README.md","git status -sb"]) {
+      for (const stage of ["tail -2","tail -2 2>&1","tail 2>&1 -2"])
+        assert.equal(await check(`${prefix} | ${stage}`),effect,stage)
+      assert.equal(await check(`${prefix} | tail -3 2>&1`),"allow")
+    }
+  }
+})
+
 test("each operand retains its own restriction and personal override",async t=>{
   for (const effect of ["ask","deny"]) {
     const {root}=fixture(t,`version: 1
