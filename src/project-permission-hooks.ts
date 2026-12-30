@@ -1,13 +1,13 @@
 import { guardsOff } from "./config.ts"
 import { readPermissionRules } from "./permissions-config.ts"
 import { readSafe } from "./configuration/update-store.ts"
-import { policyHook } from "./permissions/guard-control.ts"
-import { join } from "node:path"
+import { literalSearch, policyHook } from "./permissions/guard-control.ts"
+import { isAbsolute, join, resolve } from "node:path"
 import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import { fileListStages, type Decision } from "./permissions/decision.ts"
+import { buildStages, fileListStages, type Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
 import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
@@ -16,7 +16,7 @@ import { secretRead } from "./permissions/legacy/settings.ts"
 import type { operationChecks } from "./permissions/operation-checks.ts"
 import type { IsNight, ProfileEffect } from "./permissions/launch-profile.ts"
 import {
-  fileOperations, isInside, permissionsFile, projectRuleEffect, protectedPathFile, protectedPaths,
+  canonicalPath, fileOperations, isInside, permissionsFile, projectRuleEffect, protectedPathFile, protectedPaths,
   scopedPath, userFileInstruction,
 } from "./project-permissions.ts"
 
@@ -34,9 +34,9 @@ function defaultEffect(tool: string, resources: string[], isNight: boolean) {
 const key = (session: string, call: { id?: string; messageID?: string }) =>
   JSON.stringify([session, call.messageID, call.id])
 
-function shellRequest(resources: string[]) {
+function shellRequest(resources: string[], programs = false) {
   const raw = [...new Set(resources.map(resource => resource.trim()))]
-  const parsed = raw.map(shellParts)
+  const parsed = raw.map(command => shellParts(command) ?? (programs ? buildStages(command) : null))
   const stages = [...new Set(parsed.flatMap(parts => parts ?? []))]
   return {subjects: [...new Set([...raw, ...stages])], stages,
     complete: parsed.length > 0 && parsed.every(parts => parts !== null)}
@@ -46,9 +46,10 @@ function shellRequest(resources: string[]) {
 // to the fallback prompt: the full command still goes through branch_guard.
 function publicationCandidate(command: string) {
   if (!mentionsPublication(command)) return false
-  const search = /^rg(?: -n)? '([^'\r\n]*)'((?: [\w./*-]+)+)(?: \| (?:head|tail|cut) -[\dc-]+)*$/.exec(command)
-  return !search || !mentionsPublication(search[1]) ||
-    search[2].trim().split(" ").some(path=>path.startsWith("-") || path.includes(".."))
+  const publications = shellParts(command)?.filter(mentionsPublication)
+  if (publications?.length && publications.every(stage => /^gh pr create (?:--help|-h)$/.test(stage))) return false
+  const search = literalSearch(command)
+  return !search || !mentionsPublication(search)
 }
 
 export async function registerProjectPermissions(ctx: any, options: {
@@ -86,6 +87,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   const nightFiles = nightPolicyFiles(pluginRoot, main, root)
   function roleFallback(role: string, tool: string, resources: string[], isNight: boolean, cwd = root) {
     const grant = profileEffect(policy,role,tool,resources,root,isNight,cwd)
+    if (!grant && !isNight && role === "build" && tool === "muagba_setup_configuration") return "allow"
     if (grant || !isNight || !process.env.MUAGBA_NIGHT_APPROVED) return grant
     // A prepared approval only supplies the fallback; explicit restrictions
     // from OpenCode, the project, connections and publication still win.
@@ -112,7 +114,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   async function resolveShell(tool: string, resources: string[], fallback: "allow" | "ask", isNight: boolean, agent?:string) {
     const projectRule = projectRuleEffect(policy, tool)
 
-    const {subjects, stages, complete} = shellRequest(resources)
+    const {subjects, stages, complete} = shellRequest(resources, !isNight && agent === "build" && fallback === "allow")
     if (projectRule === "deny" || (isNight && nightDenied(subjects, tool, nightFiles))) return "deny"
     const decisions = await Promise.all((subjects.length ? subjects : ["*"]).map(async subject =>
       [subject, resolveSubject(tool, [subject], projectRuleEffect(policy, tool, subject),
@@ -194,7 +196,17 @@ export async function registerProjectPermissions(ctx: any, options: {
           (p.checkArgs && checked.startsWith(checkLauncher+" "))) &&
           !checkCommand(policy.grants,event.agent,checked,root,cwd)) deny("проверка недоступна для роли или дерева")
     }
-    if (tools.reads.includes(tool)) scopedPath(root, input.path ?? input.filePath ?? root)
+    if (tools.reads.includes(tool)) {
+      const path = input.path ?? input.filePath ?? root
+      const absolute = typeof path === "string" ? resolve(root,path) : root
+      if (!isInside(root,absolute) && !isNight && event.agent === "build" &&
+          options.monitor?.externalRead(absolute,event.agent)) {
+        if (secretRead(absolute.replaceAll("\\","/"))) deny("защита секретов")
+        const original = isAbsolute(path) ? path : `${root}/${path}`
+        if (canonicalPath(absolute) !== absolute || canonicalPath(original) !== absolute)
+          deny("неоднозначный путь чтения")
+      } else scopedPath(root,path)
+    }
 
     let consumed: ReturnType<typeof userFileInstruction>
     if (tools.writes.includes(tool)) {

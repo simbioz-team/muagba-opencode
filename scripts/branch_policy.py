@@ -37,7 +37,8 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from branch_rules import Rules, RulesError, RulesNotFound, check_remote_head, load, match_branch, targets_branch
+from branch_rules import (Rules, RulesError, RulesNotFound, check_remote_head, explicit_destinations,
+                          load, match_branch, protected_destinations)
 
 # Подстановка выполняется и внутри двойных кавычек — лексер её не видит.
 SUBST = ("`", "$(")
@@ -62,14 +63,14 @@ def is_work_branch(branch: str | None, rules: Rules) -> bool:
     return matched and kind != "protected"
 
 
-def explicit_destinations(args: list[str]) -> set[str]:
-    positional = [a for a in args if not a.startswith("-")]
-    refspecs = positional if any(a.startswith("--repo=") for a in args) else positional[1:]
-    return {spec.lstrip("+").rsplit(":", 1)[-1].removeprefix("refs/heads/") for spec in refspecs}
+def publishable(branch: str | None, rules: Rules) -> bool:
+    if not branch or protected_destinations(rules, {branch}):
+        return False
+    return is_work_branch(branch, rules) or bool((rules.delivery or {}).get("allowUnprotected"))
 
 
 def protected_push(destinations: set[str], rules: Rules) -> dict | None:
-    blocked = {name for name in rules.protected if targets_branch(destinations, name)}
+    blocked = protected_destinations(rules, destinations)
     if blocked:
         return decision(rules.publication["effects"]["protectedPush"],
                         "пуш в защищённую ветку: " + ", ".join(sorted(blocked)))
@@ -150,7 +151,7 @@ def check_push(args: list[str], cwd: str | None, rules: Rules, remote: str) -> d
         return decision(effects["protectedPush"], f"git push: {error}")
     if probe.returncode or not destinations or any(not ref.startswith("refs/heads/") for ref in destinations):
         return unverified("git push: Git не подтвердил назначение только в рабочие ветки")
-    if any(not is_work_branch(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
+    if any(not publishable(ref.removeprefix("refs/heads/"), rules) for ref in destinations):
         return decision(effects["invalidDestination"], "git push: назначение не соответствует шаблонам branches")
     if ambiguous:
         return decision(unresolved, f"git push: явно укажите remote {remote}")
@@ -181,6 +182,46 @@ def option(args: list[str], *names: str) -> str | None:
             if a.startswith(n + "="):
                 return a.split("=", 1)[1]
     return None
+
+
+def pr_branches(args: list[str]) -> tuple[str | None, str | None] | None:
+    """Read gh's original argv once, consuming values even when they look like flags."""
+    branches = {}
+    positional = []
+    tokens = iter(args)
+    for token in tokens:
+        if token.startswith("--"):
+            flag, sep, value = token.partition("=")
+            if flag in {"--draft", "--dry-run", "--editor", "--fill", "--fill-first",
+                        "--fill-verbose", "--no-maintainer-edit", "--web"}:
+                continue
+            if flag not in {"--base", "--head", "--repo", "--assignee", "--attach", "--body",
+                            "--body-file", "--label", "--milestone", "--project", "--recover",
+                            "--reviewer", "--template", "--title"}:
+                return None
+            if not sep:
+                value = next(tokens, None)
+        elif token.startswith("-"):
+            # Boolean shorthands can precede a value flag, e.g. -dBdevelop.
+            short = token[1:].lstrip("defw")
+            if not short or short in ("=true", "=false"):
+                continue
+            if short[0] not in "BHRabFlmprTt":
+                return None
+            flag = {"B": "--base", "H": "--head"}.get(short[0])
+            value = short[1:].removeprefix("=") if len(short) > 1 else next(tokens, None)
+        else:
+            positional.append(token)
+            continue
+        if value is None:
+            return None
+        if flag in ("--base", "--head"):
+            if flag in branches or not value or value.startswith("-"):
+                return None
+            branches[flag] = value
+    if positional != ["pr", "create"]:
+        return None
+    return branches.get("--base"), branches.get("--head")
 
 
 def github_json(args: list[str], cwd: str | None):
@@ -292,6 +333,8 @@ def parse(seg: list[str]) -> tuple[str, list[str], dict]:
 
 
 def touches_remote(seg: list[str]) -> bool:
+    if seg[:3] == ["gh", "pr", "create"] and seg[3:] in (["--help"], ["-h"]):
+        return False
     tool, rest, _ = parse(seg)
     if tool in WRAPPERS and "-c" in rest:
         inner = rest[rest.index("-c") + 1:rest.index("-c") + 2]
@@ -384,13 +427,17 @@ def judge(cmd: str, cwd: str | None) -> dict | None:
     if tool == "gh" and sub == ["pr", "create"]:
         if not base_branch:
             return decision(effects["missingBase"], "маршрут PR не задан в delivery.base")
-        if (os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\") or
-                any(sum(arg in names or any(arg.startswith(name + "=") for name in names)
-                        for arg in words[3:]) > 1 for names in (("--base", "-B"), ("--head", "-H")))):
+        branches = pr_branches(segs[0][1:])
+        if os.path.basename(segs[0][0]) != "gh" or any(char in cmd for char in "$`\\") or branches is None:
             return decision(effects["unverifiedCreate"], "не удалось однозначно определить ветки PR")
-        base = option(words, "--base", "-B")
-        head = option(words, "--head", "-H") or current_branch(cwd)
-        if base == base_branch and is_work_branch(head, rules):
+        base, head = branches
+        head = head or current_branch(cwd)
+        # gh accepts --head <user>:<branch>. Protection applies to the branch.
+        if head and ":" in head:
+            owner, _, head = head.partition(":")
+            if not owner or not head or ":" in head:
+                return decision(effects["unverifiedCreate"], "не удалось определить исходную ветку PR")
+        if base == base_branch and publishable(head, rules):
             return decision(effects["verifiedCreate"], f"PR из ветки фичи {head} в {base_branch}")
         return decision(effects["unverifiedCreate"], f"PR {head or '?'} → {base or 'ветка по умолчанию'}: "
                                f"без вопроса — только из ветки фичи в {base_branch} с явным --base {base_branch}")
