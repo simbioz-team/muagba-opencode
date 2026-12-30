@@ -6,6 +6,10 @@
   "additionalProperties": false,
   "properties": {
     "version": { "const": 1 },
+    "unmatched": {
+      "description": "Только .muagba/permissions/base.yaml. Без совпадения: ask (по умолчанию) или allow для доверенного проекта. Явные решения и ограничения среды сохраняются.",
+      "enum": ["allow", "ask"]
+    },
     "allow": { "$ref": "#/$defs/group" },
     "ask": { "$ref": "#/$defs/group" },
     "deny": { "$ref": "#/$defs/group" }

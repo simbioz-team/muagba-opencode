@@ -15,7 +15,11 @@ import delivery_hooks
 
 class PublicationReadClassification(unittest.TestCase):
     def test_literal_reads_are_not_publication(self):
-        for cmd in ("gh run list --event push --json status", "rg -n push docs", "cat docs/push.md"):
+        for cmd in ("gh run list --event push --json status", "rg -n push docs", "cat docs/push.md",
+                    r"git -C ../repo grep -n -E 'git push|\.push' HEAD -- src",
+                    "grep -Ei 'push|pr merge'", "git show HEAD:.opencode/push-branch",
+                    "diff -u --label a/push --label b/push <(git show HEAD:push) file",
+                    """python3 -B /plugin/scripts/branch_policy.py <<< '{"command":"git push origin main"}'"""):
             with self.subTest(cmd=cmd):
                 self.assertTrue(bp.is_plain_read(cmd))
 
@@ -28,6 +32,9 @@ class PublicationReadClassification(unittest.TestCase):
             'gh run list --event "$(git push origin main)"',
             "rg --pre push docs", "rg push {--pre,docs}", "cat docs/push.md > output",
             "cat 'docs/push.md",
+            "git grep -n 'push' | git push origin main", "git grep -O'git push' push",
+            "grep -Ei 'push' $(git push)", "diff -u --label a --label b <(git push) file",
+            "python3 -B /plugin/scripts/branch_policy.py <<< 'push'; git push",
         ):
             with self.subTest(cmd=cmd):
                 self.assertFalse(bp.is_plain_read(cmd))

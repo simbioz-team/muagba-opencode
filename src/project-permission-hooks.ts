@@ -3,11 +3,11 @@ import { readPermissionRules } from "./permissions-config.ts"
 import { readSafe } from "./configuration/update-store.ts"
 import { literalSearch, policyHook } from "./permissions/guard-control.ts"
 import { isAbsolute, join, resolve } from "node:path"
-import { evaluateBranchPolicy, mentionsPublication, shellParts, shellRule, timeoutCommand } from "./policy.ts"
+import { evaluateBranchPolicy, mentionsPublication, requiresBranchPolicy, shellParts, shellRule, timeoutCommand } from "./policy.ts"
 import { isRoutineShell } from "./routine-shell.ts"
 import { nightAllowed, nightDenied, nightPolicyFiles } from "./night.ts"
 import type { ResolveConnection } from "./permissions/connection-hooks.ts"
-import { buildStages, fileListStages, type Decision } from "./permissions/decision.ts"
+import { buildStages, fileListStages, literalProgram, type Decision } from "./permissions/decision.ts"
 import { connectionPolicyDir, installedPolicyDir, legacyMcpPolicyDir } from "./permissions/connection-rules.ts"
 import { deferAtNight, fallback, localTools, managed, tools } from "./permissions/project-defaults.ts"
 import { profileEffect, type ProjectPolicy } from "./permissions/project-policy.ts"
@@ -67,6 +67,7 @@ export async function registerProjectPermissions(ctx: any, options: {
   defer: (tool: string, resources: string[], sessionID: string, role?: string) => void
 }) {
   const { root, main, pluginRoot, policy, night, profile, connection, defer } = options
+  const trusted = options.monitor?.trusted === true
   const shellTemplate = options.template?.filter(rule => rule.action === "shell")
   // Old checkouts can still have OpenCode's blanket allow. Keep their
   // conservative fallback until the owner installs the native ask policy.
@@ -74,6 +75,13 @@ export async function registerProjectPermissions(ctx: any, options: {
     readPermissionRules(readSafe(root,"opencode.jsonc") ?? "{}")
       ?.findLast(rule => rule.action === "*" && rule.resource === "*")?.effect === "ask"
   const branchChecker = join(pluginRoot, "scripts", "branch_policy.py")
+  async function needsBranchCheck(resources:string[]) {
+    for (const command of resources) {
+      if (publicationCandidate(command) && (!trusted || await requiresBranchPolicy(branchChecker,command,root)))
+        return true
+    }
+    return false
+  }
   const admitted = new Map<string, true | ReadonlySet<string>>()
   const instructions = new Map<string, NonNullable<ReturnType<typeof userFileInstruction>>>()
   const protectedFiles = protectedPaths(root, main)
@@ -98,6 +106,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     // A generic routine default must not re-grant an operation that failed
     // the profile's role, argument or working-directory check.
     if (policy.grants && tool === "shell") return "ask"
+    if (trusted) return "allow"
     if (nativeDefault && !isNight && !layer && tool !== "shell") return "allow"
     return defaultEffect(tool,resources,isNight)
   }
@@ -126,8 +135,11 @@ export async function registerProjectPermissions(ctx: any, options: {
     const bySubject = new Map(decisions)
     // Let OpenCode scan opaque inputs only in the absence of project shell
     // restrictions. A separate branch or Bash veto is still checked below.
-    if (!complete && nativeDefault && !isNight && !policy.ask.length && !policy.deny.length &&
-        !resources.some(publicationCandidate)) return "allow"
+    if (!complete && !policy.ask.length && !policy.deny.length) {
+      if (trusted && !policy.grants && !isNight && resources.length === 1 && literalProgram(resources[0],true))
+        return "allow"
+      if ((trusted && !policy.grants || nativeDefault && !isNight) && !await needsBranchCheck(resources)) return "allow"
+    }
     return complete && stages.every(stage => {
       const decision = bySubject.get(stage)
       if (decision) return decision === "allow"
@@ -199,7 +211,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     if (tools.reads.includes(tool)) {
       const path = input.path ?? input.filePath ?? root
       const absolute = typeof path === "string" ? resolve(root,path) : root
-      if (!isInside(root,absolute) && !isNight && event.agent === "build" &&
+      if (!isInside(root,absolute) && !isNight && (trusted || event.agent === "build") &&
           options.monitor?.externalRead(absolute,event.agent)) {
         if (secretRead(absolute.replaceAll("\\","/"))) deny("защита секретов")
         const original = isAbsolute(path) ? path : `${root}/${path}`
@@ -258,7 +270,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       // OpenCode supplies its own save patterns for the native shell assertion.
       // Only simple YAML or template questions may wait for that assertion.
       const nativeAsk = command && options.template && shellRule(command,[...options.template])?.effect === "ask"
-      if (options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
+      if (!trusted && options.nativeShellAssertion && command && !bashQuestion && (layer?.effect === "ask" || nativeAsk) &&
           !mentionsPublication(command) && (shellParts(command)?.length === 1 ||
             (nativeDefault && options.monitor && event.agent === "build" && layer?.effect === "ask" &&
               fileListStages(command))) &&
@@ -266,9 +278,10 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
         action: bashQuestion ? bashApproval : approval, resources: [resource], save: [],
-        ...(bashQuestion ? {metadata:{required:true,cwd,reason:bashQuestion}} : {}),
+        ...(bashQuestion ? {metadata:{required:true,cwd,reason:bashQuestion}} :
+          trusted ? {metadata:{required:true}} : {}),
       })
-      if (bashQuestion) approved?.()
+      if (bashQuestion || (trusted && command)) approved?.()
       if (external(tool)) {
         const {effect:latest,binding:current} = await resolveEffect(tool,[resource],base,isNight)
         if (current?.identity !== original?.identity || current?.source !== original?.source ||
@@ -283,7 +296,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     if (event.id && event.messageID) {
       const call = toolKey(sessionID, event, tool)
       if (effect === "ask" && external(tool)) approved?.(original?.identity)
-      else if (effect === "ask") admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
+      else if (effect === "ask" && !(trusted && command))
+        admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
     }
   }
@@ -305,6 +319,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     const source = event.source?.id && event.source.messageID ? event.source : undefined
     const approvedHere = (tool: string) => {
+      if (trusted && tool === "shell") return confirmed?.() === true
       const receipt = source && admitted.get(toolKey(event.sessionID, source, tool))
       return tool === "shell"
         ? receipt && receipt !== true && resources.length > 0 && resources.every(resource => receipt.has(resource.trim()))
@@ -320,6 +335,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     const base = baseEffect(event.action,resources,isNight,grant,layer)
     const {effect:decision,binding} = await resolveEffect(event.action, resources, base, isNight,event.agent)
+    // The scanner splits pipelines into resources. A search for "git push"
+    // in one of them does not turn the other reads into publications.
     if (event.action === "shell" && resources.some(publicationCandidate)) {
       const branch = await evaluateBranchPolicy(branchChecker, resources, {cwd:root})
       if (branch?.decision === "deny") {
@@ -349,5 +366,21 @@ export async function registerProjectPermissions(ctx: any, options: {
     }
     return !!approved
   }
-  await ctx.permission.hook("evaluate", policyHook(root, options.monitor?.evaluate(evaluate) ?? evaluate))
+  const check = options.monitor?.evaluate(evaluate) ?? evaluate
+  await ctx.permission.hook("evaluate", policyHook(root, async (event:any) => {
+    await check(event)
+    // OpenCode 2.6.7 builds the request from the original metadata reference.
+    // Assigning a new object here cannot mark a metadata-less request required.
+    if (!trusted || event.effect !== "ask" || event.metadata || event.source?.type !== "tool" ||
+        event.action === approval || event.action === bashApproval) return
+    try {
+      await ctx.permission.assert({sessionID:event.sessionID, agent:event.agent, source:event.source,
+        action:approval, resources:event.resources.map((r:string)=>`${event.action}: ${r}`),
+        save:[], metadata:{required:true}})
+      event.effect = "allow"
+    } catch {
+      event.effect = "deny"
+      event.message = "MUAGBA: операция не подтверждена"
+    }
+  }))
 }

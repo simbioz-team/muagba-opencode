@@ -58,6 +58,10 @@ git(dir,"config","--unset","remote.origin.push")
 assert.equal(await decide("gh pr create --head feature/x --base integration"), "allow")
 assert.equal(await decide("gh pr create --head feature/x --base develop"), "ask")
 const push = "git push origin feature/x"
+const search = [`git show origin/develop:opencode.jsonc`, `rg '"effect": "(ask|deny)"|push|gh pr create'`, "head -29"]
+assert.equal(await evaluateBranchPolicy(policyPath,search,{cwd:dir}),null)
+assert.equal((await evaluateBranchPolicy(policyPath,[...search,push],{cwd:dir}))?.decision,"ask")
+assert.equal((await evaluateBranchPolicy(policyPath,[...search,"git push origin stable"],{cwd:dir}))?.decision,"deny")
 assert.equal(timeoutCommand("timeout --foreground -k 5s 3m git status"),"git status")
 assert.equal(timeoutCommand("timeout 1 git push origin main"),"git push origin main")
 assert.equal(timeoutCommand("timeout 3 timeout 4 git status"),undefined)

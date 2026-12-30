@@ -348,6 +348,17 @@ def touches_remote(seg: list[str]) -> bool:
 
 def is_plain_read(cmd: str) -> bool:
     """Prove common reads are not publications without probing Git or GitHub."""
+    # A single-quoted search pattern is data, including regex operators.
+    # Do not accept pager options, substitutions or a second shell command.
+    if re.fullmatch(r"(?:git (?:-C [\w./-]+ )?grep|grep|rg) (?:-[nliEFw]+ )*"
+                    r"'(?!-)[^'\r\n\0]+'(?: [\w./-]+)*", cmd):
+        return True
+    # Literal input to the policy checker describes a hypothetical operation.
+    if re.fullmatch(r"python3 -B [\w./-]+/branch_policy\.py <<< '[^'\r\n\0]+'", cmd):
+        return True
+    if re.fullmatch(r"diff -u (?:--label [\w./-]+ ){2}(?:[\w./-]+ )*"
+                    r"(?:\d+< )?<\(git show [\w./:-]+\)(?: [\w./-]+)*", cmd):
+        return True
     # Do not rely on shlex to classify dynamic arguments, shell code or wrappers.
     if any(char in cmd for char in "$`\\#\r\n\0*?[]{}~"):
         return False
@@ -359,6 +370,8 @@ def is_plain_read(cmd: str) -> bool:
         return False
     words = segs[0]
     return (words[:3] == ["gh", "run", "list"] or words[0] == "cat"
+            or words[:2] == ["git", "show"] and len(words) == 3 and not words[2].startswith("-")
+            or words[:2] == ["diff", "-u"] and all(arg == "--label" or not arg.startswith("-") for arg in words[2:])
             or (words[0] == "rg" and all(not arg.startswith("-") or re.fullmatch(r"-[nilsvwxF]+", arg)
                                         for arg in words[1:])))
 

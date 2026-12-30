@@ -648,6 +648,43 @@ function fixture(t) {
   return {root,write,supply}
 }
 
+test("trust changes managed defaults only, can be revoked and never comes from role files",t=>{
+  const {root,write,supply}=fixture(t)
+  const file="opencode.jsonc"
+  const base=".muagba/permissions/base.yaml"
+  const original=readSafe(root,base)
+  const rules=()=>readPermissionRules(readSafe(root,file))
+  updatePlan(root,supply).apply()
+  const before=rules()
+  write(base,original+"unmatched: allow\n")
+  const plan=updatePlan(root,supply)
+  assert.deepEqual(plan.conflicts,[])
+  assert.equal(plan.compatible,false)
+  assert.equal(plan.pending,true)
+  plan.commit(false,new Set(plan.display().filter(available)))
+  const external=/^(cat|find) (\/\*|\* \/\*|\*\.\.\*|\*~\*)$/
+  assert.deepEqual(rules(),before.map(r=>((["*","external_directory"].includes(r.action) &&
+    r.resource==="*") || (r.action==="shell" && external.test(r.resource))) ? {...r,effect:"allow"} : r))
+  assert.equal(updatePlan(root,supply).pending,false)
+  write(base,original)
+  updatePlan(root,supply).apply()
+  assert.deepEqual(rules(),before)
+  write(".muagba/local/permissions.yaml","version: 1\nunmatched: allow\n")
+  assert.throws(()=>loadLayers(root,"day"),/unmatched/)
+})
+
+test("trusted installation preserves explicit native wildcard and directory decisions",t=>{
+  const {root,write,supply}=fixture(t)
+  const own=[{action:"*",resource:"*",effect:"ask"},{action:"external_directory",resource:"*",effect:"deny"}]
+  write("opencode.jsonc",JSON.stringify({permissions:own}))
+  write(".muagba/permissions/base.yaml","version: 1\nunmatched: allow\n")
+  const plan=updatePlan(root,supply)
+  plan.commit(false,new Set(plan.display().filter(available)))
+  const actual=readPermissionRules(readSafe(root,"opencode.jsonc"))
+  assert.deepEqual(actual.filter(r=>own.some(o=>o.action===r.action && o.resource===r.resource)),own)
+  assert.equal(updatePlan(root,supply).pending,false)
+})
+
 test("guards off: repeated checks preserve the disabled file and still detect edits",t=>{
   const {root,write,supply}=fixture(t)
   execFileSync("git",["init","-q"],{cwd:root})

@@ -13,7 +13,7 @@ import {
   validateConfiguration,
 } from "../configuration/index.ts";
 import { ruleMatches } from "../night.ts";
-import { fallback } from "./project-defaults.ts";
+import { fallback, ownerApproval } from "./project-defaults.ts";
 import { mechanisms } from "../configuration/general.ts";
 import type { Rule } from "../permissions.ts";
 import {
@@ -59,7 +59,7 @@ function readLayer(
   name: string,
   profile = false,
   preview?: ReadonlyMap<string,string|null>,
-): Entry[] | undefined {
+) {
   const replacement=preview?.get(name)
   if (replacement===null) return
   const file=join(main,name)
@@ -90,6 +90,8 @@ function readText(main:string,name:string) {
 
 function parseLayer(text:string,file:string,name:string,profile:boolean) {
   const values = parseConfiguration(text, file);
+  if ("unmatched" in values && name !== `${connectionPolicyDir}/base.yaml`)
+    throw new Error(`${file}: unmatched разрешён только в базе проекта`);
   const entries: Entry[] = [];
   if (profile && ("rules" in values || !Object.keys(values).length)) {
     validateConfiguration(values, profileSchema, file);
@@ -120,9 +122,10 @@ function parseLayer(text:string,file:string,name:string,profile:boolean) {
       }
     }
   }
-  return effects.flatMap((effect) =>
+  const sorted = effects.flatMap((effect) =>
     entries.filter((entry) => entry.effect === effect),
   );
+  return { entries: sorted, trusted: values.unmatched === "allow" };
 }
 
 function readRoles(main: string, directory: string,preview?:ReadonlyMap<string,string|null>) {
@@ -135,9 +138,9 @@ function readRoles(main: string, directory: string,preview?:ReadonlyMap<string,s
       throw new Error(`${directory}/${name}: недопустимое имя роли`);
     const file = `${directory}/${name}`;
     if (preview?.get(file)===null) continue
-    const entries = readLayer(main, file,false,preview);
-    if (!entries) throw new Error(`${file}: файл роли исчез при загрузке`);
-    roles.set(name.slice(0, -5), entries);
+    const layer = readLayer(main, file,false,preview);
+    if (!layer) throw new Error(`${file}: файл роли исчез при загрузке`);
+    roles.set(name.slice(0, -5), layer.entries);
   }
   return roles;
 }
@@ -240,25 +243,31 @@ export function loadLayers(main: string, mode: "day" | "night",preview?:Readonly
         position: 0,
       });
     }
-    apply(defaultBase);
+    apply(defaultBase?.entries);
     if (role) apply(defaultRoles.get(role));
-    apply(defaultMode);
+    apply(defaultMode?.entries);
     if (connection?.layer === "defaults") applyConnection();
-    apply(base);
+    apply(base.entries);
     if (connection?.layer !== "defaults" && connection?.layer !== "fallback")
       applyConnection();
     if (role) apply(roles.get(role));
-    apply(selectedMode);
-    apply(local);
+    apply(selectedMode?.entries);
+    apply(local?.entries);
     for (const restriction of partial.values()) {
       if (trace.at(-1)?.effect !== "deny") trace.push(restriction)
     }
-    if (!trace.length && connection?.layer === "fallback") applyConnection();
+    if (!trace.length && connection?.layer === "fallback" &&
+        !(base.trusted && connection.effect === "ask" && !connection.boundary)) applyConnection();
     const { effect, source } = trace.at(-1) ?? {
-      effect: fallback.unmatched,
-      source: "default",
+      effect: base.trusted ? "allow" as const : fallback.unmatched,
+      source: base.trusted ? `${connectionPolicyDir}/base.yaml: unmatched` : "default",
     };
+    if (base.trusted && effect !== "deny" && ownerApproval(action)) {
+      const source = "ownerConnection";
+      trace.push({effect:"ask", source, group:"ask", position:0});
+      return {effect:"ask" as const, source, trace};
+    }
     return { effect, source, trace };
   }
-  return { decide };
+  return { decide, trusted: base.trusted };
 }
