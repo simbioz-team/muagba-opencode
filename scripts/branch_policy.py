@@ -432,6 +432,11 @@ def judge(cmd: str, cwd: str | None) -> dict | None:
             return decision(effects["unverifiedCreate"], "не удалось однозначно определить ветки PR")
         base, head = branches
         head = head or current_branch(cwd)
+        # gh accepts --head <user>:<branch>. Protection applies to the branch.
+        if head and ":" in head:
+            owner, _, head = head.partition(":")
+            if not owner or not head or ":" in head:
+                return decision(effects["unverifiedCreate"], "не удалось определить исходную ветку PR")
         if base == base_branch and publishable(head, rules):
             return decision(effects["verifiedCreate"], f"PR из ветки фичи {head} в {base_branch}")
         return decision(effects["unverifiedCreate"], f"PR {head or '?'} → {base or 'ветка по умолчанию'}: "

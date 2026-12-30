@@ -143,7 +143,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
   let result: Decision | undefined
   const evidence = new Map<string,Decision["trace"][number]>()
   const inputs = (resources.length ? resources : ["*"]).map(resource=>({
-    resource, operands: action === "shell" && daytime && role === "build"
+    resource, operands: action === "shell" && role === "build"
       ? listChecks(resource) : new Set<string>()
   }))
   const list = inputs.some(input=>input.operands.size > 0)
@@ -157,7 +157,9 @@ export async function resolveOperation(layers: Layers, action: string, resources
       const binding = await connection?.(action, [subject])
       // An independent restriction cannot replace a stricter file result.
       const file = binding?.authoritative && !binding.layer ? undefined : binding
-      let decision = layers.decide(action, subject, role, file, !simple && (!!stages || operands.has(subject)) && subject.includes("*"))
+      // Git expands quoted pathspecs even when the shell sees a literal.
+      const pattern = subject.includes("*") && ((!simple && !!stages) || (operands.has(subject) && (daytime || !!simple)))
+      let decision = layers.decide(action, subject, role, file, pattern)
       // Unknown identity, unavailable server and native restrictions stay
       // authoritative even if a more general role permits tool use.
       const boundary = binding?.layer ? binding.boundary : binding?.authoritative ? binding : undefined

@@ -46,7 +46,8 @@ function shellRequest(resources: string[], programs = false) {
 // to the fallback prompt: the full command still goes through branch_guard.
 function publicationCandidate(command: string) {
   if (!mentionsPublication(command)) return false
-  if (/^gh pr create (?:--help|-h)$/.test(command)) return false
+  const publications = shellParts(command)?.filter(mentionsPublication)
+  if (publications?.length && publications.every(stage => /^gh pr create (?:--help|-h)$/.test(stage))) return false
   const search = literalSearch(command)
   return !search || !mentionsPublication(search)
 }

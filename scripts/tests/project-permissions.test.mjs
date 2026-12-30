@@ -822,6 +822,29 @@ test("V2 shell admission keeps the branch deny even when native approval would s
   assert.deepEqual(prompts, [missing, both])
 })
 
+test("gh create help is a read for split and unsplit pipeline resources",async t=>{
+  const {root}=fixture(t)
+  const hooks={}
+  const hook=(name,fn)=>{hooks[name]=fn}
+  let atNight=false
+  await registerProjectPermissions({tool:{hook},session:{hook},shell:{hook},permission:{hook}},{
+    root,main:root,pluginRoot:PLUGIN_ROOT,night:()=>atNight,defer:()=>{},
+    policy:parseProjectPermissions({version:2,allow:["gh pr create *","head *","git push *"],ask:[],deny:[]}),
+  })
+  const evaluate=async resources=>{
+    const event={action:"shell",effect:"allow",agent:"build",sessionID:"test",resources}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  for (atNight of [false,true]) for (const flag of ["--help","-h"]) {
+    const help=`gh pr create ${flag}`
+    assert.equal(await evaluate([help,"head -83"]),"allow")
+    assert.equal(await evaluate([`${help} | head -83`]),"allow")
+    assert.equal(await evaluate([`${help} | git push origin main`]),"deny")
+    assert.notEqual(await evaluate([`${help} | gh pr create --base main`]),"allow")
+  }
+})
+
 test("V2 YAML grants cannot suppress a Git question or veto, even after a saved answer", async t => {
   const {root} = fixture(t)
   mkdirSync(join(root,".muagba/permissions"),{recursive:true})

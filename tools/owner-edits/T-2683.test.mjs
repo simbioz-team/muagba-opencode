@@ -33,10 +33,18 @@ test("release checks allow reviewed reads without enabling writes or CI restarts
   for (const [expected, commands] of [
     [true, [`${tree} status --short --branch`, `${tree} diff --check origin/main...HEAD`,
       `${main} rev-parse --abbrev-ref HEAD`, `${main} ls-files --stage .muagba/orchestration/parallelism.yaml`,
+      `${main} diff -U0 -- opencode.jsonc`,
+      "cat ../../../.muagba/orchestration/review.yaml",
+      "cat ../../../.muagba/defaults/orchestration/review.yaml ../../../.muagba/defaults/orchestration/execution.yaml",
+      "node_modules/.bin/eslint src/configuration/manifest.ts scripts/tests/permission-update.test.mjs",
+      "node_modules/.bin/eslint src/permissions/decision.ts src/project-permission-hooks.ts scripts/tests/permission-monitor.test.mjs scripts/tests/project-permissions.test.mjs",
       "cat ../../../.muagba/orchestration/config.yaml", "git config --get core.hooksPath", `${check} --durations=15 -q`]],
     [false, [`${tree} restore --worktree -- opencode.jsonc`, `${tree} diff --output=opencode.jsonc`,
       `${tree} diff --check --output=opencode.jsonc`, `${main} restore -- .muagba/orchestration/parallelism.yaml`,
       `${main} diff --exit-code --output=other -- .muagba/orchestration/parallelism.yaml`,
+      `${main} diff -U0 --output=other -- opencode.jsonc`,
+      "cat ../../../.muagba/orchestration/review.yaml .env",
+      "node_modules/.bin/eslint src/configuration/manifest.ts scripts/tests/permission-update.test.mjs --fix",
       "cat ../../../.muagba/orchestration/config.yaml .env", "git config core.hooksPath other",
       "uv run --locked --offline --no-sync other", "gh run rerun 123 --failed"]],
   ]) {

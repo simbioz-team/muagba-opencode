@@ -435,10 +435,13 @@ class GhPrCreate(BranchPolicyTest):
                 with self.subTest(args=args):
                     self.assertEqual(self.verdict(create + args), "ask")
         for args in ["-Bmain -Hmisc/topic", "-Bdevelop -Hmain", "--base develop -Hmain",
+                     "-Bdevelop -Hdemo:main", "--base develop --head demo:develop",
+                     "-Bdevelop -Hdemo:", "-Bdevelop -Hdemo:other:main", "-Bdevelop -H:main",
                      "--base develop --head=", "--title --base=develop --head misc/topic"]:
             with self.subTest(args=args):
                 self.assertEqual(self.verdict(create + args), "ask")
         for args in ["-Bdevelop -Hmisc/topic", "-B develop -H=misc/topic", normal + " --title '-Bmain'",
+                     "--base develop --head demo:misc/topic",
                      "-R org/repo --draft --fill " + normal, "--repo=org/repo --base=develop --head=misc/topic"]:
             with self.subTest(args=args):
                 self.assertEqual(self.verdict(create + args), "allow")
