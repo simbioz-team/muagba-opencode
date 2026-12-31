@@ -2531,7 +2531,7 @@ for tree in task folder/task folder/second; do
   printf '#!/bin/sh\ntouch prepared\n' > "$WI/$tree/.opencode/worktree-setup"
   chmod +x "$WI/$tree/.opencode/worktree-setup"
 done
-whook 'cd folder && git worktree add --detach -q task' >/dev/null
+CDPATH= whook 'cd folder && git worktree add --detach -q task' >/dev/null
 whook 'git -C folder worktree add --detach -q second' >/dev/null
 whook 'false || cd folder; git worktree add --detach -q task' >/dev/null
 printf '{"tool_input":{"command":"git worktree add task"},"tool_response":{"exit_code":128},"cwd":"%s"}' "$WI" \
@@ -2541,6 +2541,28 @@ printf '{"tool_input":{"command":"git worktree add task"},"tool_response":{"exit
 for tree in folder/task folder/second; do
   cmp -s "$WI/.env" "$WI/$tree/.env" && [ -f "$WI/$tree/prepared" ] \
     || fail "worktree_include: не подготовлено целевое дерево $tree" ""
+done
+# В неоднозначном cd нельзя угадывать каталог по исходному cwd.
+mkdir -p "$WI/sub/folder"
+ln -s sub/folder "$WI/alias"
+git -C "$WI" worktree add --detach -q folder/cdpath
+git -C "$WI" worktree add --detach -q sub/logical
+for tree in folder/cdpath sub/logical; do
+  cp -p "$WI/task/.opencode/worktree-setup" "$WI/$tree/.opencode/worktree-setup"
+done
+(cd "$WI" && CDPATH="$WI/sub" cd folder >/dev/null && git worktree add --detach -q cdpath)
+(unset CDPATH; cd "$WI" && cd -L alias/.. && git worktree add --detach -q logical)
+CDPATH="$WI/sub" whook 'cd folder && git worktree add --detach -q cdpath' >/dev/null
+CDPATH= whook 'cd alias/.. && git worktree add --detach -q logical' >/dev/null
+for tree in folder/cdpath sub/logical; do
+  [ ! -e "$WI/$tree/.env" ] && [ ! -e "$WI/$tree/prepared" ] \
+    || fail "worktree_include: неоднозначный cd подготовил чужое дерево $tree" ""
+done
+for tree in sub/folder/cdpath logical; do
+  [ -f "$WI/$tree/.git" ] && [ ! -e "$WI/$tree/.env" ] \
+    || fail "worktree_include: подготовка $tree не отложена" ""
+  python3 "$SCRIPTS/worktree_include.py" env "$WI/$tree" "$WI"
+  cmp -s "$WI/.env" "$WI/$tree/.env" || fail "worktree_include: нет копии при открытии $tree" ""
 done
 rm "$WI/.opencode/worktrees/t1/.env"
 [ -z "$(whook "git status")" ] && [ ! -e "$WI/.opencode/worktrees/t1/.env" ] \

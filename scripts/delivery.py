@@ -177,6 +177,7 @@ def deliver(rules, target, branches, final, dry):
         if final and state.get("ready") != head:
             state["finalizing"] = head
             save()
+            prepare_env(Path.cwd(), Path.cwd())
             check(".", head, store, ready=True)
             state["ready"] = head
             state.pop("finalizing")

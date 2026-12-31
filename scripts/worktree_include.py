@@ -221,7 +221,12 @@ def added_tree(command: str, cwd: Path, main: Path) -> Path | None:
         cd = shlex.split(prefix)
         if len(cd) != 2 or cd[0] != "cd" or not cd[1] or cd[1].startswith("-"):
             return None
-        cwd = (cwd / cd[1]).resolve(strict=True)
+        # CDPATH может выбрать другой каталог, а cd -L обрабатывает «..»
+        # до перехода по ссылке. Подготовку в таких случаях выполнит само дерево.
+        destination = cwd / cd[1]
+        if os.environ.get("CDPATH") or destination != destination.resolve(strict=True):
+            return None
+        cwd = destination
     words = shlex.split(command)
     if not words or words.pop(0) != "git":
         return None

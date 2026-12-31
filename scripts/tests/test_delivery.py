@@ -340,6 +340,25 @@ test ! -f bad
         self.cmd("./.opencode/land", self.target, self.task(1), "--final")
         self.assertTrue((self.path / "1").is_file())
 
+    def test_final_prepares_linked_receiver_before_ready(self):
+        self.cmd("git", "remote", "remove", "origin")
+        (self.path / ".gitignore").write_text(".env\n")
+        (self.path / ".env").write_text("DEVELOPMENT=fixture\n")
+        with (self.path / ".opencode/check.sh").open("a") as check:
+            check.write('test -f .env || exit 11\n')
+        self.cmd("git", "add", ".gitignore", ".opencode/check.sh")
+        self.cmd("git", "commit", "-qm", "require env during check")
+        task = self.task(1)
+        receiver = self.path.parent / "receiver"
+        self.cmd("git", "switch", "-q", "--detach")
+        self.cmd("git", "worktree", "add", "-q", str(receiver), self.target)
+        self.path = receiver
+        self.assertFalse((receiver / ".env").exists())
+        self.cmd("./.opencode/land", self.target, task, "--final")
+        self.assertEqual((receiver / ".env").read_text(), "DEVELOPMENT=fixture\n")
+        self.assertEqual((receiver.parent / "checks").read_text().splitlines(), ["SubagentStop", "--ready"])
+        self.assertEqual(self.cmd("git", "ls-files", ".env"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
