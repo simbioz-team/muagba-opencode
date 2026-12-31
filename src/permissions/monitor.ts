@@ -6,8 +6,8 @@ import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
 import { resolveOperation, toolSubjects, type Decision, type Mode, type policyForLaunch } from "./decision.ts"
 
-type Hook = (event: any, policy?: Decision, consumeConfirmation?: (identity?: string) => boolean,
-  approved?: (identity?: string) => void) => Promise<void | boolean>
+type Hook = (event: any, policy?: Decision, consumeConfirmation?: (identity?: string | null) => boolean,
+  approved?: (identity?: string | null) => void) => Promise<void | boolean>
 
 function invocation(session: string, source: any) {
   if (session && source?.messageID && source.id) return JSON.stringify([session,source.messageID,source.id])
@@ -70,8 +70,8 @@ export function createMonitor(options: Options) {
   const receipts = new Map<string,{command:string; stages?:string}>()
   // Code Mode can ask before execute.before. Each phase consumes the
   // previous one, even on a mismatch, a policy veto or a failed assertion.
-  type ProjectCall = {phase:"pending"; request:string; digest:string; identity:string} |
-    {phase:"evaluated" | "confirmed" | "admitted"; digest:string; identity:string}
+  type ProjectCall = {phase:"pending"; request:string; digest:string; identity:string | null} |
+    {phase:"evaluated" | "confirmed" | "admitted"; digest:string; identity:string | null}
   const projectCalls = new Map<string, ProjectCall>()
   // Keep tombstones for this monitor's whole lifetime. At capacity, fall
   // back to a fresh assertion rather than allowing old replies to replay.
@@ -134,7 +134,7 @@ export function createMonitor(options: Options) {
         }
         stage = "guard"
         let approved = false
-        let binding: string | undefined
+        let binding: string | null | undefined
         await next(event, result?.trace.length ? result : undefined, identity => {
           if (project && event.tool !== "shell") {
             // The async event stream may deliver the reply during policy checks.
@@ -148,7 +148,7 @@ export function createMonitor(options: Options) {
           return !!key && confirmed.delete(key)
         }, identity => { approved = true; binding = identity })
         if (project) projectCalls.delete(project)
-        if (approved && project && binding) {
+        if (approved && project && (binding || binding === null)) {
           const digest = toolDigest(event.tool,event.input)
           if (digest) remember(project,{phase:"admitted",digest,identity:binding})
         }
@@ -228,7 +228,7 @@ export function createMonitor(options: Options) {
           }
         }
         const proposed = event.effect
-        let binding: string | undefined
+        let binding: string | null | undefined
         const admitted = proposed !== "deny" && await next(event, result, identity => {
           if (call) return approved
           binding = identity
@@ -251,7 +251,7 @@ export function createMonitor(options: Options) {
         if (project && event.effect === "ask") {
           projectCalls.delete(project)
           const digest = nativeToolDigest(event)
-          if (binding && digest) remember(project,{phase:"evaluated",digest,identity:binding})
+          if ((binding || binding === null) && digest) remember(project,{phase:"evaluated",digest,identity:binding})
         }
         if (layers?.trusted && event.effect === "ask" && event.metadata)
           event.metadata.required = true

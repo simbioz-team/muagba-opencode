@@ -50,12 +50,14 @@ def install(root, project):
     servers = {name: {"type": "local", "command": ["python3", str(server), name]}
                for name in ("narta", "narta-agent")}
     rules = [{"action": "shell", "resource": "fixturecli " + arg, "effect": "ask"} for arg in ("native", "both")]
+    rules.append({"action": "fixture_native", "resource": "*", "effect": "ask"})
     (project / "opencode.jsonc").write_text(json.dumps({"plugins": [str(plugin)], "mcp": {"servers": servers},
                                                        "permissions": rules}))
     policy = project / ".muagba/permissions"
     policy.mkdir(parents=True)
     (policy / "base.yaml").write_text("version: 1\nunmatched: allow\n"
-                                      "ask: [{shell: 'fixturecli private'}, {shell: 'fixturecli both'}]\n"
+                                      "ask: [{shell: 'fixturecli private'}, {shell: 'fixturecli both'}, "
+                                      "{tool: fixture_confirm}, {tool: muagba_setup_configuration}]\n"
                                       "deny: [{tool: fixture_blocked}]\n")
     subprocess.run(["node", "--input-type=module", "-e", """
         import {updatePlan,permissionSupply} from './src/permissions/update.ts'
@@ -67,9 +69,10 @@ def install(root, project):
     """, project], cwd=repo, check=True, env={**os.environ, "XDG_STATE_HOME": str(root / "state")})
 
 
-def check(api, project, sid, action, resource="*", *, prompts=0, deny=False):
+def check(api, project, sid, action, resource="*", *, prompts=0, deny=False, direct=False):
     endpoint = f"session/{sid}/permission"
-    body = {"action": action, "resource": resource, "label": action, "admission": True, "nested": action != "shell"}
+    body = {"action": action, "resource": resource, "label": action, "admission": not direct,
+            "nested": not direct and action != "shell"}
     seen = []
     automation = None
     with ThreadPoolExecutor() as pool:
@@ -105,8 +108,9 @@ def check_auto(api, project, sid, home):
         return subprocess.check_output(["tmux", "-S", str(home / "tmux"), *args], cwd=project, env=env,
                                        text=True, timeout=10)
 
-    def call(action, resource="*"):
-        body = dict(action=action, resource=resource, label=action, admission=True, nested=action != "shell")
+    def call(action, resource="*", direct=False):
+        body = dict(action=action, resource=resource, label=action, admission=not direct,
+                    nested=not direct and action != "shell")
         api("POST", f"session/{sid}/command", {"name": "probe-permission", "text": json.dumps(body)})
         result = json.loads((project / "probe.log").read_text().splitlines()[-1])
         assert result["label"] == action, result
@@ -118,9 +122,12 @@ def check_auto(api, project, sid, home):
         live["wait"](lambda: "ctrl+p" in tm("capture-pane", "-p"), "TUI")
         assert call("fixture_control") == "allow"
         with ThreadPoolExecutor() as pool:
-            for action, resource in (("narta_update_task", "*"), ("automation_create", "*"), ("shell", "fixturecli native"),
-                                     ("shell", "fixturecli both | head -1")):
-                work = pool.submit(call, action, resource)
+            for action, resource, direct in (
+                ("narta_update_task", "*", True), ("fixture_confirm", "*", True), ("fixture_native", "*", True),
+                ("narta_update_task", "*", False), ("automation_create", "*", False),
+                ("shell", "fixturecli native", False), ("shell", "fixturecli both | head -1", False),
+            ):
+                work = pool.submit(call, action, resource, direct)
                 pending = live["wait"](lambda: api("GET", endpoint) or work.done(), "mandatory approval")
                 assert isinstance(pending, list) and len(pending) == 1, pending
                 key = pending[0]["id"]
@@ -133,7 +140,7 @@ def check_auto(api, project, sid, home):
                 finally:
                     api("POST", f"{endpoint}/{key}/reply", {"decision": "reject"})
                 assert work.result() == "deny"
-                print("PASS --auto approved control only", action, resource)
+                print("PASS --auto approved control only", action, resource, "direct" if direct else "tool")
     finally:
         tm("kill-server")
 
@@ -153,6 +160,11 @@ with tempfile.TemporaryDirectory(prefix="muagba-trusted-") as directory:
         for action in ("fixture_new", "muagba_new", "opencode_new", "narta_get_task", "narta-agent_update_task"):
             check(api, project, sid, action)
         check(api, project, sid, "fixture_blocked", deny=True)
+        # Evaluate native precedence without executing any of these commands.
+        for cmd in ("find -L /tmp", "find $dir ~/src", "cat $file ~/notes"):
+            check(api, project, sid, "shell", cmd, direct=True, prompts=1, deny=True)
+        for cmd in ("find /tmp", "cat ~/notes"):
+            check(api, project, sid, "shell", cmd, direct=True)
         check(api, project, sid, "automation_create", prompts=1, deny=True)
         for cmd in ("fixturecli", "fixturecli | head -1"):
             check(api, project, sid, "shell", cmd)
@@ -160,6 +172,8 @@ with tempfile.TemporaryDirectory(prefix="muagba-trusted-") as directory:
                                  ("shell", "fixturecli native")):
             check(api, project, sid, action, resource, prompts=1, deny=True)
         for _ in range(2):
+            check(api, project, sid, "fixture_confirm", prompts=1)
+            check(api, project, sid, "muagba_setup_configuration", prompts=1)
             check(api, project, sid, "narta_update_task", prompts=1)
             check(api, project, sid, "shell", "fixturecli private", prompts=1)
             check(api, project, sid, "shell", "fixturecli private | head -1", prompts=1)

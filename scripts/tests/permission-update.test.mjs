@@ -6,7 +6,8 @@ import {join,resolve} from "node:path"
 import test from "node:test"
 import {activeTemplate,permissionSupply,updatePlan} from "../../src/permissions/update.ts"
 import {registerPermissionUpdate} from "../../src/permissions/update-command.ts"
-import {readPermissionRules,renderPermissions} from "../../src/permissions-config.ts"
+import {generated,readPermissionRules,renderPermissions} from "../../src/permissions-config.ts"
+import {shellRule} from "../../src/policy.ts"
 import {connectionPermissions} from "../../src/permissions/connection-rules.ts"
 import {readSafe} from "../../src/configuration/update-store.ts"
 import {initializeProjectConfiguration,readProjectManifest} from "../../src/configuration/index.ts"
@@ -663,14 +664,51 @@ test("trust changes managed defaults only, can be revoked and never comes from r
   assert.equal(plan.pending,true)
   plan.commit(false,new Set(plan.display().filter(available)))
   const external=/^(cat|find) (\/\*|\* \/\*|\*\.\.\*|\*~\*)$/
-  assert.deepEqual(rules(),before.map(r=>((["*","external_directory"].includes(r.action) &&
-    r.resource==="*") || (r.action==="shell" && external.test(r.resource))) ? {...r,effect:"allow"} : r))
+  const expected=before.map(r=>((["*","external_directory"].includes(r.action) &&
+    r.resource==="*") || (r.action==="shell" && external.test(r.resource))) ? {...r,effect:"allow"} : r)
+  for (const [guard,last] of [["cat *$*","cat *~*"],["find -*","find *~*"]]) {
+    const start=expected.findIndex(r=>r.resource===guard)
+    const end=expected.findIndex(r=>r.resource===last)
+    expected.splice(start,end-start+1,...expected.slice(start,end+1).sort((a,b)=>a.effect.localeCompare(b.effect)))
+  }
+  assert.deepEqual(rules(),expected)
+  assert.deepEqual(activeTemplate(root,supply.template),expected)
+  for (const command of ["find -L /tmp","find -L ../src","find -L ~/src","find $dir ~/src","cat $file ~/notes",
+    "cat /tmp/.env","find /tmp -delete","find /tmp -exec echo {} ;"])
+    assert.equal(shellRule(command,rules()).effect,"ask",command)
+  for (const command of ["find /tmp","find ../src","find ~/src","cat /tmp/notes","cat ~/notes"])
+    assert.equal(shellRule(command,rules()).effect,"allow",command)
   assert.equal(updatePlan(root,supply).pending,false)
   write(base,original)
   updatePlan(root,supply).apply()
   assert.deepEqual(rules(),before)
   write(".muagba/local/permissions.yaml","version: 1\nunmatched: allow\n")
   assert.throws(()=>loadLayers(root,"day"),/unmatched/)
+})
+
+test("overlapping project overrides keep argument guards after trusted path grants",t=>{
+  const {root,write,supply}=fixture(t)
+  const file="opencode.jsonc"
+  write(file,renderPermissions("{}",readPermissionRules(supply.template),[]))
+  updatePlan(root,supply).apply()
+  const original=readSafe(root,file).replace(generated.end,
+    generated.end+'\n    {"action":"external_directory","resource":"*","effect":"deny"},')
+  assert.notEqual(original,readSafe(root,file))
+  write(file,original)
+  write(".muagba/permissions/base.yaml","version: 1\nunmatched: allow\n")
+  const plan=updatePlan(root,supply)
+  const changes=plan.display().filter(r=>available(r)&&r.label.startsWith("База "))
+  assert.throws(()=>plan.commit(false,new Set(changes.filter(r=>!r.label.endsWith("find -*")))),/перестановке/)
+  assert.equal(readSafe(root,file),original)
+  plan.commit(false,new Set(changes))
+  const rules=readPermissionRules(readSafe(root,file))
+  assert.equal(rules.findLast(r=>r.action==="external_directory").effect,"deny")
+  assert.equal(shellRule("find -L /tmp",rules).effect,"ask")
+  assert.equal(shellRule("cat $file ~/notes",rules).effect,"ask")
+  assert.equal(shellRule("find /tmp",rules).effect,"allow")
+  assert.equal(updatePlan(root,supply).pending,false)
+  updatePlan(root,supply,true).apply()
+  assert.equal(readSafe(root,file),original)
 })
 
 test("trusted installation preserves explicit native wildcard and directory decisions",t=>{

@@ -880,6 +880,30 @@ test("trusted scanner resources: literal search in #1850, publication veto and o
   await assert.rejects(read(join(root,"link/marker")),/ambiguous symlink/)
 })
 
+test("unrelated V2 restrictions do not turn a quoted variable argument into a prompt",async t=>{
+  const {root}=fixture(t)
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\nunmatched: allow\n")
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  const options={root,main:root,mode:"day",night:()=>false,...launchPolicy(root,"day"),
+    metadata:()=>({}),write:()=>{},defer:()=>assert.fail()}
+  const policy={version:2,allow:[],ask:["printf private *"],deny:["fixture_blocked","printf secret *"]}
+  await registerProjectPermissions({tool:{hook},session:{hook},permission:{hook,assert:p=>prompts.push(p)}},
+    {...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options),policy})
+  const before=command=>hooks["execute.before"]({sessionID:"s",agent:"build",tool:"shell",input:{command}})
+  await before('printf "%s" "$PWD"')
+  assert.equal(prompts.length,0)
+  await assert.rejects(before('printf secret "$PWD"'),/запрещено/)
+  for (const cmd of ['printf private "$PWD"','printf "$PWD" | fixture_blocked','printf "$PWD" "$(extra)"',
+    '"$program" "$PWD"','printf "$PWD" && extra','printf "$PWD" $other']) {
+    const count=prompts.length
+    await before(cmd)
+    assert.equal(prompts.length,count+1,cmd)
+    assert.equal(prompts.at(-1).metadata.required,true)
+  }
+})
+
 test("automation capability probes stay ask without requesting consent or granting it to another call",async t=>{
   const {root}=fixture(t)
   mkdirSync(join(root,".muagba/permissions"),{recursive:true})
