@@ -5,7 +5,7 @@ import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { dispatchForLocation } from "./branches.ts"
 import { workerPermissions } from "./permissions/delegation.ts"
-import { preflightLocation, prepareLocation } from "./location-policy.ts"
+import { assertProjectTree, preflightLocation, prepareLocation } from "./location-policy.ts"
 import { orchestration, type GateOutcome } from "./orchestration.ts"
 import {
   defaultReporting, effectiveRouting, hasOrchestrationOverrides, legacyRoutingFile, readOrchestrationSettings,
@@ -449,8 +449,8 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
           if (input.action === "message") {
             if (!projectID) throw new Error("Expected project identity")
             return json(await coordinatorMessage(input, coordinator, main, root, {
-              managed:required, session:getSession, worktrees:()=>worktrees(root),
-              checkRun:engine.assertMessageTarget, prompt:message=>ctx.session.prompt(message),
+              managed:required, session:getSession, checkTree:assertProjectTree,
+              withTarget:engine.withMessageTarget, prompt:message=>ctx.session.prompt(message),
             }))
           }
           if (!["start","plan","status","report"].includes(input.action) && input.epoch === undefined) {

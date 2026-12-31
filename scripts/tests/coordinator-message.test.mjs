@@ -6,7 +6,7 @@ import {join} from "node:path"
 import {test} from "node:test"
 import {managed} from "../../src/managed.ts"
 import {toolSubjects} from "../../src/permissions/decision.ts"
-import {coordinatorGrant} from "../../src/configuration/update-store.ts"
+import {coordinatorGrant} from "../../src/configuration/index.ts"
 
 const sender = "ses_hq", one = "ses_one", two = "ses_two"
 const grant = {sender, targets: {"T-1": one, "T-2": two}}
@@ -72,11 +72,12 @@ test("invalid grants, wrong task, changed session, project or checkout never del
     await assert.rejects(run({...command,...patch}))
   for (const id of [sender,one]) {
     const prior = sessions[id]
-    for (const patch of [{parentID:"child"},{id:two},{projectID:"other"},{time:{archived:1}},
-        {location:{directory:join(root,"missing")}}]) {
+    for (const patch of [{parentID:"child"},{id:two},{projectID:"other"},{time:{archived:1}}]) {
       sessions[id]={...prior,...patch}
       await assert.rejects(run(),/primary sessions|Unexpected project/)
     }
+    sessions[id]={...prior,location:{directory:join(root,"missing")}}
+    await assert.rejects(run(),id===sender?/primary sessions/:/Unexpected worktree/)
     sessions[id]=prior
   }
   for (const targets of [{"T-1":two,"T-2":one},{"T-1":sender,"T-2":two},
@@ -121,4 +122,46 @@ test("ambiguous delivery reports its identifier without retrying",async t=>{
   session.prompt=async message=>{sent.push(message);throw Error("transport lost")}
   await assert.rejects(run(),error=>error.message.includes(sent[0].id)&&error.message.includes(one))
   assert.equal(sent.length,1)
+})
+
+test("a stale copy in a sibling cannot restore a previous coordinator",async t=>{
+  const {plugin,other,save,run,sent}=await fixture(t)
+  save(grant)
+  const old = await run({...scope,action:"status"},one)
+  plugin.engine.recoverCoordinator(scope,one,"ses_replacement")
+  await assert.rejects(run(),/Unknown run/)
+  const logs=join(other,".opencode/logs")
+  mkdirSync(logs,{recursive:true})
+  const file=join(logs,"execution.json")
+  writeFileSync(file,JSON.stringify({runs:[old]}))
+  await assert.rejects(run(),/Multiple orchestration stores/)
+  writeFileSync(file,"{")
+  await assert.rejects(run({...command,task:"T-2"}),/Multiple orchestration stores/)
+  assert.deepEqual(sent,[])
+})
+
+test("a different repository at a registered worktree path receives nothing",async t=>{
+  const {git,other,save,run,sent}=await fixture(t)
+  save(grant)
+  renameSync(other,other+"-moved")
+  git("init","-q",other)
+  assert.ok(git("worktree","list","--porcelain","-z").toString().split("\0").includes("worktree "+other))
+  await assert.rejects(run(),/Unexpected worktree/)
+  assert.deepEqual(sent,[])
+})
+
+test("coordinator transfer is fenced during handoff and released before awaiting OpenCode",async t=>{
+  const {plugin,session,run,save}=await fixture(t)
+  save(grant)
+  const transfer=()=>plugin.engine.recoverCoordinator(scope,one,"ses_replacement")
+  let held=false
+  session.prompt=async()=>{
+    assert.throws(transfer,{code:"EEXIST"})
+    held=true
+    await Promise.resolve()
+    transfer()
+  }
+  assert.equal((await run()).state,"sent")
+  assert.equal(held,true)
+  await assert.rejects(run(),/Unknown run/)
 })
