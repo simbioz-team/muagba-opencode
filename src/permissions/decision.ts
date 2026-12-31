@@ -26,7 +26,7 @@ export function literalProgram(command: string, trusted = false) {
   // Keep the full command as a policy subject; these forms only describe
   // where the shell command ends, never what the program itself can do.
   if (trusted) {
-    command = command.replace(/^(?:[A-Za-z_]\w*=(?:[\w./-]+|\$PWD) )+/, "")
+    command = command.replace(/^(?:env -i )?(?:[A-Za-z_]\w*=(?:[\w./:-]+|\$PWD|"\$PWD") )+/, "")
     if (/^node --input-type=module -e '[^'\0]*'$/.test(command)) return [command]
     command = command.replace(/^node --import '[^'\0\r\n]+' /, "node ")
   }

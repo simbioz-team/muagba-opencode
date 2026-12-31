@@ -122,8 +122,60 @@ async function project(t, yaml, extra) {
     await hooks.evaluate(event)
     return [requests,event.effect]
   }
-  return {check,audit,hooks,requests:()=>requests}
+  return {check,audit,hooks,monitor,requests:()=>requests}
 }
+
+test("trusted tool without a connection consumes only a matching, answered request",async t=>{
+  let connection
+  const {hooks,monitor,requests}=await project(t,
+    "version: 1\nunmatched: allow\nask: [{tool: example_ask}, {tool: example_other}]\n",
+    {connection:async()=>connection})
+  const source={type:"tool",id:"a",messageID:"message"}
+  const input={value:1}
+  const request={sessionID:"session",agent:"build",source,action:"example_ask",resources:["*"],metadata:{input}}
+  async function ask(id,reply="once") {
+    await hooks["execute.after"]({...source,sessionID:"session",tool:request.action})
+    const event={...request,effect:"allow"}
+    await hooks.evaluate(event)
+    assert.equal(event.effect,"ask")
+    assert.equal(event.metadata.required,true)
+    monitor.observe({type:"permission.asked",data:{...request,id}})
+    monitor.observe({type:"permission.replied",data:{sessionID:"session",requestID:id,reply}})
+  }
+  const before=(changes={})=>hooks["execute.before"]({...source,sessionID:"session",agent:"build",
+    tool:request.action,input,...changes})
+  await ask("first")
+  await before()
+  assert.equal(requests(),0)
+  await before()
+  assert.equal(requests(),1)
+  let count=1
+  for (const change of [{input:{value:2}},{tool:"example_other"},{id:"b"},{messageID:"m"},{sessionID:"other"}]) {
+    await ask(`req-${count}`)
+    await before(change)
+    assert.equal(requests(),++count)
+  }
+  await ask("rejected","reject")
+  await before()
+  assert.equal(requests(),++count)
+  await ask("replaced")
+  connection={source:"plugin",effect:"ask",authoritative:true}
+  await before()
+  assert.equal(requests(),++count)
+  await ask("unknown")
+  await before()
+  assert.equal(requests(),++count)
+})
+
+test("trusted direct asks require a one-shot assertion even with no source or metadata",async t=>{
+  const {hooks,requests}=await project(t,"version: 1\nunmatched: allow\nask: [{tool: example_ask}]\n")
+  for (const [action,effect] of [["narta_update_task","allow"],["example_ask","allow"],["native","ask"]]) {
+    const event={agent:"build",sessionID:"s",action,resources:["*"],effect}
+    await hooks.evaluate(event)
+    assert.equal(event.effect,"allow")
+  }
+  assert.equal(requests(),3)
+})
 
 test("trusted project permits new actions, but preserves asks, role limits and native denials",async t=>{
   const {hooks,requests,check}=await project(t,`version: 1
@@ -189,6 +241,8 @@ test("trusted interpreter inputs end at the first literal delimiter",async t=>{
     "node --input-type=module <<'JS'\nconst rows=[];rows.push(1)\nJS",
     "TMPDIR=$PWD node --input-type=module -e 'const rows=[];rows.push(1)'",
     "TMPDIR=/tmp node --import 'data:text/javascript,void 0' --input-type=module <<'JS'\n[].push(1)\nJS",
+    `env -i PATH=/usr/bin:/bin HOME="$PWD" GIT_CEILING_DIRECTORIES="$PWD" python3 -B - <<'PY'\nprint('push')\nPY`,
+    `env -i PATH=/usr/bin:/bin HOME="$PWD" node --input-type=module - <<'JS'\n[].push(1)\nJS`,
   ]
   for(const command of programs) {
     assert.ok(literalProgram(command,true))
@@ -199,6 +253,9 @@ test("trusted interpreter inputs end at the first literal delimiter",async t=>{
   assert.equal(literalProgram(programs[0]),null)
   assert.equal(literalProgram(programs[0]+"\ngit push origin main\nPY",true),null)
   assert.equal(literalProgram("TMPDIR=$(git push origin main) "+programs[1],true),null)
+  assert.equal(literalProgram('env -i HOME="$(other)" '+programs[1],true),null)
+  assert.equal(literalProgram("env -i PATH=/bin; "+programs[1],true),null)
+  assert.equal(literalProgram("env -i PATH=/bin sh -c "+programs[1],true),null)
 })
 
 test("trust retains connection boundaries, explicit role rules and night deferral",async t=>{

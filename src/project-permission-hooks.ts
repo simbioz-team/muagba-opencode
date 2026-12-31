@@ -131,6 +131,12 @@ export async function registerProjectPermissions(ctx: any, options: {
         await connection?.(tool,[subject]))] as const))
     if (decisions.some(([, effect]) => effect === "deny")) return "deny"
     if (projectRule === "ask" || decisions.some(([, effect]) => effect === "ask")) return "ask"
+    // A quoted variable argument does not introduce another shell stage.
+    // Match the original spelling above; never substitute a command name,
+    // unquoted expansion or command substitution when checking the syntax.
+    if (!complete && trusted && !policy.grants && !isNight && resources.length === 1 &&
+        /^[\w./-]+(?: +(?:[\w./%-]+|"[\w./% -]*"|"\$[A-Za-z_]\w*(?:\/[\w./-]+)?"))+$/.test(resources[0]) &&
+        !await needsBranchCheck(resources)) return "allow"
     // Rules for the unsplit command can restrict it, but only decisions for
     // individual, reliably identified stages can authorize the entire call.
     const bySubject = new Map(decisions)
@@ -156,6 +162,10 @@ export async function registerProjectPermissions(ctx: any, options: {
   const toolKey = (sessionID: string, call: Parameters<typeof key>[1], tool: string) =>
     JSON.stringify([key(sessionID, call), tool])
   const external = (tool: string) => !localTools.has(tool) && tool !== "shell"
+  // No connection is distinct from a connection whose identity is unknown.
+  // Only the former can use a call-scoped receipt without a fingerprint.
+  const consentKey = (binding?: {identity?:string}) =>
+    binding ? binding.identity : trusted ? null : undefined
   // The guard can omit ordinary layer matches. Read the underlying connection
   // for consent, not the policy file name or the saved expected fingerprint.
   const resolveBinding = options.monitor?.connection ?? connection
@@ -187,8 +197,8 @@ export async function registerProjectPermissions(ctx: any, options: {
     instructions.set(event.sessionID, instruction)
   })
 
-  const before = async (event: any, layer?: Decision, confirmed?: (identity?: string) => boolean,
-      approved?: (identity?: string) => void) => {
+  const before = async (event: any, layer?: Decision, confirmed?: (identity?: string | null) => boolean,
+      approved?: (identity?: string | null) => void) => {
     const { tool, sessionID, input = {} } = event
     const isNight = await night(sessionID)
     if (isNight && deferAtNight.has(tool)) {
@@ -276,7 +286,7 @@ export async function registerProjectPermissions(ctx: any, options: {
             (nativeDefault && options.monitor && event.agent === "build" && layer?.effect === "ask" &&
               fileListStages(command))) &&
           await resolveShell(tool,[command],"allow",false) === "allow") return
-      if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(original?.identity)) await ctx.permission.assert({
+      if (bashQuestion ? !confirmed?.() : !external(tool) || !confirmed?.(consentKey(original))) await ctx.permission.assert({
         sessionID, agent: event.agent, source: { type: "tool", id: event.id, messageID: event.messageID },
         action: bashQuestion ? bashApproval : approval, resources: [resource], save: [],
         ...(bashQuestion ? {metadata:{required:true,cwd,reason:bashQuestion}} :
@@ -298,7 +308,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       if (trusted && (tool === "automation_create" || tool === "automation_update"))
         automations.add(key(sessionID,event))
       const call = toolKey(sessionID, event, tool)
-      if (effect === "ask" && external(tool)) approved?.(original?.identity)
+      if (effect === "ask" && external(tool)) approved?.(consentKey(original))
       else if (effect === "ask" && !(trusted && command))
         admitted.set(call, tool === "shell" ? new Set(shellRequest([resource]).subjects) : true)
       else admitted.delete(call)
@@ -312,7 +322,7 @@ export async function registerProjectPermissions(ctx: any, options: {
     admitted.delete(toolKey(event.sessionID, event, event.tool))
     if (!guardsOff(root)) await options.checks?.after(event)
   })
-  const evaluate = async (event: any, layer?: Decision, confirmed?: (identity?: string) => boolean) => {
+  const evaluate = async (event: any, layer?: Decision, confirmed?: (identity?: string | null) => boolean) => {
     if (event.effect === "deny") return
     const isNight = await night(event.sessionID)
     const resources: string[] = (event.resources ?? []).map(String)
@@ -351,7 +361,7 @@ export async function registerProjectPermissions(ctx: any, options: {
       if ((branch?.decision === "ask" || (!branch && resources.some(cmd=>/^git\s+push\b/.test(cmd)))) &&
           !approvedHere("shell")) event.effect = "ask"
     }
-    const approved = external(event.action) ? confirmed?.(binding?.identity) ||
+    const approved = external(event.action) ? confirmed?.(consentKey(binding)) ||
       (!binding && !layer && !profile?.(event.action,resources) && !projectRuleEffect(policy,event.action) &&
         resources.length === 1 && resources[0] === "*" && approvedHere(event.action)) :
       approvedHere(event.action) || (event.action === "edit" && tools.writes.some(approvedHere))
@@ -375,14 +385,14 @@ export async function registerProjectPermissions(ctx: any, options: {
     await check(event)
     // OpenCode 2.6.7 builds the request from the original metadata reference.
     // Assigning a new object here cannot mark a metadata-less request required.
-    if (!trusted || event.effect !== "ask" || event.metadata || event.source?.type !== "tool" ||
-        event.action === approval || event.action === bashApproval) return
+    if (!trusted || event.effect !== "ask" || event.metadata) return
     // OpenCode 2.6.7 automation/code.ts probes capabilities with assertNotDenied
     // and allows, then asserts with automation metadata. Leave the probes at
     // ask; only the final assertion can request the actual owner's decision.
-    if (automations.has(key(event.sessionID,event.source))) return
+    if (event.source?.type === "tool" && automations.has(key(event.sessionID,event.source))) return
     try {
-      await ctx.permission.assert({sessionID:event.sessionID, agent:event.agent, source:event.source,
+      await ctx.permission.assert({sessionID:event.sessionID, agent:event.agent,
+        ...(event.source ? {source:event.source} : {}),
         action:approval, resources:event.resources.map((r:string)=>`${event.action}: ${r}`),
         save:[], metadata:{required:true}})
       event.effect = "allow"

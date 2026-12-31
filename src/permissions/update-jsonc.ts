@@ -208,6 +208,22 @@ export function legacyMcpRemovals(path:string,text:string,remove:Set<string>) {
   return {rows:rows.filter(changed),render}
 }
 
+// Last match wins. Move managed path grants only across the preceding
+// argument checks for the same program, keeping the order of both groups.
+function orderPathGrants(rules:Rule[]) {
+  for (const [i,rule] of rules.entries()) {
+    if (rule.action !== "shell" || rule.effect !== "allow" || !trustedDefault(rule)) continue
+    const prefix = rule.resource.split(" ",1)[0]+" "
+    let at = i
+    while (at && rules[at-1].action === "shell" && rules[at-1].effect === "ask" &&
+        rules[at-1].resource.startsWith(prefix)) at--
+    if (at !== i) {
+      rules.splice(i,1)
+      rules.splice(at,0,rule)
+    }
+  }
+}
+
 export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[],remove=new Set<string>(),trusted=false) {
   const document = permissionDocument(text)
   // A layers-only update stores the fallback guard, not a JSONC baseline.
@@ -238,10 +254,11 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
   if (trusted) {
     const {rules,array,content} = inspect(template)
     if (rules[0]?.action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "ask") return conflict()
+    const ordered = rules.map((r):Rule=>r.effect==="ask" && trustedDefault(r) ? {...r,effect:"allow"} : r)
+    orderPathGrants(ordered)
     for (const [i,span] of [...objects(content).entries()].reverse()) {
-      const rule=rules[i]
-      if (rule.effect !== "ask" || !trustedDefault(rule)) continue
-      template = template.slice(0,array.start+span.start) + JSON.stringify({...rule,effect:"allow"}) +
+      if (ordered[i] === rules[i]) continue
+      template = template.slice(0,array.start+span.start) + JSON.stringify(ordered[i]) +
         template.slice(array.start+span.end)
     }
     current = plan(text,template,current.currentHash,true)
@@ -278,6 +295,7 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     if (to && old.some(r=>supplied.has(subjectKey(r)) && !wanted.has(subjectKey(r)))) {
       patchOnly=true
       next=[...old.map(r=>supplied.get(subjectKey(r)) ?? r),...next.filter(r=>!here.has(subjectKey(r)))]
+      if (trusted) orderPathGrants(next)
     }
     const {rows,merge,byOriginal,preserved} = ruleRows("opencode.jsonc",name,old,next,remove)
     patchOnly ||= preserved || !to && rows.some(changed)
@@ -301,6 +319,13 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     function render(pick:PickRows) {
       if (!rows.some(r=>changed(r)&&pick(r))) return body
       const output = merge(pick)
+      if (trusted && to && preserved) {
+        // Extra managed entries prevent ruleRows from applying a reorder.
+        // Never install a path grant that would then shadow a retained ask.
+        const actual=output.map(item=>item.rule)
+        orderPathGrants(actual)
+        if (actual.some((rule,j)=>rule!==output[j].rule)) return conflict()
+      }
       // Exact diagnostics are expressed as a prefix grant followed by an
       // extra-argument guard. Never introduce only the broad half.
       if (to) for (const [j,{rule,original}] of output.entries()) {
