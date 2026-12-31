@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from branch_rules import check_remote_head, delivery_target, load, push_protected, RulesError, RulesNotFound, task_parent
-from worktree_include import prepare_env
+from worktree_include import prepare_env, roots
 
 
 def git(*args, cwd=None):
@@ -67,8 +67,10 @@ def verify_candidate(sha, store, base):
     try:
         prepare_env(path, Path.cwd())
         if (path / ".opencode/worktree-setup").is_file():
+            pair = roots(path)
+            require(pair, "Не удалось определить основной каталог Git для подготовки кандидата")
             subprocess.run(["bash", ".opencode/worktree-setup"], cwd=path, check=True,
-                           env={**os.environ, "MUAGBA_MAIN_CHECKOUT": os.getcwd(),
+                           env={**os.environ, "MUAGBA_MAIN_CHECKOUT": str(pair[1]),
                                 "MUAGBA_WORKTREE": str(path)})
         check(path, sha, store, base=base)
     finally:

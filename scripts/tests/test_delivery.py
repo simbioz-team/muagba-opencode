@@ -87,6 +87,15 @@ test ! -f bad
         self.assertNotIn("DEVELOPMENT", output)
         self.assertEqual(self.cmd("git", "ls-files", ".env"), "")
 
+        receiver = self.path.parent / "receiver"
+        self.cmd("git", "switch", "-q", "--detach")
+        self.cmd("git", "worktree", "add", "-q", str(receiver), self.target)
+        self.path = receiver
+        (receiver / ".env").write_text("LOCAL=override\n")
+        output = self.cmd("./.opencode/land", self.target, self.task(2))
+        self.assertNotIn("DEVELOPMENT", output)
+        self.assertEqual((receiver / ".env").read_text(), "LOCAL=override\n")
+
     def test_land_cannot_credit_unconfigured_yaml(self):
         check = self.path / ".opencode/check.sh"
         check.write_text("#!/bin/sh\nprintf '%s\\n' 'Нет настроенных проверок.'\n")

@@ -43,6 +43,7 @@ import errno
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -211,26 +212,49 @@ def fresh(tree: Path) -> bool:
         return False
 
 
-def added_trees(command: str, cwd: Path, main: Path) -> set[Path]:
-    """Не разносить файлы проекта по другим деревьям, даже недавно созданным."""
-    from shell_split import segments
-
-    targets = set()
-    for words in segments(command):
-        if words[:3] != ["git", "worktree", "add"]:
-            continue
-        args = iter(words[3:])
-        for arg in args:
-            if arg in ("-b", "-B", "--reason"):
-                next(args, None)
-            elif arg.startswith("-"):
-                continue
-            else:
-                targets.add((cwd / arg).resolve())
-                break
-    out = git(main, "worktree", "list", "--porcelain", "-z") or ""
-    return targets.intersection(Path(item[9:]) for item in out.split("\0")
-                                if item.startswith("worktree ")) - {main}
+def added_tree(command: str, cwd: Path, main: Path) -> Path | None:
+    """При неоднозначном пути отложить подготовку до открытия самого дерева."""
+    prefix, sep, command = command.strip().rpartition("&&")
+    if re.search(r"[;&|()`$<>\n*?{}\[\]~#]", prefix + command):
+        return None
+    if sep:
+        cd = shlex.split(prefix)
+        if len(cd) != 2 or cd[0] != "cd" or not cd[1] or cd[1].startswith("-"):
+            return None
+        cwd = (cwd / cd[1]).resolve(strict=True)
+    words = shlex.split(command)
+    if not words or words.pop(0) != "git":
+        return None
+    while words[:1] == ["-C"] and len(words) >= 2:
+        cwd = (cwd / words[1]).resolve(strict=True)
+        words = words[2:]
+    if words[:2] != ["worktree", "add"]:
+        return None
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or Path(common.removesuffix("\n")) != main / ".git":
+        return None
+    args = iter(words[2:])
+    for arg in args:
+        if arg in ("-b", "-B", "--reason"):
+            next(args, None)
+        elif arg == "--":
+            arg = next(args, "")
+            break
+        elif not arg.startswith("-"):
+            break
+        elif arg not in ("-q", "--quiet", "-d", "--detach", "-f", "--force", "--lock",
+                         "--checkout", "--track", "--no-track", "--orphan", "--guess-remote") \
+                and not arg.startswith(("-b", "-B", "--reason=", "--track=")):
+            return None
+    else:
+        return None
+    if not arg:
+        return None
+    tree = (cwd / arg).resolve(strict=True)
+    registered = git(main, "worktree", "list", "--porcelain", "-z") or ""
+    if f"worktree {tree}" in registered.split("\0") and roots(tree) == (tree, main):
+        return tree
+    return None
 
 
 WORKTREE_ADD = re.compile(r"\bgit\b[^;&|\n]*\bworktree\s+add\b")
@@ -242,33 +266,31 @@ def cmd_hook() -> int:
     except ValueError:
         return 0
     cmd = ((data.get("tool_input") or {}).get("command")) or ""
+    response = data.get("tool_response")
+    if isinstance(response, dict) and (response.get("exit_code") or response.get("interrupted")):
+        return 0
     if not WORKTREE_ADD.search(cmd):
         return 0
     cwd = Path(data.get("cwd") or os.getcwd())
     common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common or Path(common.strip()).name != ".git":
         return 0
-    main = Path(common.strip()).parent
-    notes, prepared = [], []
-    for tree in added_trees(cmd, cwd, main):
-        if not fresh(tree):
-            continue
-        placed = fill(tree, main)
-        if placed:
-            notes.append(f"{tree}: {', '.join(placed)}")
-        res = setup(tree, main)
-        if res is not None:
-            code, tail = res
-            prepared.append(f"{tree}: готово" if code == 0 else
-                            f"{tree}: код {code}\n{tail}")
+    main = Path(common.removesuffix("\n")).parent
+    tree = added_tree(cmd, cwd, main)
+    if not tree or not fresh(tree):
+        return 0
+    placed = fill(tree, main)
     msgs = []
-    if notes:
+    if placed:
         msgs.append("База положила в рабочее дерево файлы окружения "
-                    "(копия основного checkout'а): " + "; ".join(notes) +
+                    f"(копия основного checkout'а): {tree}: {', '.join(placed)}"
                     ". Копировать их руками не нужно.")
-    if prepared:
-        msgs.append(f"База запустила {SETUP} в новом дереве: " + "; ".join(prepared) +
-                    ". Повторять его руками не нужно, если он не упал.")
+    res = setup(tree, main)
+    if res is not None:
+        code, tail = res
+        result = "готово" if code == 0 else f"код {code}\n{tail}"
+        msgs.append(f"База запустила {SETUP} в новом дереве: {tree}: {result}. "
+                    "Повторять его руками не нужно, если он не упал.")
     if msgs:
         msg = " ".join(msgs)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",

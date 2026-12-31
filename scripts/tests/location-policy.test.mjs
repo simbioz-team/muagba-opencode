@@ -31,6 +31,18 @@ for (const nested of [true,false]) test(`prepare worker environment before dispa
   assert.equal(readFileSync(target,"utf8"),"local")
 })
 
+test("manual prompt from a subdirectory prepares only the linked worktree root",async t=>{
+  const {root,dir}=fixture(t,false)
+  const backend=join(dir,"backend")
+  mkdirSync(backend)
+  writeFileSync(join(root,".git/info/exclude"),".env\n")
+  writeFileSync(join(root,".env"),"development")
+  writeFileSync(join(backend,".env"),"service")
+  await prepareWorktreeEnv(backend,root)
+  assert.equal(readFileSync(join(dir,".env"),"utf8"),"development")
+  assert.equal(readFileSync(join(backend,".env"),"utf8"),"service")
+})
+
 test("prepare a complete private environment on a different filesystem",async t=>{
   const {root}=fixture(t)
   const shm=statSync("/dev/shm",{throwIfNoEntry:false})
