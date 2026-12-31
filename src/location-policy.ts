@@ -132,6 +132,14 @@ export function preflightLocation(root: string, selected?: RoutingSelection) {
   return { main, policyFile, policy, routingRoot, routes }
 }
 
+export function assertProjectTree(main: string, directory: string) {
+  if (!git(main, "worktree", "list", "--porcelain", "-z").split("\0").includes(`worktree ${directory}`) ||
+      realpathSync(directory) !== directory ||
+      git(directory, "rev-parse", "--show-toplevel") !== directory ||
+      git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir") !== join(main, ".git"))
+    throw new Error(`Unexpected worktree: ${directory}`)
+}
+
 /** Call before creating a worker session, then call the returned guard after move, before prompt. */
 export async function prepareLocation(ctx: any, root: string, directory: string, agent: string, api = query,
     assignedModel?: string | null, selected?: RoutingSelection) {
@@ -147,11 +155,8 @@ export async function prepareLocation(ctx: any, root: string, directory: string,
   const legacy = routes?.source === "legacy" ? routes.policy : undefined
 
   function checkTree() {
-    if (!projectID || realpathSync(directory) !== directory ||
-        !git(main, "worktree", "list", "--porcelain", "-z").split("\0").includes(`worktree ${directory}`) ||
-        git(directory, "rev-parse", "--show-toplevel") !== directory ||
-        git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir") !== join(main, ".git"))
-      throw new Error(`Unexpected worktree: ${directory}`)
+    if (!projectID) throw new Error(`Unexpected worktree: ${directory}`)
+    assertProjectTree(main, directory)
     exists(dir)
     for (const base of [directory, dir]) for (const file of locationRules.configs) exists(join(base, file))
   }

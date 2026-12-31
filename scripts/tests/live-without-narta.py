@@ -52,6 +52,58 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
+def coordinator_messages(api, project, sender, model, base):
+    """Two primary sessions in separate worktrees, with a local model only."""
+    targets = {}
+    scopes = {}
+    trees = {}
+
+    def invoke(sid, tree, **body):
+        file = tree / "result.json"
+        file.unlink(missing_ok=True)
+        api("POST", f"session/{sid}/command", {"name": "probe-run", "text": json.dumps(body)})
+        wait(file.exists, body["action"])
+        return json.loads(file.read_text())
+
+    for task in ("T-1", "T-2"):
+        tree = project / ".opencode/worktrees" / task
+        # Use the verified implementation commit: its result.txt satisfies the Stop gate.
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", tree, base], cwd=project, check=True)
+        trees[task] = tree
+        sid = api("POST", "session", {"location": {"directory": str(tree)}})["id"]
+        targets[task] = sid
+        scopes[task] = dict(task=task, assignment="job", run="one")
+        query = "?" + urlencode({"location[directory]": str(tree)})
+        wait(lambda: any(c["name"] == "probe-run" for c in api("GET", "command" + query)), "probe")
+        plan = invoke(sid, tree, action="plan", **scopes[task],
+                      steps=[dict(id="read", title="Example", kind="lookup", risk=[])])
+        assert plan.get("managed") and plan["coordinator"] == sid, plan
+
+    grant = project / ".muagba/local/coordinators.yaml"
+    grant.parent.mkdir(exist_ok=True)
+    grant.write_text(json.dumps(dict(sender=sender, targets=targets)))
+    grant.chmod(0o600)
+    for task, sid in targets.items():
+        model.answer = "received " + task
+        result = invoke(sender, project, action="message", prompt="marker " + task, **scopes[task])
+        assert result.get("state") == "sent" and result["sessionID"] == sid, result
+        wait(lambda: api("GET", "session/" + sid).get("outcome") == "succeeded", task)
+        history = api("GET", "session/" + sid + "/context")
+        commands = [m for m in history if m["type"] == "user"]
+        assert len(commands) == 1 and commands[0]["id"] == result["dispatch"], commands
+        assert commands[0]["text"].endswith("marker " + task), commands
+        assert any(p.get("text") == model.answer for m in history if m["type"] == "assistant"
+                   for p in m["content"]), history
+        state = invoke(sid, trees[task], action="status", **scopes[task])
+        assert state["coordinator"] == sid and state["steps"][0]["attempts"] == [], state
+    grant.unlink()
+    denied = invoke(sender, project, action="message", prompt="revoked", **scopes["T-1"])
+    assert "coordinators.yaml" in denied["error"], denied
+    for sid in targets.values():
+        assert len([m for m in api("GET", "session/" + sid + "/context") if m["type"] == "user"]) == 1
+    print("PASS managed messages to two primary sessions and revocation")
+
+
 def local_run(project, home, port, model):
     probe = project / "probe"
     probe.mkdir()
@@ -159,6 +211,8 @@ export default {id:"local.probe", async setup(ctx) {
         assert not run("criteria", results=[row], **params)["ready"]
         run("close")
         print("PASS local implementation, gate, review and acceptance")
+        if model.managed:
+            coordinator_messages(api, project, sid, model, base)
 
 
 def check(project, home, mode, connected):

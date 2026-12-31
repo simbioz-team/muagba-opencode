@@ -249,6 +249,15 @@ export function orchestration(dir: string, paths?: RuntimePaths) {
     collect,
     spending: (run:Run)=>spending(run,store.snapshot().usage),
     binding,
+    withMessageTarget<T>(scope: Scope, sessionID: string, send: () => T) {
+      return store.withCurrent(state => {
+        const run = find(state, scope, sessionID, true)
+        if (run.managed !== true || run.paused !== false || run.stopped || run.closed ||
+            state.runs.some(r => r !== run && (same(r, scope) || (!r.closed && r.coordinator === sessionID))))
+          throw new Error("Expected one active managed run for this coordinator")
+        return send()
+      })
+    },
     hasState: store.hasState,
     snapshot: store.snapshot,
     directWorkers: () => loadHistory().direct ?? [],

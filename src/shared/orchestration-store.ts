@@ -98,7 +98,9 @@ export function orchestrationStore<Run, Usage, Direct>(dir: string, runtime: Run
       }
     })
   }
-  function update<T>(fn: (value: History<Run, Direct>) => T): T {
+  // Authority checks and state changes must see the same single store. The
+  // callback runs synchronously under both locks; never wait for network I/O.
+  function withCurrent<T>(fn: (value: History<Run, Direct>) => T, persist = false): T {
     const transaction = () => {
       // Resolve while holding the repository lock: a worktree or an old
       // store may have appeared since this process started.
@@ -124,6 +126,7 @@ export function orchestrationStore<Run, Usage, Direct>(dir: string, runtime: Run
       return withOrchestrationLock(execution + ".lock", () => {
         const value = state(execution)
         const result = fn(value)
+        if (!persist) return result
         const tmp = `${execution}.${randomUUID()}`
         writeFileSync(tmp, JSON.stringify(value), {flag: "wx", mode: 0o600})
         try { renameSync(tmp, execution) } finally { if (present(tmp)) unlinkSync(tmp) }
@@ -142,7 +145,8 @@ export function orchestrationStore<Run, Usage, Direct>(dir: string, runtime: Run
       const paths = resolve()
       return {...readRuns(paths), usage: usage(paths)}
     },
-    update,
+    withCurrent: <T>(fn: (value: History<Run, Direct>) => T) => withCurrent(fn),
+    update: <T>(fn: (value: History<Run, Direct>) => T) => withCurrent(fn, true),
     saveGateReceipt(id: string, receipt: object) {
       const path = receiptPath(id)
       writable(path)

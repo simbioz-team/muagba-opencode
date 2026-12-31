@@ -19,6 +19,7 @@ summary: Области хранения, чтение исторических 
 | Журналы, утренние заметки и выжимки | `.muagba/runtime/logs/` | Основной checkout |
 | Вызовы и версии тарифов | `.muagba/runtime/usage/usage.sqlite3` | Основной checkout |
 | Локальные тарифы и привязки сессий | `.muagba/local/usage.yaml` | Основной checkout |
+| [Назначения штаба и координаторов](../orchestrator.md#команда-штаба-действующему-координатору) | `.muagba/local/coordinators.yaml` | Основной checkout, владелец проекта |
 | Состояние оркестрации | `.muagba/runtime/orchestration/execution.json` | Основной checkout |
 | Персональные настройки | `.muagba/local/` | Основной checkout |
 | Полный вывод неуспешной проверки | `.muagba/runtime/checks/<HEAD>/` | Проверенное рабочее дерево |

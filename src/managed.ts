@@ -5,13 +5,14 @@ import { randomInt, randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { dispatchForLocation } from "./branches.ts"
 import { workerPermissions } from "./permissions/delegation.ts"
-import { preflightLocation, prepareLocation } from "./location-policy.ts"
+import { assertProjectTree, preflightLocation, prepareLocation } from "./location-policy.ts"
 import { orchestration, type GateOutcome } from "./orchestration.ts"
 import {
   defaultReporting, effectiveRouting, hasOrchestrationOverrides, legacyRoutingFile, readOrchestrationSettings,
   type RoutingSelection, type Settings,
 } from "./orchestration/configuration.ts"
 import { executionReport } from "./orchestration/report.ts"
+import { coordinatorMessage } from "./orchestration/coordinator-message.ts"
 import { correlate, stoppedHistory, transcript } from "./orchestration/history.ts"
 import { runRoutingAction } from "./routing-admin.ts"
 import { kinds, modelName, route } from "./routing.ts"
@@ -427,9 +428,9 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
       })
       editor.add({
         name: "muagba_run",
-        description: "Local assignment plan. plan once with steps; status for ready IDs; advance with jobs for parallel work or dispatch one step with prompt, sources and acceptance criteria. Writers require a fresh branch. Use base to review an exact commit. Accept only checked evidence. report collects local evidence with a supplied summary and branch/PR. No Narta transitions.",
+        description: "Local assignment plan. plan once with steps; status for ready IDs; advance with jobs for parallel work or dispatch one step with prompt, sources and acceptance criteria. Writers require a fresh branch. Use base to review an exact commit. Accept only checked evidence. report collects local evidence with a supplied summary and branch/PR. For an owner-assigned headquarters only: message sends prompt to the assigned primary coordinator of the specified task, assignment and run. No Narta transitions.",
         input: schema({
-          ...scope, action: {type:"string", enum:["start","plan","status","dispatch","continue","advance","pause","resume","stop","accept","rework","close","report"]},
+          ...scope, action: {type:"string", enum:["start","plan","status","dispatch","continue","advance","pause","resume","stop","accept","rework","close","report","message"]},
           narta:schema({taskID:text,stepID:text,round:{type:"integer",minimum:1}},["taskID","stepID","round"]),
           budgetUSD:{type:"number",exclusiveMinimum:0},reserveUSD:{type:"number",exclusiveMinimum:0},
           previousDispatch:text,
@@ -445,6 +446,13 @@ export function managed(ctx: any, root: string, models: () => Promise<any[]>, ro
         }, ["action",...Object.keys(scope)]),
         execute: async (input: any, context: any) => {
           const coordinator = context.sessionID
+          if (input.action === "message") {
+            if (!projectID) throw new Error("Expected project identity")
+            return json(await coordinatorMessage(input, coordinator, main, root, {
+              managed:required, session:getSession, checkTree:assertProjectTree,
+              withTarget:engine.withMessageTarget, prompt:message=>ctx.session.prompt(message),
+            }))
+          }
           if (!["start","plan","status","report"].includes(input.action) && input.epoch === undefined) {
             const previous = input.action === "resume" && input.previousCoordinator
             const epoch = engine.epoch(input, coordinator, previous || undefined)
