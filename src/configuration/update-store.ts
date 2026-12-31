@@ -167,12 +167,15 @@ function inspect(store: Store, path: string) {
   return path === manifest ? snapshot(join(proc(store.state), filename(store, path)), true) : snapshotProject(store.root, path)
 }
 
+// A local owner grant is read-only. Never add it to the update allowlist.
+export const coordinatorGrant = ".muagba/local/coordinators.yaml"
+
 export function readSafe(root: string, path: string): string | null {
   return readSafeImage(root,path).text
 }
 
 export function readSafeImage(root: string, path: string) {
-  checkPath(path)
+  if (path !== coordinatorGrant) checkPath(path)
   const fd = openRoot(root)
   try {
     if (path !== manifest) return snapshotProject(fd, path)
