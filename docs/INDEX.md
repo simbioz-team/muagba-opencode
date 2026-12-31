@@ -12,9 +12,9 @@
 
 | Раздел | active | draft | deprecated | superseded | archived | — | Всего |
 |---|---|---|---|---|---|---|---|
-| (корень) | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
-| docs | 14 | 1 | 0 | 0 | 0 | 0 | 15 |
-| **Итого** | **20** | **1** | **0** | **0** | **0** | **0** | **21** |
+| (корень) | 7 | 0 | 0 | 0 | 0 | 0 | 7 |
+| docs | 15 | 1 | 0 | 0 | 0 | 0 | 16 |
+| **Итого** | **22** | **1** | **0** | **0** | **0** | **0** | **23** |
 
 ## Документы
 
@@ -22,6 +22,7 @@
 |---|---|---|---|---|---|
 | [Единый механизм проверок MUAGBA](checks.md) | spec | feature | active | Выбор и запуск проверок, доказательства готовности, совместимость и обновление настроек. | #checks #configuration #ci |
 | [Конституция MUAGBA](constitution.md) | spec | foundation | active | Обязательные принципы продукта и разработки MUAGBA. | #foundation #architecture |
+| [Адресные команды штаба двум координаторам](coordinator-commands.md) | spec | feature | active | Владелец назначает одну основную сессию штаба и две основные сессии координаторов для адресной передачи поручений в режиме managed. | #orchestration #opencode |
 | [ADR-0023. Границы настройки и управления мультиагентной разработкой](decisions/adr-0023-muagba-product-boundary.md) | adr | foundation | active | Разделение ответственности MUAGBA и подключённых систем. | #foundation #architecture |
 | [Критерии готовности MUAGBA](definition-of-done.md) | spec | foundation | active | Техническая готовность, подтверждающие результаты и сдача работы. | #foundation #checks |
 | [Визуализация и аудит пайплайна разработки и CI/CD в MUAGBA](development-pipeline.md) | spec | feature | active | Команды чата для просмотра процесса разработки, диагностики настроек и согласованного исправления проблем. | #checks #orchestration #git #opencode |
