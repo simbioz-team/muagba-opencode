@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
+import { shellParts } from "../policy.ts"
 import { serviceQuery } from "../routine-shell.ts"
 import type { AuditEvent } from "./audit-types.ts"
 import type { ResolveConnection } from "./connection-hooks.ts"
@@ -23,7 +24,7 @@ function nativeToolDigest(data: any) {
   return toolDigest(data.action,data.metadata?.input)
 }
 
-function receipt(command: string, cwd: string) {
+function receipt(command: string | string[], cwd: string) {
   return createHash("sha256").update(JSON.stringify([command,cwd])).digest("hex")
 }
 
@@ -66,7 +67,7 @@ export function createMonitor(options: Options) {
   const { main, root, layers, mode, connection } = options
   const questions = new Map<string, {row:AuditEvent; shell?:string; project?:string}>()
   const confirmed = new Set<string>()
-  const receipts = new Map<string,string>()
+  const receipts = new Map<string,{command:string; stages?:string}>()
   // Code Mode can ask before execute.before. Each phase consumes the
   // previous one, even on a mismatch, a policy veto or a failed assertion.
   type ProjectCall = {phase:"pending"; request:string; digest:string; identity:string} |
@@ -81,7 +82,10 @@ export function createMonitor(options: Options) {
   }
   function finish(event: any) {
     const call = invocation(event.sessionID,event)
-    if (call) projectCalls.delete(call)
+    if (call) {
+      projectCalls.delete(call)
+      receipts.delete(call)
+    }
   }
   const warn = () => console.warn("MUAGBA: журнал разрешений неполон")
   function record(row: AuditEvent) {
@@ -122,7 +126,7 @@ export function createMonitor(options: Options) {
             stage = "policy"
             throw new Error(`MUAGBA: ${action} запрещено (${result.source}). Ограничение задано политикой. Передайте владельцу источник правила для проверки.`)
           }
-          if (result.effect === "ask" && result.trace.length &&
+          if (!layers.trusted && result.effect === "ask" && result.trace.length &&
               acceptsSaved(result) && !await options.night(event.sessionID) &&
               await options.saved?.(action, resources)) {
             result = {...result, effect:"allow"}
@@ -152,7 +156,10 @@ export function createMonitor(options: Options) {
         // completed one-shot assertion to the same call and exact command.
         if (approved && call && typeof event.input?.command === "string") {
           if (receipts.size >= 512) receipts.delete(receipts.keys().next().value!)
-          receipts.set(call,receipt(event.input.command,resolve(root,event.input.workdir || ".")))
+          const command = event.input.command
+          const cwd = resolve(root,event.input.workdir || ".")
+          const stages = layers?.trusted && shellParts(command)
+          receipts.set(call,{command:receipt(command,cwd), stages:stages ? receipt(stages,cwd) : undefined})
         }
       } catch (error) {
         if (project) projectCalls.delete(project)
@@ -177,9 +184,13 @@ export function createMonitor(options: Options) {
       // The native shell assertion can omit input. Only infer the default
       // directory in that case; never reuse an approval from another cwd.
       const cwd = input?.workdir ?? event.metadata?.cwd ?? "."
-      const approved = call && resources.length === 1 && typeof cwd === "string" &&
-        (!input || input.command === resources[0]) &&
-        receipts.get(call) === receipt(resources[0],resolve(root,cwd))
+      const prior = call && receipts.get(call)
+      // The scanner may split a pipeline. Require all stages in the same order,
+      // the same working directory and, when available, the original input.
+      const approved = !!prior && typeof cwd === "string" &&
+        (!input || (typeof input.command === "string" && prior.command === receipt(input.command,resolve(root,cwd)))) &&
+        ((resources.length === 1 && prior.command === receipt(resources[0],resolve(root,cwd))) ||
+          prior.stages === receipt(resources,resolve(root,cwd)))
       if (call) receipts.delete(call)
       let result: Decision | undefined
       let delegated: Decision | undefined
@@ -203,9 +214,9 @@ export function createMonitor(options: Options) {
             delegated = result
             result = undefined
           }
-          if (approved && !unattended && result?.effect === "ask" && acceptsSaved(result))
+          if (!layers.trusted && approved && !unattended && result?.effect === "ask" && acceptsSaved(result))
             result = {...result, effect:"allow"}
-          if (result?.effect === "ask" && original === "allow" && !unattended &&
+          if (!layers.trusted && result?.effect === "ask" && original === "allow" && !unattended &&
               acceptsSaved(result) && await options.saved?.(event.action, resources)) {
             saved = true
             result = {...result, effect:"allow"}
@@ -219,6 +230,7 @@ export function createMonitor(options: Options) {
         const proposed = event.effect
         let binding: string | undefined
         const admitted = proposed !== "deny" && await next(event, result, identity => {
+          if (call) return approved
           binding = identity
           return state?.phase === "admitted" && state.identity === identity && state.digest === nativeToolDigest(event)
         })
@@ -241,6 +253,8 @@ export function createMonitor(options: Options) {
           const digest = nativeToolDigest(event)
           if (binding && digest) remember(project,{phase:"evaluated",digest,identity:binding})
         }
+        if (layers?.trusted && event.effect === "ask" && event.metadata)
+          event.metadata.required = true
       } catch {
         source = "configuration"
         kind = "error"
@@ -312,7 +326,7 @@ export function createMonitor(options: Options) {
   }
   function externalRead(path: string, role: string) {
     const decision = layers?.decide("external_directory",path,role)
-    return decision?.effect === "allow" && !!decision.trace.length
+    return decision?.effect === "allow" && (!!decision.trace.length || layers?.trusted === true)
   }
-  return {before, evaluate, observe, finish, connection, externalRead}
+  return {before, evaluate, observe, finish, connection, externalRead, trusted: layers?.trusted === true}
 }

@@ -21,9 +21,18 @@ const diffPaths = /^(git diff --stat [\w][\w./-]* --) +(.+)$/s
 
 // A quoted delimiter makes stdin literal. Require its first occurrence on
 // a line of its own to end the entire input; never absorb a second command.
-export function literalProgram(command: string) {
-  const header = /^((?:STATIC=1 )?python3 (?:-u )?-|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
+export function literalProgram(command: string, trusted = false) {
+  // Interpreter input may contain publication examples or Array.push.
+  // Keep the full command as a policy subject; these forms only describe
+  // where the shell command ends, never what the program itself can do.
+  if (trusted) {
+    command = command.replace(/^(?:[A-Za-z_]\w*=(?:[\w./-]+|\$PWD) )+/, "")
+    if (/^node --input-type=module -e '[^'\0]*'$/.test(command)) return [command]
+    command = command.replace(/^node --import '[^'\0\r\n]+' /, "node ")
+  }
+  const header = /^((?:STATIC=1 )?python3 (?:-u |-B )?-|node --input-type=module(?: -)?) <<'([A-Za-z_][A-Za-z_0-9]*)'\n/.exec(command)
   if (!header || /[\r\0]/.test(command)) return null
+  if (!trusted && header[1].endsWith("-B -")) return null
   const lines = command.slice(header[0].length).split("\n")
   if (lines.at(-1) === "") lines.pop()
   if (!lines.length || lines.indexOf(header[2]) !== lines.length - 1) return null
@@ -181,7 +190,7 @@ export async function resolveOperation(layers: Layers, action: string, resources
         const {effect,source} = boundary
         decision = {effect, source, trace:[...decision.trace, {effect,source,group:effect,position:0}]}
       }
-      if (!stages && decision.effect === "allow")
+      if (!stages && decision.effect === "allow" && !layers.trusted)
         decision = { ...decision, effect: "ask", source: "shell: неоднозначная команда" }
       if (action === "shell") for (const item of decision.trace) evidence.set(JSON.stringify(item),item)
       if (!result || rank[decision.effect] > rank[result.effect] ||

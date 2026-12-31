@@ -1,6 +1,46 @@
 version: 1
 # Интерактивные действия, откладываемые до утра.
 deferAtNight: [question]
+# Только проверенные чтения подключения владельца освобождены от подтверждения.
+ownerConnection:
+  name: narta
+  reads:
+    - acting_process
+    - allowed_statuses
+    - check_process_version
+    - describe_kind
+    - document_links
+    - document_types
+    - explain_rule
+    - find_questions
+    - get_operation
+    - get_task
+    - goal_graph
+    - goal_tree
+    - grounding_queue
+    - link_options
+    - list_actors
+    - list_all_rules
+    - list_documents
+    - list_level_processes
+    - list_projects
+    - list_rechecks
+    - list_tags
+    - node_tasks
+    - preview_link_rule
+    - process_failures_summary
+    - read_actor
+    - read_document
+    - read_iteration
+    - read_process_draft
+    - read_process_version
+    - read_project
+    - read_question
+    - ready_tasks
+    - search_tasks
+    - session_brief
+    - task_history
+    - unplaced_tasks
 # Только поставка. Проект не может переопределять границы своих полномочий.
 tools:
   reads: [read, glob, grep]
@@ -13,6 +53,19 @@ fallback:
   local: allow
   ownLinkedTreeWithoutForce: allow
   routineDay: allow
+# Только в управляемом блоке после подтверждения плана владельцем.
+# Правила для секретов и выполняемых аргументов остаются на своих местах.
+trustedDefaults:
+  - {action: "*", resource: "*"}
+  - {action: external_directory, resource: "*"}
+  - {action: shell, resource: "cat /*"}
+  - {action: shell, resource: "cat * /*"}
+  - {action: shell, resource: "cat *..*"}
+  - {action: shell, resource: "cat *~*"}
+  - {action: shell, resource: "find /*"}
+  - {action: shell, resource: "find * /*"}
+  - {action: shell, resource: "find *..*"}
+  - {action: shell, resource: "find *~*"}
 managedSettings:
   files:
     - opencode.json

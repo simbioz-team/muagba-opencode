@@ -2,9 +2,30 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "deferAtNight", "tools", "fallback", "managedSettings"],
+  "required": ["version", "deferAtNight", "tools", "fallback", "managedSettings", "ownerConnection", "trustedDefaults"],
   "properties": {
     "version": {"const": 1},
+    "trustedDefaults": {
+      "description": "Управляемые правила ask, для которых в доверенном проекте предлагается allow. Совпадение шаблона точное.",
+      "type": "array", "uniqueItems": true, "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["action", "resource"],
+        "properties": {
+          "action": {"type": "string", "minLength": 1},
+          "resource": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "ownerConnection": {
+      "description": "Имя сервера владельца и точные имена подтверждённых методов чтения. Остальные вызовы требуют подтверждения.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "reads"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-zA-Z0-9_-]+$"},
+        "reads": {"$ref": "#/$defs/tools"}
+      }
+    },
     "deferAtNight": {
       "description": "Интерактивные инструменты, которые в обоих режимах политики откладываются до утра.",
       "$ref": "#/$defs/tools"
