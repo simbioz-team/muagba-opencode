@@ -2509,7 +2509,7 @@ whook() {  # <команда> → stdout хука
     "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" "$WI" \
     | python3 "$SCRIPTS/worktree_include.py" hook
 }
-wadd t1; mkdir -p "$WI/.opencode/worktrees/own"; wadd own
+wadd t1; mkdir -p "$WI/.opencode/worktrees/own"; wadd own; wadd unused
 printf 'MINE=1\n' > "$WI/.opencode/worktrees/own/.env"
 OUT=$(whook "git worktree add .opencode/worktrees/t1 -b t1")
 cmp -s "$WI/.env" "$WI/.opencode/worktrees/t1/.env" \
@@ -2520,6 +2520,50 @@ printf '%s' "$OUT" | grep -q 'SECRET' \
   && fail "worktree_include: содержимое .env напечатано" "$OUT"
 grep -q 'MINE=1' "$WI/.opencode/worktrees/own/.env" \
   || fail "worktree_include: свой .env дерева затёрт" ""
+[ ! -e "$WI/.opencode/worktrees/unused/.env" ] \
+  || fail "worktree_include: секрет попал в соседнее дерево" ""
+# Два одноимённых дерева: относительный путь зависит от cd и git -C.
+mkdir "$WI/folder"
+git -C "$WI" worktree add --detach -q task
+(cd "$WI/folder" && git worktree add --detach -q task)
+git -C "$WI/folder" worktree add --detach -q second
+for tree in task folder/task folder/second; do
+  printf '#!/bin/sh\ntouch prepared\n' > "$WI/$tree/.opencode/worktree-setup"
+  chmod +x "$WI/$tree/.opencode/worktree-setup"
+done
+CDPATH= whook 'cd folder && git worktree add --detach -q task' >/dev/null
+whook 'git -C folder worktree add --detach -q second' >/dev/null
+whook 'false || cd folder; git worktree add --detach -q task' >/dev/null
+printf '{"tool_input":{"command":"git worktree add task"},"tool_response":{"exit_code":128},"cwd":"%s"}' "$WI" \
+  | python3 "$SCRIPTS/worktree_include.py" hook >/dev/null
+[ ! -e "$WI/task/.env" ] && [ ! -e "$WI/task/prepared" ] \
+  || fail "worktree_include: подготовлено одноимённое неиспользуемое дерево" ""
+for tree in folder/task folder/second; do
+  cmp -s "$WI/.env" "$WI/$tree/.env" && [ -f "$WI/$tree/prepared" ] \
+    || fail "worktree_include: не подготовлено целевое дерево $tree" ""
+done
+# В неоднозначном cd нельзя угадывать каталог по исходному cwd.
+mkdir -p "$WI/sub/folder"
+ln -s sub/folder "$WI/alias"
+git -C "$WI" worktree add --detach -q folder/cdpath
+git -C "$WI" worktree add --detach -q sub/logical
+for tree in folder/cdpath sub/logical; do
+  cp -p "$WI/task/.opencode/worktree-setup" "$WI/$tree/.opencode/worktree-setup"
+done
+(cd "$WI" && CDPATH="$WI/sub" cd folder >/dev/null && git worktree add --detach -q cdpath)
+(unset CDPATH; cd "$WI" && cd -L alias/.. && git worktree add --detach -q logical)
+CDPATH="$WI/sub" whook 'cd folder && git worktree add --detach -q cdpath' >/dev/null
+CDPATH= whook 'cd alias/.. && git worktree add --detach -q logical' >/dev/null
+for tree in folder/cdpath sub/logical; do
+  [ ! -e "$WI/$tree/.env" ] && [ ! -e "$WI/$tree/prepared" ] \
+    || fail "worktree_include: неоднозначный cd подготовил чужое дерево $tree" ""
+done
+for tree in sub/folder/cdpath logical; do
+  [ -f "$WI/$tree/.git" ] && [ ! -e "$WI/$tree/.env" ] \
+    || fail "worktree_include: подготовка $tree не отложена" ""
+  python3 "$SCRIPTS/worktree_include.py" env "$WI/$tree" "$WI"
+  cmp -s "$WI/.env" "$WI/$tree/.env" || fail "worktree_include: нет копии при открытии $tree" ""
+done
 rm "$WI/.opencode/worktrees/t1/.env"
 [ -z "$(whook "git status")" ] && [ ! -e "$WI/.opencode/worktrees/t1/.env" ] \
   || fail "worktree_include: сработал не на git worktree add" ""
@@ -2546,10 +2590,13 @@ GOUT=$(printf '{"tool_input":{"command":"echo X=1 >> .env"},"cwd":"%s"}' "$WI" \
 printf '%s' "$GOUT" | grep -q 'правит человек' \
   || fail "worktree_include: правка .env основного checkout'а не отказана как прежде" "$GOUT"
 
-# Без .worktreeinclude — no-op.
+# Без .worktreeinclude — не наполнять постороннее дерево; в целевом готовить .env.
 rm "$WI/.worktreeinclude"; rm "$WI/.opencode/worktrees/t1/.env"
 [ -z "$(whook "git worktree add x")" ] && [ ! -e "$WI/.opencode/worktrees/t1/.env" ] \
-  || fail "worktree_include: без .worktreeinclude не no-op" ""
+  || fail "worktree_include: без .worktreeinclude затронуто чужое дерево" ""
+OUT=$(whook "git worktree add -b t1 .opencode/worktrees/t1")
+cmp -s "$WI/.env" "$WI/.opencode/worktrees/t1/.env" \
+  || fail "worktree_include: без .worktreeinclude нет .env в целевом дереве" "$OUT"
 rm -rf "$WI"
 
 # --- worktree-setup: подготовка дерева скриптом проекта ------------------------
@@ -2574,7 +2621,7 @@ git -C "$WS" add -A; git -C "$WS" -c user.name=t -c user.email=t@t commit -qm in
 printf 'SECRET=1\n' > "$WS/.env"
 sadd() { git -C "$WS" worktree add -q "$WS/.opencode/worktrees/$1" -b "$1" 2>/dev/null; }
 shook() {
-  printf '{"tool_name":"Bash","tool_input":{"command":"git worktree add x"},"cwd":"%s"}' "$WS" \
+  printf '{"tool_name":"Bash","tool_input":{"command":"git worktree add .opencode/worktrees/s1"},"cwd":"%s"}' "$WS" \
     | python3 "$SCRIPTS/worktree_include.py" hook
 }
 sgate() {  # <дерево> → код гейта; вывод в $SGOUT

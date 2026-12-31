@@ -15,7 +15,7 @@ Claude Code копирует их только в деревья, которые
 
 - кладётся только недостающее: свой файл дерева не трогается никогда;
 - содержимое не печатается — только пути;
-- нет `.worktreeinclude` или дерево не связанное — ничего не делается.
+- без `.worktreeinclude` в активном связанном дереве готовится только `.env`.
 
 Подготовка дерева. Копией не поставить зависимости: `node_modules` у веток
 с разными lock-файлами общим быть не может, а без них быстрая часть
@@ -27,10 +27,10 @@ Claude Code копирует их только в деревья, которые
 Скрипт обязан быть идемпотентным: гейт зовёт его перед каждым прогоном.
 
 Режимы:
-  hook          PostToolUse(Bash): после `git worktree add` наполняет все
-                связанные деревья репозитория, готовит свежие (моложе
-                10 минут) и сообщает агенту, что сделано.
+  hook          PostToolUse(Bash): после `git worktree add` подготавливает
+                указанное свежее дерево и сообщает агенту, что сделано.
   fill КАТАЛОГ  наполнить одно дерево (гейт перед проверкой). Печатает пути.
+  env КАТАЛОГ КООРДИНАТОР  подготовить только .env в дереве того же репозитория.
   setup КАТАЛОГ запустить `.opencode/worktree-setup` дерева. Код скрипта;
                 при сбое — хвост вывода в stdout. Нет скрипта — 0.
   covers ПУТЬ   код 0, если ПУТЬ лежит в связанном дереве и база кладёт его
@@ -39,12 +39,16 @@ Claude Code копирует их только в деревья, которые
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -64,7 +68,7 @@ def roots(path: Path) -> tuple[Path, Path] | None:
     common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not top or not common:
         return None
-    tree, common_dir = Path(top.strip()), Path(common.strip())
+    tree, common_dir = Path(top.removesuffix("\n")), Path(common.removesuffix("\n"))
     if common_dir.name != ".git":  # голый репозиторий — основного дерева нет
         return None
     main = common_dir.parent
@@ -73,15 +77,15 @@ def roots(path: Path) -> tuple[Path, Path] | None:
     return tree, main
 
 
-def included(main: Path) -> list[str]:
+def included(main: Path, *paths: str) -> list[str]:
     """Пути (от корня), которые проект просит класть в каждое дерево."""
     spec = main / ".worktreeinclude"
-    if not spec.is_file():
+    if spec.is_symlink() or not spec.is_file():
         return []
     # -o -i с --exclude-from: неотслеживаемые файлы, подходящие под шаблоны
     # .worktreeinclude. Из них — только игнорируемые git'ом, как у Claude Code.
     out = git(main, "ls-files", "-z", "--others", "--ignored",
-              f"--exclude-from={spec}")
+              f"--exclude-from={spec}", "--", *paths)
     if not out:
         return []
     cand = [p for p in out.split("\0") if p]
@@ -95,11 +99,72 @@ def included(main: Path) -> list[str]:
     return [p for p in cand if p in ignored and (main / p).is_file()]
 
 
+def prepare_env(directory: Path, coordinator: Path) -> bool:
+    """Готовить только активное зарегистрированное дерево. Не запускать код проекта."""
+    if any(os.getenv(name) for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")):
+        return False
+    pair = roots(directory)
+    if not pair:
+        return False
+    tree, main = pair
+    source, target = main / ".env", tree / ".env"
+    if os.path.lexists(target) or source.is_symlink() or not source.is_file():
+        return False
+    common = git(coordinator, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or Path(common.rstrip("\n")).resolve() != (main / ".git").resolve():
+        return False
+    registered = git(main, "worktree", "list", "--porcelain", "-z")
+    if not registered or f"worktree {tree}" not in registered.split("\0"):
+        return False
+    # check-ignore исключает и отслеживаемый файл, удалённый только с диска.
+    if any(git(root, "check-ignore", "-q", "--", ".env") != "" for root in (main, tree)):
+        return False
+    if os.path.lexists(main / ".worktreeinclude") and ".env" not in included(main, ".env"):
+        return False
+    metadata = git(tree, "rev-parse", "--absolute-git-dir")
+    if not metadata:
+        return False
+    # Публикуем готовую копию одним link без перезаписи. Временный файл
+    # находится вне индекса, в служебном каталоге дерева, с правами 0600.
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        with tempfile.NamedTemporaryFile(dir=metadata.rstrip("\n")) as staged:
+            shutil.copyfileobj(src, staged)
+            staged.flush()
+            try:
+                os.link(staged.name, target)
+            except FileExistsError:
+                return False
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                # Git хранит метаданные на другом томе. У безымянной
+                # копии на целевом томе до публикации нет пути для git add.
+                directory_fd = os.open(tree, os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory_fd)
+                    with os.fdopen(fd, "wb") as local:
+                        staged.seek(0)
+                        shutil.copyfileobj(staged, local)
+                        local.flush()
+                        os.link(f"/proc/self/fd/{fd}", target.name, dst_dir_fd=directory_fd,
+                                follow_symlinks=True)
+                except FileExistsError:
+                    return False
+                finally:
+                    os.close(directory_fd)
+    return True
+
+
 def fill(tree: Path, main: Path) -> list[str]:
-    placed = []
+    placed = [".env"] if prepare_env(tree, main) else []
     for rel in included(main):
+        if rel == ".env" or (main / rel).is_symlink():
+            continue
         dst = tree / rel
-        if os.path.lexists(dst):
+        if os.path.lexists(dst) or dst.parent.resolve() != dst.parent:
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -147,11 +212,54 @@ def fresh(tree: Path) -> bool:
         return False
 
 
-def linked_trees(main: Path) -> list[Path]:
-    out = git(main, "worktree", "list", "--porcelain") or ""
-    trees = [Path(l[len("worktree "):]) for l in out.splitlines()
-             if l.startswith("worktree ")]
-    return [t for t in trees if t.is_dir() and t.resolve() != main.resolve()]
+def added_tree(command: str, cwd: Path, main: Path) -> Path | None:
+    """При неоднозначном пути отложить подготовку до открытия самого дерева."""
+    prefix, sep, command = command.strip().rpartition("&&")
+    if re.search(r"[;&|()`$<>\n*?{}\[\]~#]", prefix + command):
+        return None
+    if sep:
+        cd = shlex.split(prefix)
+        if len(cd) != 2 or cd[0] != "cd" or not cd[1] or cd[1].startswith("-"):
+            return None
+        # CDPATH может выбрать другой каталог, а cd -L обрабатывает «..»
+        # до перехода по ссылке. Подготовку в таких случаях выполнит само дерево.
+        destination = cwd / cd[1]
+        if os.environ.get("CDPATH") or destination != destination.resolve(strict=True):
+            return None
+        cwd = destination
+    words = shlex.split(command)
+    if not words or words.pop(0) != "git":
+        return None
+    while words[:1] == ["-C"] and len(words) >= 2:
+        cwd = (cwd / words[1]).resolve(strict=True)
+        words = words[2:]
+    if words[:2] != ["worktree", "add"]:
+        return None
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or Path(common.removesuffix("\n")) != main / ".git":
+        return None
+    args = iter(words[2:])
+    for arg in args:
+        if arg in ("-b", "-B", "--reason"):
+            next(args, None)
+        elif arg == "--":
+            arg = next(args, "")
+            break
+        elif not arg.startswith("-"):
+            break
+        elif arg not in ("-q", "--quiet", "-d", "--detach", "-f", "--force", "--lock",
+                         "--checkout", "--track", "--no-track", "--orphan", "--guess-remote") \
+                and not arg.startswith(("-b", "-B", "--reason=", "--track=")):
+            return None
+    else:
+        return None
+    if not arg:
+        return None
+    tree = (cwd / arg).resolve(strict=True)
+    registered = git(main, "worktree", "list", "--porcelain", "-z") or ""
+    if f"worktree {tree}" in registered.split("\0") and roots(tree) == (tree, main):
+        return tree
+    return None
 
 
 WORKTREE_ADD = re.compile(r"\bgit\b[^;&|\n]*\bworktree\s+add\b")
@@ -163,33 +271,31 @@ def cmd_hook() -> int:
     except ValueError:
         return 0
     cmd = ((data.get("tool_input") or {}).get("command")) or ""
+    response = data.get("tool_response")
+    if isinstance(response, dict) and (response.get("exit_code") or response.get("interrupted")):
+        return 0
     if not WORKTREE_ADD.search(cmd):
         return 0
     cwd = Path(data.get("cwd") or os.getcwd())
     common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common or Path(common.strip()).name != ".git":
         return 0
-    main = Path(common.strip()).parent
-    has_include = bool(included(main))
-    notes, prepared = [], []
-    for tree in linked_trees(main):
-        placed = fill(tree, main) if has_include else []
-        if placed:
-            notes.append(f"{tree}: {', '.join(placed)}")
-        if fresh(tree):
-            res = setup(tree, main)
-            if res is not None:
-                code, tail = res
-                prepared.append(f"{tree}: готово" if code == 0 else
-                                f"{tree}: код {code}\n{tail}")
+    main = Path(common.removesuffix("\n")).parent
+    tree = added_tree(cmd, cwd, main)
+    if not tree or not fresh(tree):
+        return 0
+    placed = fill(tree, main)
     msgs = []
-    if notes:
-        msgs.append("База положила в рабочее дерево файлы из .worktreeinclude "
-                    "(копия основного checkout'а): " + "; ".join(notes) +
+    if placed:
+        msgs.append("База положила в рабочее дерево файлы окружения "
+                    f"(копия основного checkout'а): {tree}: {', '.join(placed)}"
                     ". Копировать их руками не нужно.")
-    if prepared:
-        msgs.append(f"База запустила {SETUP} в новом дереве: " + "; ".join(prepared) +
-                    ". Повторять его руками не нужно, если он не упал.")
+    res = setup(tree, main)
+    if res is not None:
+        code, tail = res
+        result = "готово" if code == 0 else f"код {code}\n{tail}"
+        msgs.append(f"База запустила {SETUP} в новом дереве: {tree}: {result}. "
+                    "Повторять его руками не нужно, если он не упал.")
     if msgs:
         msg = " ".join(msgs)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
@@ -240,6 +346,9 @@ def cmd_covers(path: str) -> int:
 
 def main() -> int:
     a = sys.argv[1:]
+    if len(a) == 3 and a[0] == "env":
+        prepare_env(Path(a[1]), Path(a[2]))
+        return 0
     if a == ["hook"]:
         # Хук обязан быть no-op при любой беде: сбой копии не повод ронять ход.
         try:

@@ -23,14 +23,12 @@ if [ -z "$MAIN" ]; then
 fi
 [ "$(cd "$MAIN" && pwd -P)" = "$(pwd -P)" ] && exit 0  # основной checkout — готовить нечего
 
-# 1. Файлы окружения из основного checkout'а — только недостающие: свой
-#    файл дерева не трогается. Содержимое не печатается.
-for f in .env .env.local; do
-  if [ ! -e "$f" ] && [ -f "$MAIN/$f" ]; then
-    cp -p "$MAIN/$f" "$f"
-    echo "положен $f"
-  fi
-done
+# 1. Корневой .env готовит worktree_include.py до запуска этого скрипта.
+#    Дополнительный локальный файл не перезаписываем.
+if [ ! -e .env.local ] && [ ! -L .env.local ] && [ -f "$MAIN/.env.local" ] && [ ! -L "$MAIN/.env.local" ]; then
+  cp -p "$MAIN/.env.local" .env.local
+  echo "положен .env.local"
+fi
 
 # 2. Зависимости — впишите свои. Ставьте, только если их нет или lock-файл
 #    новее установленного: иначе гейт будет ставить их на каждом прогоне.

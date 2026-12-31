@@ -109,7 +109,7 @@ if guards_off "$WORK"; then log_event gate decision=guards_off; exit 0; fi
 # Дерево, заведённое `git worktree add` мимо Claude Code, стартует без файлов
 # из .worktreeinclude (.env), и проверка падает на окружении, а не на коде:
 # у narta 17.11 — ~12 красных ходов подряд. Докладываем недостающее копией
-# основного checkout'а; своё дерева не трогается. Нет .worktreeinclude — no-op.
+# основного checkout'а; своё дерева не трогается. Без списка — только .env.
 PLACED=$(python3 "$(dirname "${BASH_SOURCE[0]}")/worktree_include.py" fill "$WORK" 2>/dev/null | tr '\n' ' ')
 [ -n "$PLACED" ] && log_event gate worktree_include="${PLACED% }"
 

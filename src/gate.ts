@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { agentDir } from "./config.ts"
 import { checkReportDirectory } from "./shared/runtime-paths.ts"
+import { prepareWorktreeEnv } from "./shared/worktree-env.ts"
 import { runScript } from "./adapter.ts"
 import { requiresWriterIsolation } from "./permissions.ts"
 
@@ -82,6 +83,7 @@ export async function runGate(
   if (!existsSync(check)) {
     return { ok: false, skipped: true, output: "Нет скрипта проверки", durationMs: 0, timedOut: false, code: 0 }
   }
+  await prepareWorktreeEnv(root)
   const result = await run(check, {
     cwd: root,
     timeoutMs,
