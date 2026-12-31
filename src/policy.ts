@@ -207,7 +207,19 @@ export async function evaluateBranchPolicy(
   if (!existsSync(policy)) return null
   let best: PolicyDecision | null = null
   const parts = options.command === undefined ? resources.flatMap(r => shellParts(r) ?? [r]) : [options.command]
-  const publication = parts.some(mentionsPublication)
+  let publication = parts.some(mentionsPublication)
+  // The scanner also returns search patterns as resources. Only apply the
+  // extra compound-publication fallback if a candidate is not a proven read.
+  // Still evaluate the actual policy and any local restrictions below.
+  if (publication && parts.length > 1 && options.command === undefined && !options.local) {
+    publication = false
+    for (const part of parts) {
+      if (await requiresBranchPolicy(policy,part,options.cwd)) {
+        publication = true
+        break
+      }
+    }
+  }
   for (const resource of parts) {
     const command = options.command === undefined ? resource.replace(/ +2>&1$/, "") : resource
     const result = await runPolicy(

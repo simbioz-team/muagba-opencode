@@ -5,9 +5,10 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {createMonitor} from "../../src/permissions/monitor.ts"
-import {fileListStages,policyForLaunch,resolveOperation} from "../../src/permissions/decision.ts"
+import {fileListStages,literalProgram,policyForLaunch,resolveOperation} from "../../src/permissions/decision.ts"
 import {createAudit} from "../../src/permissions/audit.ts"
 import {registerProjectPermissions} from "../../src/project-permission-hooks.ts"
+import {readers,writers} from "../../src/permissions.ts"
 
 function fixture(t, policy, extra = {}) {
   const root = mkdtempSync(join(tmpdir(),"monitor-"))
@@ -123,6 +124,105 @@ async function project(t, yaml, extra) {
   }
   return {check,audit,hooks,requests:()=>requests}
 }
+
+test("trusted project permits new actions, but preserves asks, role limits and native denials",async t=>{
+  const {hooks,requests,check}=await project(t,`version: 1
+unmatched: allow
+ask: [{shell: 'inspect private'}]
+deny: [{shell: 'blocked *'}]
+`,{saved:async()=>true})
+  for (const command of ["new-tool --help","new-tool | head -1","python3 - <<'PY'\nprint(1)\nPY"])
+    assert.deepEqual(await check("shell",command),[0,"allow"])
+  assert.deepEqual(await check("new_plugin_run","*"),[0,"allow"])
+  assert.deepEqual(await check("narta_get_task","*"),[0,"allow"])
+  await assert.rejects(check("shell","new-tool | blocked file"),/запрещено/)
+  for (const agent of [...readers,...writers]) {
+    const evaluate=async(action,resource,effect="allow")=>{
+      const event={agent,sessionID:"test",action,resources:[resource],effect,metadata:{input:{}}}
+      await hooks.evaluate(event)
+      if(event.effect==="ask")assert.equal(event.metadata.required,true)
+      return event.effect
+    }
+    assert.equal(await evaluate("shell","new-program"),"allow")
+    assert.equal(await evaluate("shell","inspect private"),"ask")
+    assert.equal(await evaluate("shell","blocked file"),"deny")
+    assert.equal(await evaluate("new_plugin_run","*","deny"),"deny")
+    assert.equal(await evaluate("new_plugin_run","*","ask"),"ask")
+    assert.equal(await evaluate("narta_update_task","*"),"ask")
+    assert.equal(await evaluate("narta_new_method","*"),"ask")
+    assert.equal(await evaluate("narta-agent_update_task","*"),"allow")
+    assert.equal(await evaluate("edit","a"),readers.has(agent)?"deny":"allow")
+  }
+  assert.equal(requests(),0)
+})
+
+test("trusted pipeline approval covers one exact scanner request only",async t=>{
+  const {hooks}=await project(t,"version: 1\nunmatched: allow\nask: [{shell: 'inspect private'}]\n")
+  const source={type:"tool",id:"a",messageID:"message"}
+  const common={sessionID:"session",agent:"build"}
+  const command="inspect private | head -1"
+  const before=()=>hooks["execute.before"]({...common,...source,tool:"shell",input:{command}})
+  const scan=async(extra={})=>{
+    const event={...common,source,action:"shell",resources:["inspect private","head -1"],
+      effect:"ask",metadata:{input:{command}},...extra}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  await before()
+  assert.equal(await scan(),"allow")
+  assert.equal(await scan(),"ask")
+  for(const extra of [{source:{...source,id:"b"}},{resources:["inspect private"]},
+    {resources:["head -1","inspect private"]},{resources:["inspect private","head -2"]},
+    {metadata:{input:{command,workdir:"other"}}},{metadata:{input:{command:command+"2"}}}]) {
+    await before()
+    assert.equal(await scan(extra),"ask")
+  }
+  await before()
+  await hooks["execute.after"]({...common,...source,tool:"shell"})
+  assert.equal(await scan(),"ask")
+})
+
+test("trusted interpreter inputs end at the first literal delimiter",async t=>{
+  const {hooks,requests}=await project(t,"version: 1\nunmatched: allow\n")
+  const programs=[
+    "python3 -B - <<'PY'\nprint('gh pr create --help')\nPY",
+    "node --input-type=module <<'JS'\nconst rows=[];rows.push(1)\nJS",
+    "TMPDIR=$PWD node --input-type=module -e 'const rows=[];rows.push(1)'",
+    "TMPDIR=/tmp node --import 'data:text/javascript,void 0' --input-type=module <<'JS'\n[].push(1)\nJS",
+  ]
+  for(const command of programs) {
+    assert.ok(literalProgram(command,true))
+    assert.equal(literalProgram(command+"\ngit push origin main",true),null)
+    await hooks["execute.before"]({tool:"shell",input:{command},sessionID:"s",agent:"reviewer-deep"})
+  }
+  assert.equal(requests(),0)
+  assert.equal(literalProgram(programs[0]),null)
+  assert.equal(literalProgram(programs[0]+"\ngit push origin main\nPY",true),null)
+  assert.equal(literalProgram("TMPDIR=$(git push origin main) "+programs[1],true),null)
+})
+
+test("trust retains connection boundaries, explicit role rules and night deferral",async t=>{
+  const {root}=fixture(t,"version: 1\nunmatched: allow\n")
+  mkdirSync(join(root,".muagba/permissions/roles"))
+  writeFileSync(join(root,".muagba/permissions/roles/researcher.yaml"),"version: 1\ndeny: [{shell: 'git commit *'}]\n")
+  const {layers}=policyForLaunch(root,"night")
+  const check=(role,command)=>resolveOperation(layers,"shell",[command],role)
+  assert.equal((await check("researcher","git commit -m example")).effect,"deny")
+  assert.equal((await check("implementer","git commit -m example")).effect,"allow")
+  const lookup=connection=>resolveOperation(layers,"fixture_test",["*"],"build",async()=>connection)
+  const fallback={effect:"ask",source:"fixture",layer:"fallback"}
+  assert.equal((await lookup(fallback)).effect,"allow")
+  assert.equal((await lookup({...fallback,boundary:{effect:"ask",source:"identity"}})).effect,"ask")
+  assert.equal((await lookup({...fallback,layer:"connection"})).effect,"ask")
+  assert.equal((await lookup({authoritative:true,effect:"deny",source:"missing"})).effect,"deny")
+  const deferred=[]
+  const monitor=createMonitor({root,main:root,mode:"night",night:()=>true,layers,metadata:()=>({}),
+    write:()=>{},defer:(action)=>deferred.push(action)})
+  const event={agent:"build",sessionID:"session",action:"narta_update_task",resources:["*"],effect:"allow"}
+  await monitor.evaluate(async()=>{})(event)
+  assert.equal(event.effect,"deny")
+  assert.deepEqual(deferred,["narta_update_task"])
+})
 
 test("quoted stdin uses the explicit interpreter grant for one daytime command",async t=>{
   const rules = "version: 1\nallow: [{shell: 'python3 *'}, {shell: 'node *'}]\n"

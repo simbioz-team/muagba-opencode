@@ -255,12 +255,13 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
       files:{...previous?.files},preserved:{...previous?.preserved},rules:activeTemplate(root,supply.template)}
     try {
       if (before === null) throw new Error()
+      const trusted = loadLayers(root,"day")?.trusted === true
       if (guardsOff(root)) {
         const baseline = previous?.fingerprint || undefined
         // Verify inherited rules with the switcher; never write the enabled view.
         const enabled = execFileSync("python3",["-B",join(PLUGIN_ROOT,"scripts/guards_switch.py"),"verify-off","--cwd",root],
           {input:before,encoding:"utf8",stdio:["pipe","pipe","pipe"],timeout:10000})
-        const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove)
+        const view = jsonRows(enabled,supply.template,baseline,previous?.rules,remove,trusted)
         // An empty project may have declined every proposed permission.
         // Only an existing managed array needs proof of its disabled rules.
         if (!view.initial) {
@@ -270,7 +271,7 @@ export function updatePlan(root:string,supply:Supply,rollback=false) {
         if (view.rows.some(r=>changed(r) && !declined(r)))
           block(config,"обновление правил отложено до включения ограничений (guards on)")
       } else {
-        json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove)
+        json = jsonRows(before,supply.template,previous?.fingerprint || undefined,previous?.rules,remove,trusted)
         const after = json.render(()=>true)
         parts.set(config,json)
         rows.push(...json.rows)

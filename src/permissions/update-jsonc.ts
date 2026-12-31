@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { generated, permissionBlocks, permissionDocument, readPermissionRules, renderPermissions } from "../permissions-config.ts"
 import type { Rule } from "../permissions.ts"
+import { trustedDefault } from "./project-defaults.ts"
 import { changed, ruleRows, SelectionError, subjectKey, type PickRows } from "./update-rows.ts"
 
 // 0.7.0: contents between the brackets, or the two emitted blocks joined by LF.
@@ -207,7 +208,7 @@ export function legacyMcpRemovals(path:string,text:string,remove:Set<string>) {
   return {rows:rows.filter(changed),render}
 }
 
-export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[],remove=new Set<string>()) {
+export function jsonRows(text:string,template:string,known?:string,baseline?:Rule[],remove=new Set<string>(),trusted=false) {
   const document = permissionDocument(text)
   // A layers-only update stores the fallback guard, not a JSONC baseline.
   if (!known) baseline = undefined
@@ -232,6 +233,19 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
       return conflict()
     edited = true
   }
+  // Verify ownership against the original distribution before deriving the
+  // managed defaults. A project's own wildcard remains an explicit decision.
+  if (trusted) {
+    const {rules,array,content} = inspect(template)
+    if (rules[0]?.action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "ask") return conflict()
+    for (const [i,span] of [...objects(content).entries()].reverse()) {
+      const rule=rules[i]
+      if (rule.effect !== "ask" || !trustedDefault(rule)) continue
+      template = template.slice(0,array.start+span.start) + JSON.stringify({...rule,effect:"allow"}) +
+        template.slice(array.start+span.end)
+    }
+    current = plan(text,template,current.currentHash,true)
+  }
   const target = plan(current.text,template,current.fingerprint)
   const supplied = new Map(inspect(template).rules.map(r=>[subjectKey(r),r]))
   function argumentGuard(rule: Rule) {
@@ -252,6 +266,7 @@ export function jsonRows(text:string,template:string,known?:string,baseline?:Rul
     let next = to ? fragment(current.text.slice(to.start,to.end)).filter(rule=>
       here.has(subjectKey(rule)) || !own.has(subjectKey(rule)) && !installed.has(subjectKey(rule))) :
       old.map(r=>{
+        if (trustedDefault(r)) return r
         const replacement=supplied.get(subjectKey(r)) ?? r
         // A project override comes after the managed argument guard.
         // Converting it to a broad grant would shadow the guard.

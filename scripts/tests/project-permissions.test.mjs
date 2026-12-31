@@ -845,6 +845,79 @@ test("gh create help is a read for split and unsplit pipeline resources",async t
   }
 })
 
+test("trusted scanner resources: literal search in #1850, publication veto and one required prompt",async t=>{
+  const {root,other}=fixture(t)
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\nunmatched: allow\n")
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  const options={root,main:root,mode:"day",night:()=>false,...launchPolicy(root,"day"),
+    metadata:()=>({}),write:()=>{},defer:()=>assert.fail()}
+  await registerProjectPermissions({tool:{hook},session:{hook},permission:{hook,assert:request=>{
+    prompts.push(request)
+    if(prompts.length===2)throw Error("rejected")
+  }}},{...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options),
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]})})
+  const source={type:"tool",id:"tool1",messageID:"message1"}
+  const evaluate=async(resources,effect="allow")=>{
+    const event={action:"shell",effect,sessionID:"s",agent:"build",resources,source}
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  const search=`rg '"effect": "(ask|deny)"|push|gh pr create'`
+  assert.equal(await evaluate(["git show origin/develop:opencode.jsonc",search,"head -29"]),"allow")
+  assert.equal(await evaluate([search,"git push origin main"]),"deny")
+  assert.equal(await evaluate(["git push origin develop"]),"deny")
+  assert.equal(await evaluate(["fixture native"],"deny"),"deny")
+  assert.equal(prompts.length,0)
+  assert.equal(await evaluate(["fixture native"],"ask"),"allow")
+  assert.equal(await evaluate(["fixture native"],"ask"),"deny")
+  assert.deepEqual(prompts.map(p=>[p.metadata.required,p.save,p.resources]),
+    [[true,[],["shell: fixture native"]],[true,[],["shell: fixture native"]]])
+  const read=path=>hooks["execute.before"]({sessionID:"s",agent:"researcher",tool:"read",input:{path}})
+  await read(join(other,"marker"))
+  await assert.rejects(read(join(other,".env")),/защита секретов/)
+  await assert.rejects(read(join(root,"link/marker")),/ambiguous symlink/)
+})
+
+test("automation capability probes stay ask without requesting consent or granting it to another call",async t=>{
+  const {root}=fixture(t)
+  mkdirSync(join(root,".muagba/permissions"),{recursive:true})
+  writeFileSync(join(root,".muagba/permissions/base.yaml"),"version: 1\nunmatched: allow\n")
+  const hooks={}, prompts=[]
+  const hook=(name,fn)=>{hooks[name]=fn}
+  const options={root,main:root,mode:"day",night:()=>false,...launchPolicy(root,"day"),
+    metadata:()=>({}),write:()=>{},defer:()=>assert.fail()}
+  await registerProjectPermissions({tool:{hook},session:{hook},permission:{hook,assert:request=>{
+    prompts.push(request)
+    throw Error("rejected")
+  }}},{...options,pluginRoot:PLUGIN_ROOT,monitor:permissionMonitor(options),
+    policy:parseProjectPermissions({version:2,allow:[],ask:[],deny:[]})})
+  for (const tool of ["automation_create","automation_update"]) {
+    const source={type:"tool",id:tool,messageID:"m"}
+    const call={...source,sessionID:"s",agent:"build",tool,input:{}}
+    const evaluate=async (overrides={})=>{
+      const event={action:"narta_update_task",resources:["*"],effect:"allow",sessionID:"s",agent:"build",source,...overrides}
+      await hooks.evaluate(event)
+      return event.effect
+    }
+    await hooks["execute.before"](call)
+    const start=prompts.length
+    assert.equal(await evaluate(),"ask")
+    assert.equal(await evaluate(),"ask")
+    assert.equal(await evaluate({effect:"deny"}),"deny")
+    const metadata={automation:"fixture"}
+    assert.equal(await evaluate({metadata}),"ask")
+    assert.equal(metadata.required,true)
+    assert.equal(prompts.length,start)
+    assert.equal(await evaluate({sessionID:"other"}),"deny")
+    assert.equal(await evaluate({source:{...source,id:"other"}}),"deny")
+    await hooks["execute.after"]({...call,status:"error"})
+    assert.equal(await evaluate(),"deny")
+    assert.equal(prompts.length,start+3)
+  }
+})
+
 test("V2 YAML grants cannot suppress a Git question or veto, even after a saved answer", async t => {
   const {root} = fixture(t)
   mkdirSync(join(root,".muagba/permissions"),{recursive:true})
